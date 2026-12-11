@@ -31,16 +31,18 @@ function MediaAttachment({ message }: { message: BubbleMessage }) {
   }
   const label = message.isVoiceReply ? t.sandbox.voiceReply : t.sandbox.voiceNote;
   return (
-    <div className="mb-1 min-w-0 space-y-1">
-      <span className="flex items-center gap-1 text-xs opacity-80">
-        <AudioLinesIcon className="size-3" aria-hidden="true" /> {label}
+    <div className="mb-1 w-full max-w-full min-w-0 space-y-1">
+      <span className="flex min-w-0 items-center gap-1 text-xs opacity-80">
+        <AudioLinesIcon className="size-3 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate">{label}</span>
       </span>
+      {/* `metadata`: fetch only the header so the duration shows immediately. */}
       <audio
         controls
-        preload="none"
+        preload="metadata"
         src={media.url}
         aria-label={label}
-        className="block h-10 w-full max-w-64 min-w-0"
+        className="block h-10 w-full max-w-full min-w-0"
       />
     </div>
   );
@@ -59,7 +61,7 @@ function Bubble({ message, pending = false }: { message: BubbleMessage; pending?
   /** STT transcript / Vision summary shown under the customer's media. */
   const understood = fromCustomer ? (message.media?.transcript ?? null) : null;
   return (
-    <li className={cn('flex min-w-0 gap-2', fromCustomer ? 'justify-end' : 'justify-start')}>
+    <li className={cn('flex w-full min-w-0 gap-2', fromCustomer ? 'justify-end' : 'justify-start')}>
       {!fromCustomer && (
         <span
           className="mt-1 flex size-7 shrink-0 items-center justify-center rounded-full bg-success-soft text-success-soft-foreground"
@@ -71,6 +73,9 @@ function Bubble({ message, pending = false }: { message: BubbleMessage; pending?
       <div
         className={cn(
           'max-w-[85%] min-w-0 rounded-2xl border px-3.5 py-2 text-sm break-words shadow-xs md:max-w-[75%]',
+          // Native <audio> controls have a wide intrinsic size (esp. WebKit):
+          // give audio bubbles a definite width so they never size to it.
+          message.media?.kind === 'AUDIO' && 'w-full sm:w-80',
           fromCustomer
             ? 'rounded-br-sm border-transparent bg-bubble-customer text-bubble-customer-foreground'
             : 'rounded-bl-sm border-bubble-ai-border bg-bubble-ai text-bubble-ai-foreground',
@@ -97,14 +102,14 @@ function Bubble({ message, pending = false }: { message: BubbleMessage; pending?
           </p>
         )}
         {understood !== null && (
-          <p className="mt-1 min-w-0 border-t border-current/15 pt-1 text-xs break-words italic opacity-80 [overflow-wrap:anywhere]">
+          <p className="mt-1 min-w-0 border-t border-current/15 pt-1 text-xs break-words whitespace-normal italic opacity-80 [overflow-wrap:anywhere]">
             {message.media?.kind === 'AUDIO' ? t.sandbox.mediaTranscript : t.sandbox.mediaVision}:{' '}
             {understood}
           </p>
         )}
-        <p className="mt-1 flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
+        <p className="mt-1 flex min-w-0 flex-wrap items-center justify-end gap-1 text-[10px] text-muted-foreground">
           {fromCustomer && message.isAfterHours && (
-            <span className="flex items-center gap-0.5" title={t.sandbox.afterHours}>
+            <span className="flex min-w-0 items-center gap-0.5" title={t.sandbox.afterHours}>
               <MoonIcon className="size-3" aria-hidden="true" /> {t.sandbox.afterHoursShort} ·
             </span>
           )}
