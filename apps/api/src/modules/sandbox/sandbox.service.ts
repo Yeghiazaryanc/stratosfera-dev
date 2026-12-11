@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { type MessageRow, type Prisma, withTenantContext } from '@stratosfera/db';
 import {
   type AiConfig,
@@ -6,10 +7,20 @@ import {
   type DetectedLanguage,
   type KnowledgeCitation,
   type KnowledgeSearchHit,
+  type MediaKind,
+  type MediaTelemetry,
+  type MessageContentType,
   type MessagePage,
+  SANDBOX_AUDIO_MAX_BYTES,
+  SANDBOX_IMAGE_MAX_BYTES,
+  SANDBOX_IMAGE_MIME_TYPES,
   type SandboxConversation,
+  type SandboxMediaMime,
+  SandboxMediaMimeSchema,
+  type SendSandboxMediaFields,
   type SendSandboxMessageRequest,
   type SendSandboxMessageResponse,
+  TTS_LANGUAGES,
   type Telemetry,
   isAfterHours,
   isSupportedCurrency,
@@ -17,9 +28,20 @@ import {
 } from '@stratosfera/shared';
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
 import type { Logger } from '../../lib/logger';
+import { ObjectNotFoundError, type ObjectStorage } from '../../lib/storage/object-storage';
 import type { AuthContext } from '../auth/auth-context';
 import type { EmbeddingProvider } from '../ai/embedding-provider';
-import { detectLanguage } from '../ai/language';
+import { detectLanguage, replyLanguage } from '../ai/language';
+import {
+  MEDIA_TIMEOUT_MS,
+  type MediaProvider,
+  MediaProviderError,
+  type MediaTokenUsage,
+} from '../ai/media-provider';
+import { MEDIA_EXT_BY_MIME, normalizeDeclaredMime, sniffMediaType } from '../ai/media-sniff';
+import { AUDIO_PRICING } from '../ai/pricing';
+import type { EngagementScheduler } from '../engagement/engagement-queue';
+import { isPriceOrAvailabilityInquiry } from '../engagement/intent';
 import type { AvailabilityService } from '../bookings/availability.service';
 import type { BookingService } from '../bookings/booking.service';
 import { type BookingToolset, createBookingToolset } from '../bookings/booking-tools';
@@ -49,10 +71,17 @@ const CITATION_SNIPPET_MAX_CHARS = 240;
 
 const PROVIDER_FAILURE_NOTE =
   'AI provider is unavailable right now. The message was saved — please retry.';
+/** Read ceiling for serving stored media (uploads ≤ 10 MB, TTS replies smaller). */
+const MEDIA_READ_MAX_BYTES = 12 * 1024 * 1024;
+const VOICE_LANGUAGES: readonly string[] = TTS_LANGUAGES;
 
 export interface SandboxServiceDeps {
   llmProvider: LlmProvider;
   mediaPreprocessor: MediaPreprocessor;
+  mediaProvider: MediaProvider;
+  storage: ObjectStorage;
+  /** Smart Follow-Up producer (absent → follow-ups are not scheduled). */
+  engagement?: EngagementScheduler;
   embeddingProvider: EmbeddingProvider;
   bookingService: BookingService;
   availabilityService: AvailabilityService;
@@ -114,8 +143,92 @@ interface PreparedTurn {
   booking: BookingChatContext;
 }
 
+/** The customer message persisted in phase 1. */
+interface CustomerInput {
+  contentType: MessageContentType;
+  body: string;
+  media?: { storageKey: string; mimeType: SandboxMediaMime };
+}
+
+/** A validated, sniffed upload (pure; no I/O yet). */
+export interface ValidatedUpload {
+  kind: MediaKind;
+  mimeType: SandboxMediaMime;
+  ext: string;
+  bytes: Buffer;
+  filename: string;
+}
+
+export interface UploadedFileInput {
+  buffer: Buffer;
+  mimetype: string;
+  originalname: string;
+}
+
+/**
+ * Pure upload validation: the sniffed magic bytes decide the type (the
+ * declared MIME must agree unless the client sent a generic one), then the
+ * per-kind size ceiling applies.
+ */
+export function validateSandboxUpload(file: UploadedFileInput): ValidatedUpload {
+  const sniffed = sniffMediaType(file.buffer);
+  if (sniffed === null) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'Unsupported file. Attach a JPEG, PNG or WebP image, or a voice note.',
+      {
+        fieldErrors: { file: ['Unsupported file type'] },
+      },
+    );
+  }
+  const declared = normalizeDeclaredMime(file.mimetype);
+  const generic = declared === '' || declared === 'application/octet-stream';
+  const declaredParsed = SandboxMediaMimeSchema.safeParse(declared);
+  if (!generic && (!declaredParsed.success || declaredParsed.data !== sniffed)) {
+    throw new AppError('VALIDATION_ERROR', 'The file content does not match its declared type.', {
+      fieldErrors: { file: ['File type mismatch'] },
+    });
+  }
+  const isImage = (SANDBOX_IMAGE_MIME_TYPES as readonly string[]).includes(sniffed);
+  const max = isImage ? SANDBOX_IMAGE_MAX_BYTES : SANDBOX_AUDIO_MAX_BYTES;
+  if (file.buffer.byteLength > max) {
+    const message = isImage
+      ? 'Images must be 5 MB or smaller'
+      : 'Voice notes must be 10 MB or smaller';
+    throw new AppError('PAYLOAD_TOO_LARGE', message, { fieldErrors: { file: [message] } });
+  }
+  const ext = MEDIA_EXT_BY_MIME[sniffed];
+  // Server-chosen name (language hint kept for the deterministic mock STT).
+  const hint = /^(hy|ru|en)[-_.]/iu.exec(file.originalname)?.[1]?.toLowerCase() ?? 'voice';
+  return {
+    kind: isImage ? 'IMAGE' : 'AUDIO',
+    mimeType: sniffed,
+    ext,
+    bytes: file.buffer,
+    filename: `${hint}-note.${ext}`,
+  };
+}
+
+export function buildSandboxMediaKey(tenantId: string, ext: string): string {
+  return `tenants/${tenantId}/media/${randomUUID()}.${ext}`;
+}
+
+/** What phase 3 needs besides the LLM result. */
+interface FinishOptions {
+  /** Text the customer effectively asked (typed text, transcript or vision context). */
+  customerText: string;
+  /** STT transcript / Vision summary persisted on the customer message. */
+  customerTranscript?: string;
+  /** Extra usage rows (vision tokens, STT / TTS estimates). */
+  mediaUsage: MediaTokenUsage[];
+  /** Explicit voice-reply preview requested from the sandbox UI. */
+  voicePreview: boolean;
+  mediaTelemetry?: MediaTelemetry;
+}
+
 export function createSandboxService(deps: SandboxServiceDeps) {
   const { llmProvider, mediaPreprocessor, embeddingProvider, logger, now } = deps;
+  const { mediaProvider, storage, engagement } = deps;
   const { bookingService, availabilityService } = deps;
   const timeoutMs = deps.llmTimeoutMs ?? LLM_TIMEOUT_MS;
 
@@ -123,7 +236,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
   async function prepareTurn(
     auth: AuthContext,
     conversationId: string,
-    input: SendSandboxMessageRequest,
+    input: CustomerInput,
     correlationId: string,
   ): Promise<PreparedTurn> {
     return withTenantContext(auth.tenantId, async (tx) => {
@@ -221,6 +334,10 @@ export function createSandboxService(deps: SandboxServiceDeps) {
           isAfterHours: afterHours,
           correlationId,
           deliveryStatus: 'RECEIVED',
+          ...(input.media !== undefined && {
+            mediaStorageKey: input.media.storageKey,
+            mediaMimeType: input.media.mimeType,
+          }),
         },
       });
       await tx.conversation.update({
@@ -274,7 +391,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
   async function generate(
     tenantId: string,
     turn: PreparedTurn,
-    input: SendSandboxMessageRequest,
+    input: { contentType: MessageContentType; body: string },
     correlationId: string,
     tools: BookingToolset,
   ): Promise<
@@ -332,6 +449,387 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       signal,
     );
     return { kind: 'llm', output, hits };
+  }
+
+  function toolsFor(
+    auth: AuthContext,
+    turn: PreparedTurn,
+    conversationId: string,
+    correlationId: string,
+  ): BookingToolset {
+    return createBookingToolset({
+      tenantId: auth.tenantId,
+      timezone: turn.tenant.timezone,
+      conversationId,
+      messageId: turn.userMessage.id,
+      contactId: turn.contactId,
+      correlationId,
+      bookingService,
+      availabilityService,
+    });
+  }
+
+  async function bestEffortDelete(key: string, correlationId: string): Promise<void> {
+    try {
+      await storage.deleteObject(key);
+    } catch (err: unknown) {
+      logger.warn({ err, correlationId }, 'failed to delete sandbox media object');
+    }
+  }
+
+  /**
+   * Provider failure: persist a SYSTEM note (best-effort) and surface
+   * AI_PROVIDER_ERROR. The customer message is already saved.
+   */
+  async function failTurn(
+    auth: AuthContext,
+    conversationId: string,
+    turn: PreparedTurn,
+    correlationId: string,
+    err: unknown,
+    stage: 'llm' | 'media',
+  ): Promise<never> {
+    const providerError =
+      err instanceof LlmProviderError || err instanceof MediaProviderError ? err : null;
+    logger.error(
+      {
+        err:
+          providerError === null
+            ? err
+            : {
+                name: providerError.name,
+                kind: providerError.kind,
+                httpStatus: providerError.httpStatus,
+              },
+        correlationId,
+        conversationId,
+        provider: stage === 'llm' ? llmProvider.name : mediaProvider.mode,
+        stage,
+      },
+      stage === 'llm' ? 'sandbox llm generation failed' : 'sandbox media understanding failed',
+    );
+    try {
+      await withTenantContext(auth.tenantId, async (tx) => {
+        const note = await tx.message.create({
+          data: {
+            tenantId: auth.tenantId,
+            conversationId,
+            senderType: 'SYSTEM',
+            body: PROVIDER_FAILURE_NOTE,
+            isAfterHours: turn.afterHours,
+            correlationId,
+            deliveryStatus: 'FAILED',
+          },
+        });
+        await tx.conversation.update({
+          where: { id: conversationId },
+          data: { lastMessageAt: note.createdAt },
+        });
+      });
+    } catch (dbErr: unknown) {
+      // Secondary failure must not mask the primary one: the client still gets AI_PROVIDER_ERROR.
+      logger.error(
+        { err: dbErr, correlationId, conversationId },
+        'failed to persist provider-failure note',
+      );
+    }
+    throw new AppError('AI_PROVIDER_ERROR', 'The AI provider failed to respond. Please retry.', {
+      cause: err,
+    });
+  }
+
+  async function generateOrFail(
+    auth: AuthContext,
+    conversationId: string,
+    turn: PreparedTurn,
+    input: { contentType: MessageContentType; body: string },
+    correlationId: string,
+    tools: BookingToolset,
+  ): Promise<Awaited<ReturnType<typeof generate>>> {
+    try {
+      return await generate(auth.tenantId, turn, input, correlationId, tools);
+    } catch (err: unknown) {
+      return failTurn(auth, conversationId, turn, correlationId, err, 'llm');
+    }
+  }
+
+  /** Language the customer most likely wants (typed text, else the tenant's first language). */
+  function languageHintFor(turn: PreparedTurn, typed: string): string {
+    if (typed.trim() !== '') return replyLanguage(detectLanguage(typed));
+    return turn.config.supportedLanguages[0] ?? 'en';
+  }
+
+  /** Phase 2a (no TX): Vision or STT with a hard timeout. */
+  async function understandMediaOrFail(
+    auth: AuthContext,
+    conversationId: string,
+    turn: PreparedTurn,
+    upload: ValidatedUpload,
+    typed: string,
+    correlationId: string,
+  ): Promise<{ summary: string; llmText: string; intentText: string; usage: MediaTokenUsage[] }> {
+    const signal = AbortSignal.timeout(MEDIA_TIMEOUT_MS);
+    try {
+      if (upload.kind === 'AUDIO') {
+        const stt = await mediaProvider.transcribeAudio(
+          { audioBuffer: upload.bytes, mimeType: upload.mimeType, filename: upload.filename },
+          signal,
+        );
+        if (stt.transcript === '') {
+          throw new MediaProviderError('invalid_response', 'Empty transcript');
+        }
+        const llmText = typed === '' ? stt.transcript : `${typed}\n\n${stt.transcript}`;
+        const minutes = Math.max(1, Math.ceil((stt.durationSec ?? 60) / 60));
+        return {
+          summary: stt.transcript,
+          llmText,
+          intentText: llmText,
+          usage: [
+            {
+              model: mediaProvider.mode === 'mock' ? 'mock-stt' : 'stt',
+              promptTokens: 0,
+              completionTokens: 0,
+              estimatedCostUsdMicros:
+                mediaProvider.mode === 'mock' ? 0 : minutes * AUDIO_PRICING.sttMicrosPerMinute,
+            },
+          ],
+        };
+      }
+      const catalog = turn.services.map((svc) => svc.name).slice(0, 40);
+      const vision = await mediaProvider.analyzeImage(
+        {
+          imageBuffer: upload.bytes,
+          mimeType: upload.mimeType,
+          prompt:
+            `Describe what the customer is showing and which service they most likely want.` +
+            (catalog.length > 0 ? ` The business offers: ${catalog.join('; ')}.` : '') +
+            (typed === '' ? '' : ` The customer wrote: "${typed}".`),
+          languageHint: languageHintFor(turn, typed),
+        },
+        signal,
+      );
+      const photoNote = `[The customer sent a photo. Photo description: ${vision.description}]`;
+      const llmText = typed === '' ? photoNote : `${typed}\n\n${photoNote}`;
+      return {
+        summary: vision.description,
+        llmText,
+        // A bare photo is a "how much / can you do this?" inquiry by nature.
+        intentText: typed === '' ? 'price of the service in the photo' : typed,
+        usage: [vision.tokenUsage],
+      };
+    } catch (err: unknown) {
+      return failTurn(auth, conversationId, turn, correlationId, err, 'media');
+    }
+  }
+
+  /** Phase 2b (no TX): optional TTS reply, stored before TX2. Failures degrade to text-only. */
+  async function maybeSynthesizeVoice(
+    tenantId: string,
+    turn: PreparedTurn,
+    replyText: string,
+    detected: DetectedLanguage,
+    voicePreview: boolean,
+    correlationId: string,
+  ): Promise<{ storageKey: string; mimeType: string; usage: MediaTokenUsage } | null> {
+    const language = replyLanguage(detected);
+    const wanted =
+      voicePreview || (turn.config.voiceReplyEnabled && VOICE_LANGUAGES.includes(language));
+    if (!wanted || replyText.trim() === '') return null;
+    try {
+      const speech = await mediaProvider.synthesizeSpeech(
+        { text: replyText, voice: turn.config.voiceId, language },
+        AbortSignal.timeout(MEDIA_TIMEOUT_MS),
+      );
+      const ext = speech.mimeType === 'audio/wav' ? 'wav' : 'mp3';
+      const storageKey = buildSandboxMediaKey(tenantId, ext);
+      await storage.putObject({
+        key: storageKey,
+        contentType: speech.mimeType,
+        body: speech.audioBuffer,
+      });
+      return {
+        storageKey,
+        mimeType: speech.mimeType,
+        usage: {
+          model: mediaProvider.mode === 'mock' ? 'mock-tts' : 'tts',
+          promptTokens: 0,
+          completionTokens: 0,
+          estimatedCostUsdMicros:
+            mediaProvider.mode === 'mock'
+              ? 0
+              : Array.from(replyText).length * AUDIO_PRICING.ttsMicrosPerChar,
+        },
+      };
+    } catch (err: unknown) {
+      logger.warn(
+        {
+          err:
+            err instanceof MediaProviderError
+              ? { kind: err.kind, httpStatus: err.httpStatus }
+              : err,
+          correlationId,
+          provider: mediaProvider.mode,
+        },
+        'voice reply synthesis failed; replying with text only',
+      );
+      return null;
+    }
+  }
+
+  /** Best-effort Smart Follow-Up scheduling after an unbooked price / availability inquiry. */
+  async function maybeScheduleFollowUp(
+    tenantId: string,
+    conversationId: string,
+    turn: PreparedTurn,
+    customerText: string,
+    booked: boolean,
+    correlationId: string,
+  ): Promise<void> {
+    if (engagement === undefined || !turn.config.smartFollowUpEnabled || booked) return;
+    if (!isPriceOrAvailabilityInquiry(customerText)) return;
+    try {
+      await engagement.scheduleFollowUp(
+        {
+          tenantId,
+          conversationId,
+          triggerMessageId: turn.userMessage.id,
+          triggerAt: turn.userMessage.createdAt,
+          delayMinutes: turn.config.followUpDelayMinutes,
+        },
+        correlationId,
+      );
+    } catch (err: unknown) {
+      logger.error({ err, correlationId, conversationId }, 'follow-up scheduling failed');
+    }
+  }
+
+  /** Phase 3 (short TX): persist reply, transcript and usage; build telemetry. */
+  async function finishTurn(
+    auth: AuthContext,
+    conversationId: string,
+    turn: PreparedTurn,
+    result: Awaited<ReturnType<typeof generate>>,
+    correlationId: string,
+    tools: BookingToolset,
+    options: FinishOptions,
+  ): Promise<SendSandboxMessageResponse> {
+    const replyText = result.kind === 'llm' ? result.output.text : result.text;
+    const detectedLanguage =
+      result.kind === 'llm' ? result.output.detectedLanguage : result.detectedLanguage;
+    const voice = await maybeSynthesizeVoice(
+      auth.tenantId,
+      turn,
+      replyText,
+      detectedLanguage,
+      options.voicePreview,
+      correlationId,
+    );
+    const mediaUsage = voice === null ? options.mediaUsage : [...options.mediaUsage, voice.usage];
+
+    const { assistant, customer } = await withTenantContext(auth.tenantId, async (tx) => {
+      const customerRow =
+        options.customerTranscript === undefined
+          ? turn.userMessage
+          : await tx.message.update({
+              where: { id: turn.userMessage.id },
+              data: { mediaTranscript: options.customerTranscript },
+            });
+      const message = await tx.message.create({
+        data: {
+          tenantId: auth.tenantId,
+          conversationId,
+          senderType: 'AI',
+          body: replyText,
+          isAfterHours: turn.afterHours,
+          correlationId,
+          deliveryStatus: 'SENT',
+          ...(voice !== null && {
+            isVoiceReply: true,
+            mediaStorageKey: voice.storageKey,
+            mediaMimeType: voice.mimeType,
+          }),
+        },
+      });
+      const usageRows = [
+        ...(result.kind === 'llm' ? [result.output] : []),
+        ...mediaUsage.map((u) => ({ ...u, latencyMs: 0 })),
+      ];
+      for (const usage of usageRows) {
+        await tx.aiUsageLog.create({
+          data: {
+            tenantId: auth.tenantId,
+            conversationId,
+            model: usage.model,
+            promptTokens: usage.promptTokens,
+            completionTokens: usage.completionTokens,
+            estimatedCostUsdMicros: usage.estimatedCostUsdMicros,
+            latencyMs: usage.latencyMs,
+            correlationId,
+          },
+        });
+      }
+      await tx.conversation.update({
+        where: { id: conversationId },
+        data: { lastMessageAt: message.createdAt },
+      });
+      return { assistant: message, customer: customerRow };
+    });
+
+    const usage =
+      result.kind === 'llm'
+        ? result.output
+        : {
+            model: 'none',
+            promptTokens: 0,
+            completionTokens: 0,
+            estimatedCostUsdMicros: 0,
+            latencyMs: 0,
+          };
+    const mediaTokens = options.mediaUsage.reduce(
+      (sum, u) => sum + u.promptTokens + u.completionTokens,
+      0,
+    );
+    const telemetry: Telemetry = {
+      provider: result.kind === 'llm' ? llmProvider.name : 'none',
+      model: usage.model,
+      latencyMs: usage.latencyMs,
+      promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens,
+      totalTokens: usage.promptTokens + usage.completionTokens,
+      estimatedCostUsdMicros: usage.estimatedCostUsdMicros,
+      isAfterHours: turn.afterHours,
+      detectedLanguage,
+      mediaFallback: result.kind === 'media_fallback',
+      monthTokensUsed: turn.monthUsed + usage.promptTokens + usage.completionTokens + mediaTokens,
+      monthlyTokenBudget: turn.config.monthlyTokenBudget,
+      correlationId,
+      citations: result.kind === 'llm' ? result.hits.map(toCitation) : [],
+    };
+    const bookingAction = tools.lastAction();
+    if (bookingAction !== undefined) telemetry.bookingAction = bookingAction;
+    if (options.mediaTelemetry !== undefined || voice !== null) {
+      telemetry.media = {
+        ...options.mediaTelemetry,
+        voiceReplyGenerated: voice !== null,
+        providerMode: mediaProvider.mode,
+      };
+    }
+
+    const booked = bookingAction?.action === 'booked' || bookingAction?.action === 'rescheduled';
+    await maybeScheduleFollowUp(
+      auth.tenantId,
+      conversationId,
+      turn,
+      options.customerText,
+      booked,
+      correlationId,
+    );
+
+    return {
+      userMessage: toMessageDto(customer),
+      assistantMessage: toMessageDto(assistant),
+      telemetry,
+    };
   }
 
   return {
@@ -421,11 +919,23 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     },
 
     async remove(tenantId: string, conversationId: string): Promise<void> {
-      const { count } = await withTenantContext(tenantId, (tx) =>
+      const mediaKeys = await withTenantContext(tenantId, async (tx) => {
+        const media = await tx.message.findMany({
+          where: {
+            conversationId,
+            conversation: { isSandbox: true },
+            mediaStorageKey: { not: null },
+          },
+          select: { mediaStorageKey: true },
+        });
         // isSandbox guard: this endpoint can never delete a real customer thread.
-        tx.conversation.deleteMany({ where: { id: conversationId, isSandbox: true } }),
-      );
-      if (count === 0) throw new AppError('NOT_FOUND', 'Sandbox conversation not found');
+        const { count } = await tx.conversation.deleteMany({
+          where: { id: conversationId, isSandbox: true },
+        });
+        if (count === 0) throw new AppError('NOT_FOUND', 'Sandbox conversation not found');
+        return media.flatMap((m) => (m.mediaStorageKey === null ? [] : [m.mediaStorageKey]));
+      });
+      for (const key of mediaKeys) await bestEffortDelete(key, 'sandbox-remove');
     },
 
     /**
@@ -440,141 +950,130 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       correlationId: string,
     ): Promise<SendSandboxMessageResponse> {
       const turn = await prepareTurn(auth, conversationId, input, correlationId);
-      const tools = createBookingToolset({
-        tenantId: auth.tenantId,
-        timezone: turn.tenant.timezone,
-        conversationId,
-        messageId: turn.userMessage.id,
-        contactId: turn.contactId,
-        correlationId,
-        bookingService,
-        availabilityService,
+      const tools = toolsFor(auth, turn, conversationId, correlationId);
+      const result = await generateOrFail(auth, conversationId, turn, input, correlationId, tools);
+      return finishTurn(auth, conversationId, turn, result, correlationId, tools, {
+        customerText: input.body,
+        mediaUsage: [],
+        voicePreview: false,
       });
+    },
 
-      let result: Awaited<ReturnType<typeof generate>>;
+    /**
+     * Multimodal turn (image or voice note). Upload to storage, Vision / STT,
+     * LLM and optional TTS all run strictly outside DB transactions.
+     */
+    async sendMedia(
+      auth: AuthContext,
+      conversationId: string,
+      upload: ValidatedUpload,
+      fields: SendSandboxMediaFields,
+      correlationId: string,
+    ): Promise<SendSandboxMessageResponse> {
+      const storageKey = buildSandboxMediaKey(auth.tenantId, upload.ext);
+      await storage.putObject({
+        key: storageKey,
+        contentType: upload.mimeType,
+        body: upload.bytes,
+      });
+      const typed = fields.text ?? '';
+      let turn: PreparedTurn;
       try {
-        result = await generate(auth.tenantId, turn, input, correlationId, tools);
+        turn = await prepareTurn(
+          auth,
+          conversationId,
+          {
+            contentType: upload.kind,
+            body: typed,
+            media: { storageKey, mimeType: upload.mimeType },
+          },
+          correlationId,
+        );
       } catch (err: unknown) {
-        const providerError = err instanceof LlmProviderError ? err : null;
-        logger.error(
-          {
-            err:
-              providerError === null
-                ? err
-                : {
-                    name: providerError.name,
-                    kind: providerError.kind,
-                    httpStatus: providerError.httpStatus,
-                  },
-            correlationId,
-            conversationId,
-            provider: llmProvider.name,
-          },
-          'sandbox llm generation failed',
+        await bestEffortDelete(storageKey, correlationId);
+        throw err;
+      }
+      const tools = toolsFor(auth, turn, conversationId, correlationId);
+      const mediaTelemetry: MediaTelemetry = {
+        inputType: upload.kind,
+        providerMode: mediaProvider.mode,
+      };
+
+      if (!turn.config.visionEnabled) {
+        // Image & voice understanding is off: polite fallback, no provider call.
+        const result = await generateOrFail(
+          auth,
+          conversationId,
+          turn,
+          { contentType: upload.kind, body: typed },
+          correlationId,
+          tools,
         );
-        try {
-          await withTenantContext(auth.tenantId, async (tx) => {
-            const note = await tx.message.create({
-              data: {
-                tenantId: auth.tenantId,
-                conversationId,
-                senderType: 'SYSTEM',
-                body: PROVIDER_FAILURE_NOTE,
-                isAfterHours: turn.afterHours,
-                correlationId,
-                deliveryStatus: 'FAILED',
-              },
-            });
-            await tx.conversation.update({
-              where: { id: conversationId },
-              data: { lastMessageAt: note.createdAt },
-            });
-          });
-        } catch (dbErr: unknown) {
-          // Secondary failure must not mask the primary one: the client still gets AI_PROVIDER_ERROR.
-          logger.error(
-            { err: dbErr, correlationId, conversationId },
-            'failed to persist provider-failure note',
-          );
-        }
-        throw new AppError(
-          'AI_PROVIDER_ERROR',
-          'The AI provider failed to respond. Please retry.',
-          {
-            cause: err,
-          },
-        );
+        return finishTurn(auth, conversationId, turn, result, correlationId, tools, {
+          customerText: typed,
+          mediaUsage: [],
+          voicePreview: fields.voiceReply,
+          mediaTelemetry,
+        });
       }
 
-      const replyText = result.kind === 'llm' ? result.output.text : result.text;
-      const assistant = await withTenantContext(auth.tenantId, async (tx) => {
-        const message = await tx.message.create({
-          data: {
-            tenantId: auth.tenantId,
-            conversationId,
-            senderType: 'AI',
-            body: replyText,
-            isAfterHours: turn.afterHours,
-            correlationId,
-            deliveryStatus: 'SENT',
-          },
-        });
-        if (result.kind === 'llm') {
-          await tx.aiUsageLog.create({
-            data: {
-              tenantId: auth.tenantId,
-              conversationId,
-              model: result.output.model,
-              promptTokens: result.output.promptTokens,
-              completionTokens: result.output.completionTokens,
-              estimatedCostUsdMicros: result.output.estimatedCostUsdMicros,
-              latencyMs: result.output.latencyMs,
-              correlationId,
-            },
-          });
-        }
-        await tx.conversation.update({
-          where: { id: conversationId },
-          data: { lastMessageAt: message.createdAt },
-        });
-        return message;
-      });
-
-      const usage =
-        result.kind === 'llm'
-          ? result.output
-          : {
-              model: 'none',
-              promptTokens: 0,
-              completionTokens: 0,
-              estimatedCostUsdMicros: 0,
-              latencyMs: 0,
-            };
-      const telemetry: Telemetry = {
-        provider: result.kind === 'llm' ? llmProvider.name : 'none',
-        model: usage.model,
-        latencyMs: usage.latencyMs,
-        promptTokens: usage.promptTokens,
-        completionTokens: usage.completionTokens,
-        totalTokens: usage.promptTokens + usage.completionTokens,
-        estimatedCostUsdMicros: usage.estimatedCostUsdMicros,
-        isAfterHours: turn.afterHours,
-        detectedLanguage:
-          result.kind === 'llm' ? result.output.detectedLanguage : result.detectedLanguage,
-        mediaFallback: result.kind === 'media_fallback',
-        monthTokensUsed: turn.monthUsed + usage.promptTokens + usage.completionTokens,
-        monthlyTokenBudget: turn.config.monthlyTokenBudget,
+      const understood = await understandMediaOrFail(
+        auth,
+        conversationId,
+        turn,
+        upload,
+        typed,
         correlationId,
-        citations: result.kind === 'llm' ? result.hits.map(toCitation) : [],
-      };
-      const bookingAction = tools.lastAction();
-      if (bookingAction !== undefined) telemetry.bookingAction = bookingAction;
+      );
+      if (upload.kind === 'AUDIO') mediaTelemetry.transcript = understood.summary;
+      else mediaTelemetry.visionSummary = understood.summary;
 
-      return {
-        userMessage: toMessageDto(turn.userMessage),
-        assistantMessage: toMessageDto(assistant),
-        telemetry,
-      };
+      const result = await generateOrFail(
+        auth,
+        conversationId,
+        turn,
+        { contentType: 'TEXT', body: understood.llmText },
+        correlationId,
+        tools,
+      );
+      return finishTurn(auth, conversationId, turn, result, correlationId, tools, {
+        customerText: understood.intentText,
+        customerTranscript: understood.summary,
+        mediaUsage: understood.usage,
+        voicePreview: fields.voiceReply,
+        mediaTelemetry,
+      });
+    },
+
+    /** Stored media of a sandbox message (customer upload or AI voice reply); 404 otherwise. */
+    async getMedia(
+      tenantId: string,
+      messageId: string,
+    ): Promise<{ body: Buffer; mimeType: string }> {
+      const row = await withTenantContext(tenantId, (tx) =>
+        tx.message.findFirst({
+          where: {
+            id: messageId,
+            conversation: { isSandbox: true },
+            mediaStorageKey: { not: null },
+          },
+          select: { mediaStorageKey: true, mediaMimeType: true },
+        }),
+      );
+      const storageKey = row?.mediaStorageKey ?? null;
+      const mimeType = row?.mediaMimeType ?? null;
+      if (storageKey === null || mimeType === null) {
+        throw new AppError('NOT_FOUND', 'Media not found');
+      }
+      try {
+        const body = await storage.getObjectBuffer(storageKey, MEDIA_READ_MAX_BYTES);
+        return { body, mimeType };
+      } catch (err: unknown) {
+        if (err instanceof ObjectNotFoundError) {
+          throw new AppError('NOT_FOUND', 'Media not found', { cause: err });
+        }
+        throw err;
+      }
     },
   };
 }

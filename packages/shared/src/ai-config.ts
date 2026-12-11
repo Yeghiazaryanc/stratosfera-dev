@@ -23,6 +23,24 @@ export const LLM_MODELS = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'] as const;
 export const LlmModelSchema = z.enum(LLM_MODELS);
 export type LlmModel = z.infer<typeof LlmModelSchema>;
 
+/** OpenAI TTS voices (mirrors CHECK `chk_ai_configs_voice_id`). */
+export const TTS_VOICE_IDS = [
+  'alloy',
+  'ash',
+  'ballad',
+  'coral',
+  'echo',
+  'fable',
+  'nova',
+  'onyx',
+  'sage',
+  'shimmer',
+  'verse',
+] as const;
+export const TtsVoiceSchema = z.enum(TTS_VOICE_IDS);
+export type TtsVoice = z.infer<typeof TtsVoiceSchema>;
+
+/** Reply languages voice replies are synthesized for in production channels. */
 export const BOOKING_BUFFER_MAX_MINUTES = 120;
 
 /**
@@ -60,6 +78,12 @@ export const AiConfigSchema = z.object({
   checkOutTime: z.string(),
   businessAddress: z.string().nullable(),
   googleMapsUrl: z.string().nullable(),
+  voiceReplyEnabled: z.boolean(),
+  voiceId: z.string(),
+  smartFollowUpEnabled: z.boolean(),
+  followUpDelayMinutes: z.number().int(),
+  reviewBoosterEnabled: z.boolean(),
+  reviewUrl: z.string().nullable(),
   updatedAt: z.string(),
 });
 export type AiConfig = z.infer<typeof AiConfigSchema>;
@@ -93,9 +117,26 @@ export const UpdateAiConfigRequestSchema = nonEmptyPatch(
     checkOutTime: TimeOfDaySchema.optional(),
     businessAddress: z.string().trim().max(300).nullable().optional(),
     googleMapsUrl: HttpUrlSchema.nullable().optional(),
+    voiceReplyEnabled: z.boolean().optional(),
+    voiceId: TtsVoiceSchema.optional(),
+    smartFollowUpEnabled: z.boolean().optional(),
+    followUpDelayMinutes: z
+      .number()
+      .int()
+      .min(5, { error: 'Minimum 5 minutes' })
+      .max(1440, { error: 'Maximum 24 hours' })
+      .optional(),
+    reviewBoosterEnabled: z.boolean().optional(),
+    reviewUrl: HttpUrlSchema.nullable().optional(),
   }),
 );
 export type UpdateAiConfigRequest = z.infer<typeof UpdateAiConfigRequestSchema>;
 
 export const DEFAULT_MEDIA_FALLBACK_MESSAGE =
   'Thanks for sending this! I can only read text messages for now — could you describe your request in a message?';
+
+export const TTS_LANGUAGES = ['en', 'ru', 'es', 'pt', 'ar'] as const;
+
+export const FOLLOW_UP_DELAY_MIN_MINUTES = 5;
+export const FOLLOW_UP_DELAY_MAX_MINUTES = 1440;
+export const FOLLOW_UP_DEFAULT_DELAY_MINUTES = 120;

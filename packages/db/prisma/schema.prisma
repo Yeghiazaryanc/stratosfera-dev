@@ -42,6 +42,7 @@ enum KnowledgeSourceType {
   DOCX
   URL
   MANUAL
+  SPREADSHEET
 }
 
 enum IndexingStatus {
@@ -157,13 +158,15 @@ model Tenant {
 }
 
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  email        String   @unique
-  passwordHash String   @map("password_hash")
-  fullName     String   @map("full_name")
-  isActive     Boolean  @default(true) @map("is_active")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  id                    String    @id @default(uuid()) @db.Uuid
+  email                 String    @unique
+  passwordHash          String    @map("password_hash")
+  fullName              String    @map("full_name")
+  isActive              Boolean   @default(true) @map("is_active")
+  // Voice onboarding concierge (Sprint 2B): NULL → auto-open on first dashboard visit
+  onboardingCompletedAt DateTime? @map("onboarding_completed_at") @db.Timestamptz(3)
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
 
   memberships           TenantMember[]
   refreshTokens         RefreshToken[]
@@ -258,6 +261,14 @@ model AiConfig {
   checkOutTime         String      @default("12:00") @map("check_out_time")
   businessAddress      String?     @map("business_address")
   googleMapsUrl        String?     @map("google_maps_url")
+  // Voice replies & engagement automation (Sprint 2B)
+  voiceReplyEnabled    Boolean     @default(false) @map("voice_reply_enabled")
+  voiceId              String      @default("alloy") @map("voice_id")
+  smartFollowUpEnabled Boolean     @default(true) @map("smart_follow_up_enabled")
+  // CHECK 5..1440 in migration 0004
+  followUpDelayMinutes Int         @default(120) @map("follow_up_delay_minutes")
+  reviewBoosterEnabled Boolean     @default(true) @map("review_booster_enabled")
+  reviewUrl            String?     @map("review_url")
   updatedAt            DateTime    @updatedAt @map("updated_at")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -371,6 +382,13 @@ model Message {
   contentType       MessageContentType @default(TEXT) @map("content_type")
   body              String
   mediaMetadata     Json?              @map("media_metadata")
+  // Image / audio attachment (customer upload or AI voice reply), served via an authenticated route
+  mediaStorageKey   String?            @map("media_storage_key")
+  mediaMimeType     String?            @map("media_mime_type")
+  // STT transcript (AUDIO) or Vision summary (IMAGE)
+  mediaTranscript   String?            @map("media_transcript")
+  // AI reply delivered as synthesized speech (VIP voice metering; partial index in migration 0004)
+  isVoiceReply      Boolean            @default(false) @map("is_voice_reply")
   externalMessageId String?            @map("external_message_id")
   deliveryStatus    DeliveryStatus     @default(RECEIVED) @map("delivery_status")
   isAfterHours      Boolean            @default(false) @map("is_after_hours")

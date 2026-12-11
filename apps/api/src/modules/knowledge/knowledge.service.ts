@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { type Prisma, withTenantContext } from '@stratosfera/db';
 import {
   AppError,
   CONTENT_TYPE_BY_EXT,
   type CreateTextSourceRequest,
+  type ImportUrlRequest,
   KNOWLEDGE_CHUNK_PREVIEW_LIMIT,
   KNOWLEDGE_MAX_UPLOAD_BYTES,
   KNOWLEDGE_UPLOAD_EXPIRES_SEC,
@@ -17,6 +18,8 @@ import {
   type PresignUploadRequest,
   type PresignUploadResponse,
   UPLOAD_CONTENT_TYPES,
+  UploadContentTypeSchema,
+  maxUploadBytesFor,
 } from '@stratosfera/shared';
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
 import type { Logger } from '../../lib/logger';
@@ -29,7 +32,9 @@ import type { AuthContext } from '../auth/auth-context';
 import { EMBEDDING_TIMEOUT_MS, type EmbeddingProvider } from '../ai/embedding-provider';
 import { LlmProviderError } from '../ai/llm-provider';
 import { writeAudit } from '../shared/audit';
+import { extractPageText } from './html-extractor';
 import type { IndexingQueue } from './indexing-queue';
+import { type UrlFetcher, UrlImportError } from './url-fetcher';
 import { retrieveKnowledge } from './rag-retriever';
 
 type Tx = Prisma.TransactionClient;
@@ -40,7 +45,15 @@ export interface KnowledgeServiceDeps {
   storage: ObjectStorage;
   embeddingProvider: EmbeddingProvider;
   indexingQueue: IndexingQueue;
+  urlFetcher: UrlFetcher;
   logger: Logger;
+}
+
+const TITLE_MAX_CHARS = 200;
+
+function titleForPage(explicit: string | undefined, pageTitle: string | null, url: string): string {
+  const title = explicit ?? pageTitle ?? new URL(url).hostname;
+  return Array.from(title).slice(0, TITLE_MAX_CHARS).join('');
 }
 
 const sourceInclude = { _count: { select: { chunks: true } } } as const;
@@ -55,6 +68,7 @@ export function toKnowledgeSourceDto(row: SourceRow): KnowledgeSourceDto {
     errorMessage: row.errorMessage,
     chunkCount: row._count.chunks,
     hasFile: row.storageKey !== null,
+    sourceUrl: row.sourceUrl,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   });
@@ -67,7 +81,7 @@ async function findSource(tx: Tx, id: string): Promise<SourceRow> {
 }
 
 export function createKnowledgeService(deps: KnowledgeServiceDeps) {
-  const { storage, indexingQueue, logger } = deps;
+  const { storage, indexingQueue, urlFetcher, logger } = deps;
 
   /**
    * Enqueues indexing after the DB commit. If Redis is down the source is
@@ -193,6 +207,79 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
       return toKnowledgeSourceDto(row);
     },
 
+    /**
+     * 1-click website import: SSRF-safe fetch + HTML extraction strictly
+     * outside any TX, text snapshot stored like a text source, then the same
+     * BullMQ indexing pipeline (chunking, embeddings, dedupe).
+     */
+    async importUrl(
+      auth: AuthContext,
+      input: ImportUrlRequest,
+      correlationId: string,
+    ): Promise<KnowledgeSourceDto> {
+      let page: Awaited<ReturnType<UrlFetcher['fetchPage']>>;
+      try {
+        page = await urlFetcher.fetchPage(input.url);
+      } catch (err: unknown) {
+        if (err instanceof UrlImportError) {
+          logger.info({ correlationId, reason: err.code }, 'url import rejected');
+          throw new AppError('VALIDATION_ERROR', err.message, {
+            fieldErrors: { url: [err.message] },
+            cause: err,
+          });
+        }
+        throw err;
+      }
+      const extracted = extractPageText(page.text, page.contentType);
+      if (extracted.text.length === 0) {
+        const message = 'No readable text was found on this page.';
+        throw new AppError('VALIDATION_ERROR', message, { fieldErrors: { url: [message] } });
+      }
+
+      const sourceId = randomUUID();
+      const storageKey = buildKnowledgeKey(auth.tenantId, sourceId, 'txt');
+      const body = Buffer.from(extracted.text, 'utf8');
+      const contentHash = createHash('sha256').update(body).digest('hex');
+      await storage.putObject({ key: storageKey, contentType: 'text/plain; charset=utf-8', body });
+      let row: SourceRow;
+      try {
+        row = await withTenantContext(auth.tenantId, async (tx) => {
+          const created = await tx.knowledgeSource.create({
+            data: {
+              id: sourceId,
+              tenantId: auth.tenantId,
+              title: titleForPage(input.title, extracted.title, page.finalUrl),
+              type: 'URL',
+              status: 'PENDING',
+              storageKey,
+              sourceUrl: page.finalUrl,
+              contentHash,
+            },
+            include: sourceInclude,
+          });
+          await writeAudit(tx, {
+            tenantId: auth.tenantId,
+            actorUserId: auth.userId,
+            action: 'knowledge.url_imported',
+            resourceType: 'knowledge_source',
+            resourceId: sourceId,
+            metadata: {
+              host: new URL(page.finalUrl).hostname,
+              sizeBytes: page.sizeBytes,
+              chars: extracted.text.length,
+            },
+            correlationId,
+          });
+          return created;
+        });
+      } catch (err: unknown) {
+        await bestEffortDelete(storageKey, correlationId);
+        throw err;
+      }
+      await enqueueOrFail(auth.tenantId, sourceId, correlationId);
+      return toKnowledgeSourceDto(row);
+    },
+
     async presignUpload(
       auth: AuthContext,
       input: PresignUploadRequest,
@@ -262,11 +349,20 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
       if (head === null) {
         throw new AppError('CONFLICT', 'The file has not been uploaded yet');
       }
-      if (head.sizeBytes > KNOWLEDGE_MAX_UPLOAD_BYTES) {
-        throw new AppError('VALIDATION_ERROR', 'File is larger than 10 MB');
-      }
       const ext = storageKeyExt(source.storageKey);
       const expectedType = ext === null ? undefined : CONTENT_TYPE_BY_EXT[ext];
+      const declared = UploadContentTypeSchema.safeParse(expectedType);
+      const maxBytes = declared.success
+        ? maxUploadBytesFor(declared.data)
+        : KNOWLEDGE_MAX_UPLOAD_BYTES;
+      if (head.sizeBytes > maxBytes) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          maxBytes < KNOWLEDGE_MAX_UPLOAD_BYTES
+            ? 'Spreadsheets must be 2 MB or smaller'
+            : 'File is larger than 10 MB',
+        );
+      }
       const actualType = head.contentType?.split(';')[0]?.trim().toLowerCase() ?? null;
       if (actualType !== null && expectedType !== undefined && actualType !== expectedType) {
         throw new AppError(

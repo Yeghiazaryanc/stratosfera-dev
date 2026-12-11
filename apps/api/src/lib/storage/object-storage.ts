@@ -55,7 +55,7 @@ export class ObjectTooLargeError extends Error {
   }
 }
 
-export const StorageExtSchema = z.enum(['pdf', 'docx', 'txt', 'md']);
+export const StorageExtSchema = z.enum(['pdf', 'docx', 'txt', 'md', 'csv', 'xlsx']);
 export type StorageExt = z.infer<typeof StorageExtSchema>;
 
 /** `tenants/{tenantId}/knowledge/{sourceId}/{uuid}.{ext}` — never derived from client input. */

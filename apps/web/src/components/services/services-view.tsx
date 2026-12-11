@@ -1,7 +1,14 @@
 'use client';
 
 import { type ServiceDto, type SupportedCurrency, formatMinorCurrency } from '@stratosfera/shared';
-import { Loader2Icon, PencilIcon, PlusIcon, PowerIcon, ScissorsIcon } from 'lucide-react';
+import {
+  FileSpreadsheetIcon,
+  Loader2Icon,
+  PencilIcon,
+  PlusIcon,
+  PowerIcon,
+  ScissorsIcon,
+} from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { EmptyState, ErrorState, PageHeader } from '@/components/async-states';
@@ -14,6 +21,7 @@ import { useDeactivateService, useServices, useUpdateService } from '@/hooks/use
 import { errorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
 import { ServiceDialog } from './service-dialog';
+import { ServicesImportDialog } from './services-import-dialog';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 
@@ -28,6 +36,7 @@ export function ServicesView() {
     open: false,
     service: null,
   });
+  const [importOpen, setImportOpen] = useState(false);
   const defaultCurrency: SupportedCurrency = me.data?.tenant.currency ?? 'AMD';
   const busyId = deactivate.isPending
     ? deactivate.variables
@@ -116,9 +125,19 @@ export function ServicesView() {
         description={t.services.description}
         actions={
           canManage ? (
-            <Button className="w-full sm:w-auto" onClick={openCreate}>
-              <PlusIcon aria-hidden="true" /> {t.services.add}
-            </Button>
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setImportOpen(true);
+                }}
+              >
+                <FileSpreadsheetIcon aria-hidden="true" /> {t.services.import}
+              </Button>
+              <Button onClick={openCreate}>
+                <PlusIcon aria-hidden="true" /> {t.services.add}
+              </Button>
+            </div>
           ) : undefined
         }
       />
@@ -254,6 +273,7 @@ export function ServicesView() {
           }}
         />
       )}
+      {canManage && <ServicesImportDialog open={importOpen} onOpenChange={setImportOpen} />}
     </div>
   );
 }

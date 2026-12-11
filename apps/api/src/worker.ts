@@ -1,6 +1,6 @@
 /**
- * Background worker process: consumes the `knowledge-indexing` and
- * `booking-reminders` BullMQ queues.
+ * Background worker process: consumes the `knowledge-indexing`,
+ * `booking-reminders` and `engagement-jobs` BullMQ queues.
  *
  *   pnpm --filter @stratosfera/api dev:worker
  */
@@ -14,6 +14,8 @@ import {
   createBookingReminderWorker,
   createLoggingReminderDispatcher,
 } from './modules/bookings/reminder-worker';
+import { createLoggingEngagementDispatcher } from './modules/engagement/engagement-dispatcher';
+import { createEngagementWorker } from './modules/engagement/engagement-worker';
 import { createKnowledgeIndexingWorker } from './modules/knowledge/indexing-worker';
 
 const SHUTDOWN_TIMEOUT_MS = 30_000;
@@ -37,7 +39,15 @@ const reminders = createBookingReminderWorker({
   logger,
 });
 
-for (const w of [indexing.worker, reminders.worker]) {
+// Phase 3A swaps in WhatsApp / Instagram delivery behind EngagementDispatcher.
+const engagement = createEngagementWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  dispatcher: createLoggingEngagementDispatcher(logger),
+  logger,
+});
+
+for (const w of [indexing.worker, reminders.worker, engagement.worker]) {
   w.on('ready', () => {
     logger.info({ queue: w.name }, 'worker ready');
   });
@@ -58,7 +68,11 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   const failures: unknown[] = [];
   // 1. Stop taking jobs and let active ones finish (worker.close waits for them).
-  const closed = await Promise.allSettled([indexing.close(), reminders.close()]);
+  const closed = await Promise.allSettled([
+    indexing.close(),
+    reminders.close(),
+    engagement.close(),
+  ]);
   for (const result of closed) {
     if (result.status === 'rejected') failures.push(result.reason);
   }

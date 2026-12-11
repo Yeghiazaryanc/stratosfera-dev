@@ -26,6 +26,11 @@ const CommonEnvShape = {
   EMBEDDING_PROVIDER: optionalEnum(['openai', 'mock']),
   OPENAI_API_KEY: optionalNonEmpty,
   OPENAI_BASE_URL: z.url().default('https://api.openai.com/v1'),
+  /** Vision / STT / TTS provider; unset → OpenAI when OPENAI_API_KEY is set, else mock. */
+  MEDIA_PROVIDER: optionalEnum(['openai', 'mock']),
+  OPENAI_VISION_MODEL: z.string().min(1).default('gpt-4o-mini'),
+  OPENAI_STT_MODEL: z.string().min(1).default('gpt-4o-mini-transcribe'),
+  OPENAI_TTS_MODEL: z.string().min(1).default('gpt-4o-mini-tts'),
   /** BullMQ Redis key prefix (tests use a random one for isolation). */
   BULLMQ_PREFIX: z
     .string()

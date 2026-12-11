@@ -1,19 +1,52 @@
 'use client';
 
 import type { MessageDto } from '@stratosfera/shared';
-import { BotIcon, ImageIcon, MoonIcon } from 'lucide-react';
+import { AudioLinesIcon, BotIcon, ImageIcon, MoonIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { formatTime } from '@/lib/format';
 import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
 
-function Bubble({
-  message,
-  pending = false,
-}: {
-  message: Pick<MessageDto, 'senderType' | 'body' | 'contentType' | 'isAfterHours' | 'createdAt'>;
-  pending?: boolean;
-}) {
+type BubbleMessage = Pick<
+  MessageDto,
+  'senderType' | 'body' | 'contentType' | 'isAfterHours' | 'createdAt' | 'media' | 'isVoiceReply'
+>;
+
+/** Same-origin, cookie-authenticated media (tenant-checked by the API). */
+function MediaAttachment({ message }: { message: BubbleMessage }) {
+  const { t } = useI18n();
+  const { media } = message;
+  if (media === null) return null;
+  if (media.kind === 'IMAGE') {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element -- authenticated API path; next/image would proxy it without cookies
+      <img
+        src={media.url}
+        alt={t.sandbox.imageAlt}
+        loading="lazy"
+        decoding="async"
+        className="mb-1 block h-auto max-h-56 w-auto max-w-full rounded-lg border object-contain"
+      />
+    );
+  }
+  const label = message.isVoiceReply ? t.sandbox.voiceReply : t.sandbox.voiceNote;
+  return (
+    <div className="mb-1 min-w-0 space-y-1">
+      <span className="flex items-center gap-1 text-xs opacity-80">
+        <AudioLinesIcon className="size-3" aria-hidden="true" /> {label}
+      </span>
+      <audio
+        controls
+        preload="none"
+        src={media.url}
+        aria-label={label}
+        className="block h-10 w-full max-w-64 min-w-0"
+      />
+    </div>
+  );
+}
+
+function Bubble({ message, pending = false }: { message: BubbleMessage; pending?: boolean }) {
   const { t } = useI18n();
   if (message.senderType === 'SYSTEM') {
     return (
@@ -23,6 +56,8 @@ function Bubble({
     );
   }
   const fromCustomer = message.senderType === 'CUSTOMER';
+  /** STT transcript / Vision summary shown under the customer's media. */
+  const understood = fromCustomer ? (message.media?.transcript ?? null) : null;
   return (
     <li className={cn('flex min-w-0 gap-2', fromCustomer ? 'justify-end' : 'justify-start')}>
       {!fromCustomer && (
@@ -45,14 +80,28 @@ function Bubble({
         <span className="sr-only">
           {fromCustomer ? t.sandbox.customerPrefix : t.sandbox.aiPrefix}
         </span>
-        {message.contentType !== 'TEXT' && (
+        {message.media === null && message.contentType !== 'TEXT' && (
           <span className="mb-1 flex items-center gap-1 text-xs opacity-80">
-            <ImageIcon className="size-3" aria-hidden="true" /> {message.contentType.toLowerCase()}
+            {message.contentType === 'AUDIO' ? (
+              <AudioLinesIcon className="size-3" aria-hidden="true" />
+            ) : (
+              <ImageIcon className="size-3" aria-hidden="true" />
+            )}{' '}
+            {message.contentType === 'AUDIO' ? t.sandbox.voiceNote : t.sandbox.mediaImage}
           </span>
         )}
-        <p className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-          {message.body}
-        </p>
+        <MediaAttachment message={message} />
+        {message.body !== '' && (
+          <p className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+            {message.body}
+          </p>
+        )}
+        {understood !== null && (
+          <p className="mt-1 min-w-0 border-t border-current/15 pt-1 text-xs break-words italic opacity-80 [overflow-wrap:anywhere]">
+            {message.media?.kind === 'AUDIO' ? t.sandbox.mediaTranscript : t.sandbox.mediaVision}:{' '}
+            {understood}
+          </p>
+        )}
         <p className="mt-1 flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
           {fromCustomer && message.isAfterHours && (
             <span className="flex items-center gap-0.5" title={t.sandbox.afterHours}>
@@ -88,7 +137,10 @@ export function MessageList({
   return (
     <div
       ref={scrollRef}
-      className="h-full max-w-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 md:px-4"
+      // `relative`: the scroller is the containing block of the bubbles'
+      // absolutely positioned `sr-only` labels, so they stay clipped inside it
+      // instead of extending the page height by the whole chat history.
+      className="relative h-full max-w-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 md:px-4"
     >
       <ol
         role="log"
@@ -109,6 +161,8 @@ export function MessageList({
                 contentType: pending.contentType,
                 isAfterHours: false,
                 createdAt: new Date().toISOString(),
+                media: null,
+                isVoiceReply: false,
               }}
             />
             <li

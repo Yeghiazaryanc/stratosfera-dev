@@ -2,12 +2,14 @@
 
 import {
   type CreateServiceRequest,
+  ServiceImportResultSchema,
+  type ServiceImportMode,
   ServicePageSchema,
   ServiceSchema,
   type UpdateServiceRequest,
 } from '@stratosfera/shared';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { apiJson } from '@/lib/api-client';
+import { apiForm, apiJson } from '@/lib/api-client';
 import { queryKeys } from '@/lib/query-keys';
 
 const PAGE_SIZE = 50;
@@ -27,7 +29,25 @@ export function useServices() {
 
 function useInvalidateServices() {
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: queryKeys.services });
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.services }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboardSummary }),
+    ]);
+}
+
+/** Bulk CSV / XLSX catalog import (all rows or nothing). */
+export function useImportServices() {
+  const invalidate = useInvalidateServices();
+  return useMutation({
+    mutationFn: ({ file, mode }: { file: File; mode: ServiceImportMode }) => {
+      const form = new FormData();
+      form.set('mode', mode);
+      form.set('file', file, file.name);
+      return apiForm('/api/v1/services/import', form, ServiceImportResultSchema);
+    },
+    onSuccess: invalidate,
+  });
 }
 
 export function useCreateService() {

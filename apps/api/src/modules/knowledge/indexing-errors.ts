@@ -5,6 +5,7 @@ export type IndexingErrorCode =
   | 'UNSUPPORTED_TYPE'
   | 'EXTRACTION_FAILED'
   | 'NO_TEXT'
+  | 'TOO_MANY_ROWS'
   | 'EMBEDDING_FAILED'
   | 'INTERNAL';
 
@@ -13,11 +14,12 @@ export const INDEXING_ERROR_MESSAGES: Readonly<Record<IndexingErrorCode, string>
   FILE_MISSING: 'The uploaded file could not be found. Please upload it again.',
   FILE_TOO_LARGE: 'The file is larger than the 10 MB limit.',
   FILE_TYPE_MISMATCH:
-    'The file content does not match its declared type. Please upload a genuine PDF, DOCX or text file.',
+    'The file content does not match its declared type. Please upload a genuine PDF, DOCX, CSV, XLSX or text file.',
   UNSUPPORTED_TYPE: 'This source type cannot be indexed.',
   EXTRACTION_FAILED:
     'We could not read text from this file. It may be corrupted, password-protected, or contain only scanned images.',
   NO_TEXT: 'No readable text was found in this document.',
+  TOO_MANY_ROWS: 'The spreadsheet has more than 500 rows. Split it into smaller files.',
   EMBEDDING_FAILED: 'The AI embedding service is temporarily unavailable. Please re-index later.',
   INTERNAL: 'Indexing failed due to an internal error. Please try re-indexing.',
 };

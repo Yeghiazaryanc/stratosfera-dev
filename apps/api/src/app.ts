@@ -13,11 +13,16 @@ import type { ObjectStorage } from './lib/storage/object-storage';
 import type { EmbeddingProvider } from './modules/ai/embedding-provider';
 import type { LlmProvider } from './modules/ai/llm-provider';
 import type { MediaPreprocessor } from './modules/ai/media-preprocessor';
+import type { MediaProvider } from './modules/ai/media-provider';
+import type { EngagementScheduler } from './modules/engagement/engagement-queue';
+import { createOnboardingRouter } from './modules/onboarding/onboarding.routes';
+import { createOnboardingService } from './modules/onboarding/onboarding.service';
 import { createAuthRouter } from './modules/auth/auth.routes';
 import { createAuthService } from './modules/auth/auth.service';
 import type { IndexingQueue } from './modules/knowledge/indexing-queue';
 import { createKnowledgeRouter } from './modules/knowledge/knowledge.routes';
 import { createKnowledgeService } from './modules/knowledge/knowledge.service';
+import type { UrlFetcher } from './modules/knowledge/url-fetcher';
 import { createSandboxRouter } from './modules/sandbox/sandbox.routes';
 import { createSandboxService } from './modules/sandbox/sandbox.service';
 import { createServicesRouter } from './modules/services/services.routes';
@@ -54,14 +59,20 @@ export interface AppDeps {
   rateLimits?: Partial<RateLimitConfig>;
   llmProvider: LlmProvider;
   mediaPreprocessor: MediaPreprocessor;
+  /** Vision / STT / TTS (OpenAI or deterministic mock). */
+  mediaProvider: MediaProvider;
   embeddingProvider: EmbeddingProvider;
   objectStorage: ObjectStorage;
   indexingQueue: IndexingQueue;
+  /** SSRF-hardened fetcher for the website import. */
+  urlFetcher: UrlFetcher;
   calendarProvider: CalendarProvider;
   /** AES-256-GCM cipher for OAuth tokens at rest. */
   tokenCipher: TokenCipher;
   oauthStateStore: OAuthStateStore;
   reminderScheduler: ReminderScheduler;
+  /** Smart Follow-Up + Review Booster producer. */
+  engagementScheduler: EngagementScheduler;
   now?: () => Date;
 }
 
@@ -107,6 +118,7 @@ export function createApp(deps: AppDeps): Express {
     storage: deps.objectStorage,
     embeddingProvider: deps.embeddingProvider,
     indexingQueue: deps.indexingQueue,
+    urlFetcher: deps.urlFetcher,
     logger,
   });
 
@@ -121,6 +133,7 @@ export function createApp(deps: AppDeps): Express {
     calendarService,
     calendarProvider: deps.calendarProvider,
     reminders: deps.reminderScheduler,
+    engagement: deps.engagementScheduler,
     logger,
     now,
   });
@@ -128,6 +141,9 @@ export function createApp(deps: AppDeps): Express {
   const sandboxService = createSandboxService({
     llmProvider: deps.llmProvider,
     mediaPreprocessor: deps.mediaPreprocessor,
+    mediaProvider: deps.mediaProvider,
+    storage: deps.objectStorage,
+    engagement: deps.engagementScheduler,
     embeddingProvider: deps.embeddingProvider,
     bookingService,
     availabilityService,
@@ -154,7 +170,14 @@ export function createApp(deps: AppDeps): Express {
   );
   v1.use('/workspace', createWorkspaceRouter(authenticate));
   v1.use('/ai-config', createAiConfigRouter(authenticate, now));
-  v1.use('/services', createServicesRouter(authenticate));
+  v1.use(
+    '/services',
+    createServicesRouter({
+      authenticate,
+      rateLimiter: deps.rateLimiter,
+      importRateLimit: rateLimits.servicesImport,
+    }),
+  );
   v1.use(
     '/sandbox',
     createSandboxRouter({
@@ -172,10 +195,23 @@ export function createApp(deps: AppDeps): Express {
       storage: deps.objectStorage,
       rateLimiter: deps.rateLimiter,
       searchRateLimit: rateLimits.knowledgeSearch,
+      urlImportRateLimit: rateLimits.knowledgeUrlImport,
       logger,
     }),
   );
   v1.use('/dashboard', createDashboardRouter(authenticate, now));
+  v1.use(
+    '/onboarding',
+    createOnboardingRouter({
+      authenticate,
+      onboardingService: createOnboardingService({
+        storage: deps.objectStorage,
+        mediaProvider: deps.mediaProvider,
+        logger,
+        now,
+      }),
+    }),
+  );
   v1.use('/templates', createTemplatesRouter({ authenticate, templatesService }));
   v1.use('/booking-resources', createBookingResourcesRouter(authenticate));
   v1.use('/bookings', createBookingsRouter({ authenticate, bookingService, availabilityService }));

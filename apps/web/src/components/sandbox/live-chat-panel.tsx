@@ -14,12 +14,14 @@ import {
   useDeleteConversation,
   useSandboxConversations,
   useSandboxMessages,
+  useSendSandboxMedia,
   useSendSandboxMessage,
 } from '@/hooks/use-sandbox';
+import { useAiConfig } from '@/hooks/use-ai-config';
 import { errorMessage, isApiError } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
-import { ChatComposer } from './chat-composer';
+import { ChatComposer, type ComposerMedia } from './chat-composer';
 import { MessageList } from './message-list';
 import { SAMPLE_PROMPTS } from './sample-prompts';
 
@@ -63,6 +65,10 @@ export function LiveChatPanel({
   const activeId = selectedId ?? conversations.data?.items[0]?.id ?? null;
   const messages = useSandboxMessages(activeId);
   const send = useSendSandboxMessage(activeId);
+  const sendMedia = useSendSandboxMedia(activeId);
+  const aiConfig = useAiConfig();
+  const mediaEnabled = aiConfig.data?.config.visionEnabled ?? null;
+  const turnPending = send.isPending || sendMedia.isPending;
   const create = useCreateConversation();
   const remove = useDeleteConversation();
   const resetting = create.isPending || remove.isPending;
@@ -79,20 +85,34 @@ export function LiveChatPanel({
     }
   };
 
+  const failureTitle = (err: unknown) =>
+    isApiError(err) && err.code === 'TOKEN_BUDGET_EXCEEDED'
+      ? t.sandbox.budgetReached
+      : isApiError(err) && err.code === 'RATE_LIMITED'
+        ? t.sandbox.slowDown
+        : t.sandbox.aiFailed;
+
+  /** Photo / voice note turn; the attachment stays in the composer on failure. */
+  const sendMediaMessage = async (media: ComposerMedia) => {
+    if (turnPending || activeId === null) return false;
+    try {
+      const result = await sendMedia.mutateAsync(media);
+      onTelemetry?.(result.telemetry);
+      return true;
+    } catch (err: unknown) {
+      toast.error(failureTitle(err), { description: errorMessage(err) });
+      return false;
+    }
+  };
+
   const sendMessage = async (body: string, contentType: MessageContentType = 'TEXT') => {
-    if (send.isPending || activeId === null) return false;
+    if (turnPending || activeId === null) return false;
     try {
       const result = await send.mutateAsync({ body, contentType });
       onTelemetry?.(result.telemetry);
       return true;
     } catch (err: unknown) {
-      const title =
-        isApiError(err) && err.code === 'TOKEN_BUDGET_EXCEEDED'
-          ? t.sandbox.budgetReached
-          : isApiError(err) && err.code === 'RATE_LIMITED'
-            ? t.sandbox.slowDown
-            : t.sandbox.aiFailed;
-      toast.error(title, {
+      toast.error(failureTitle(err), {
         description: errorMessage(err),
         action: { label: t.common.retry, onClick: () => void sendMessage(body, contentType) },
       });
@@ -100,7 +120,11 @@ export function LiveChatPanel({
     }
   };
 
-  const pending = send.isPending ? send.variables : null;
+  const pending = send.isPending
+    ? send.variables
+    : sendMedia.isPending
+      ? { body: sendMedia.variables.caption, contentType: sendMedia.variables.kind }
+      : null;
   const noSession = conversations.isSuccess && activeId === null;
   const chatReady = activeId !== null && messages.isSuccess;
 
@@ -207,7 +231,7 @@ export function LiveChatPanel({
               variant="outline"
               size="sm"
               className="max-w-[16rem] shrink-0 snap-start"
-              disabled={!chatReady || send.isPending}
+              disabled={!chatReady || turnPending}
               onClick={() => void sendMessage(p.body, p.contentType)}
               title={p.body}
             >
@@ -222,8 +246,10 @@ export function LiveChatPanel({
 
       <ChatComposer
         disabled={!chatReady}
-        pending={send.isPending}
+        pending={turnPending}
         onSend={(text) => sendMessage(text)}
+        onSendMedia={sendMediaMessage}
+        mediaEnabled={mediaEnabled}
       />
       {footer}
     </Card>

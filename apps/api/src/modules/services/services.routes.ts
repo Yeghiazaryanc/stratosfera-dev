@@ -4,19 +4,72 @@ import {
   IdParamsSchema,
   ListServicesQuerySchema,
   MANAGER_ROLES,
+  SERVICES_IMPORT_MAX_BYTES,
+  ServiceImportFieldsSchema,
+  type SupportedCurrency,
+  SupportedCurrencySchema,
   UpdateServiceRequestSchema,
 } from '@stratosfera/shared';
 import { type RequestHandler, Router } from 'express';
+import type { RateLimitRule, RateLimiter } from '../../lib/rate-limiter';
 import { requireRole } from '../../middleware/auth';
+import { requireUploadedFile, singleFileUpload } from '../../middleware/multipart';
+import { rateLimit } from '../../middleware/rate-limit';
 import { getAuth } from '../auth/auth-context';
 import { toServiceDto } from '../shared/dto';
 import { parseIdParams } from '../shared/params';
+import { importServices, parseServiceRows, parseServicesFile } from './services-import';
 import { createService, deactivateService, listServices, updateService } from './services.service';
 
-export function createServicesRouter(authenticate: RequestHandler): Router {
+export interface ServicesRouterDeps {
+  authenticate: RequestHandler;
+  rateLimiter: RateLimiter;
+  importRateLimit: RateLimitRule;
+}
+
+export function createServicesRouter(deps: ServicesRouterDeps): Router {
   const router = Router();
-  router.use(authenticate);
+  router.use(deps.authenticate);
   const managersOnly = requireRole(...MANAGER_ROLES);
+  const importLimiter = rateLimit({
+    limiter: deps.rateLimiter,
+    name: 'services-import',
+    rule: deps.importRateLimit,
+    key: (req) => getAuth(req).tenantId,
+  });
+
+  /**
+   * Bulk `.csv` / `.xlsx` import. Parsing + row validation happen before any
+   * TX; the catalog write is one atomic, advisory-locked TX.
+   */
+  router.post(
+    '/import',
+    managersOnly,
+    importLimiter,
+    singleFileUpload({
+      field: 'file',
+      maxBytes: SERVICES_IMPORT_MAX_BYTES,
+      tooLargeMessage: 'The file must be 2 MB or smaller',
+    }),
+    async (req, res) => {
+      const auth = getAuth(req);
+      const fields = ServiceImportFieldsSchema.parse({ ...req.query, ...req.body });
+      const file = requireUploadedFile(req.file);
+      const table = await parseServicesFile(file.buffer);
+      const tenant = await withTenantContext(auth.tenantId, (tx) =>
+        tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { currency: true } }),
+      );
+      const parsedCurrency = SupportedCurrencySchema.safeParse(tenant.currency);
+      const defaultCurrency: SupportedCurrency = parsedCurrency.success
+        ? parsedCurrency.data
+        : 'AMD';
+      const { rows } = parseServiceRows(table, defaultCurrency);
+      const result = await withTenantContext(auth.tenantId, (tx) =>
+        importServices(tx, auth, rows, fields.mode, req.correlationId),
+      );
+      res.json(result);
+    },
+  );
 
   router.get('/', async (req, res) => {
     const { tenantId } = getAuth(req);

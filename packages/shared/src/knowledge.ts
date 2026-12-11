@@ -11,11 +11,27 @@ export const KNOWLEDGE_EMBEDDING_DIMENSIONS = 1536;
 export const KNOWLEDGE_SEARCH_MAX_TOP_N = 10;
 export const KNOWLEDGE_CHUNK_PREVIEW_LIMIT = 50;
 export const KNOWLEDGE_SEARCH_QUERY_MAX_CHARS = 500;
+/** `.csv` / `.xlsx` price lists are smaller than documents. */
+export const SPREADSHEET_MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+/** Max data rows rendered into a knowledge source from one spreadsheet. */
+export const KB_SPREADSHEET_MAX_ROWS = 500;
+/** URL import: response body ceiling, extracted-text ceiling, timeout and redirect hops. */
+export const URL_IMPORT_MAX_BYTES = 2 * 1024 * 1024;
+export const URL_IMPORT_MAX_TEXT_CHARS = 200_000;
+export const URL_IMPORT_TIMEOUT_MS = 10_000;
+export const URL_IMPORT_MAX_REDIRECTS = 3;
 
 export const KNOWLEDGE_INDEXING_QUEUE = 'knowledge-indexing';
 export const KNOWLEDGE_INDEXING_DLQ = 'knowledge-indexing-dlq';
 
-export const KnowledgeSourceTypeSchema = z.enum(['FAQ', 'PDF', 'DOCX', 'URL', 'MANUAL']);
+export const KnowledgeSourceTypeSchema = z.enum([
+  'FAQ',
+  'PDF',
+  'DOCX',
+  'URL',
+  'MANUAL',
+  'SPREADSHEET',
+]);
 export type KnowledgeSourceType = z.infer<typeof KnowledgeSourceTypeSchema>;
 
 export const IndexingStatusSchema = z.enum(['PENDING', 'INDEXING', 'READY', 'FAILED']);
@@ -33,6 +49,11 @@ export const UPLOAD_CONTENT_TYPES = {
   },
   'text/plain': { ext: 'txt', sourceType: 'MANUAL' },
   'text/markdown': { ext: 'md', sourceType: 'MANUAL' },
+  'text/csv': { ext: 'csv', sourceType: 'SPREADSHEET' },
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+    ext: 'xlsx',
+    sourceType: 'SPREADSHEET',
+  },
 } as const satisfies Readonly<
   Record<string, { ext: string; sourceType: Exclude<KnowledgeSourceType, 'URL' | 'FAQ'> }>
 >;
@@ -43,9 +64,23 @@ export const UploadContentTypeSchema = z.enum([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'text/plain',
   'text/markdown',
+  'text/csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 ]);
 
-export type KnowledgeFileKind = 'pdf' | 'docx' | 'text';
+export const SPREADSHEET_CONTENT_TYPES: readonly UploadContentType[] = [
+  'text/csv',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+];
+
+/** Per-type upload ceiling (spreadsheets are capped lower than documents). */
+export function maxUploadBytesFor(contentType: UploadContentType): number {
+  return SPREADSHEET_CONTENT_TYPES.includes(contentType)
+    ? SPREADSHEET_MAX_UPLOAD_BYTES
+    : KNOWLEDGE_MAX_UPLOAD_BYTES;
+}
+
+export type KnowledgeFileKind = 'pdf' | 'docx' | 'text' | 'csv' | 'xlsx';
 
 /** Extension of a server-generated storage key → declared file kind. */
 export const FILE_KIND_BY_EXT: Readonly<Record<string, KnowledgeFileKind>> = {
@@ -53,6 +88,8 @@ export const FILE_KIND_BY_EXT: Readonly<Record<string, KnowledgeFileKind>> = {
   docx: 'docx',
   txt: 'text',
   md: 'text',
+  csv: 'csv',
+  xlsx: 'xlsx',
 };
 
 export const CONTENT_TYPE_BY_EXT: Readonly<Record<string, string>> = {
@@ -60,6 +97,8 @@ export const CONTENT_TYPE_BY_EXT: Readonly<Record<string, string>> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   txt: 'text/plain',
   md: 'text/markdown',
+  csv: 'text/csv',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
 
 const TitleSchema = z
@@ -76,6 +115,8 @@ export const KnowledgeSourceSchema = z.object({
   errorMessage: z.string().nullable(),
   chunkCount: z.number().int(),
   hasFile: z.boolean(),
+  /** Origin page of a `URL` source (null otherwise). */
+  sourceUrl: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -115,16 +156,26 @@ export const CreateTextSourceRequestSchema = z.object({
 });
 export type CreateTextSourceRequest = z.infer<typeof CreateTextSourceRequestSchema>;
 
-export const PresignUploadRequestSchema = z.object({
-  title: TitleSchema,
-  fileName: z.string().trim().min(1).max(255),
-  contentType: UploadContentTypeSchema,
-  sizeBytes: z
-    .number()
-    .int()
-    .min(1, { error: 'File is empty' })
-    .max(KNOWLEDGE_MAX_UPLOAD_BYTES, { error: 'File is larger than 10 MB' }),
-});
+export const PresignUploadRequestSchema = z
+  .object({
+    title: TitleSchema,
+    fileName: z.string().trim().min(1).max(255),
+    contentType: UploadContentTypeSchema,
+    sizeBytes: z
+      .number()
+      .int()
+      .min(1, { error: 'File is empty' })
+      .max(KNOWLEDGE_MAX_UPLOAD_BYTES, { error: 'File is larger than 10 MB' }),
+  })
+  .superRefine((value, ctx) => {
+    if (value.sizeBytes > maxUploadBytesFor(value.contentType)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['sizeBytes'],
+        message: 'Spreadsheets must be 2 MB or smaller',
+      });
+    }
+  });
 export type PresignUploadRequest = z.infer<typeof PresignUploadRequestSchema>;
 
 export const PresignedUploadSchema = z.object({
@@ -141,6 +192,29 @@ export const PresignUploadResponseSchema = z.object({
   upload: PresignedUploadSchema,
 });
 export type PresignUploadResponse = z.infer<typeof PresignUploadResponseSchema>;
+
+/**
+ * Public web page link: must parse as a URL whose protocol is exactly `http:`
+ * or `https:`. Network-level SSRF checks (DNS, private ranges, redirects)
+ * happen server-side in the URL fetcher.
+ */
+export const ImportUrlRequestSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .min(1, { error: 'Enter a website address' })
+    .max(2048, { error: 'Maximum 2048 characters' })
+    .refine(
+      (value) => {
+        if (!URL.canParse(value)) return false;
+        const { protocol } = new URL(value);
+        return protocol === 'http:' || protocol === 'https:';
+      },
+      { error: 'Enter a valid http(s) link' },
+    ),
+  title: TitleSchema.optional(),
+});
+export type ImportUrlRequest = z.infer<typeof ImportUrlRequestSchema>;
 
 export const KnowledgeMatchTypeSchema = z.enum(['vector', 'trigram', 'hybrid']);
 export type KnowledgeMatchType = z.infer<typeof KnowledgeMatchTypeSchema>;

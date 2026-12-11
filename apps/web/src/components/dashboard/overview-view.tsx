@@ -1,6 +1,11 @@
 'use client';
 
-import { CURRENCY_DECIMALS, type DashboardSummaryResponse, PLAN_TIERS } from '@stratosfera/shared';
+import {
+  CURRENCY_DECIMALS,
+  type DashboardSummaryResponse,
+  type OnboardingTourTarget,
+  PLAN_TIERS,
+} from '@stratosfera/shared';
 import {
   ArrowRightIcon,
   CalendarCheckIcon,
@@ -8,7 +13,9 @@ import {
   ChevronDownIcon,
   CircleIcon,
   LayoutTemplateIcon,
+  MessagesSquareIcon,
   MoonStarIcon,
+  SparklesIcon,
   TrendingUpIcon,
 } from 'lucide-react';
 import type { Route } from 'next';
@@ -16,6 +23,7 @@ import Link from 'next/link';
 import { type ReactNode, useState } from 'react';
 import { ErrorState, PageHeader } from '@/components/async-states';
 import { RoiCalculator } from '@/components/roi/roi-calculator';
+import { VoiceConcierge } from '@/components/onboarding/voice-concierge';
 import { LiveChatPanel } from '@/components/sandbox/live-chat-panel';
 import { TemplateDialog } from '@/components/templates/template-dialog';
 import { Badge } from '@/components/ui/badge';
@@ -24,6 +32,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useDashboardSummary } from '@/hooks/use-dashboard';
+import { useCompleteOnboarding, useOnboardingStatus } from '@/hooks/use-onboarding';
 import { useCanManage } from '@/hooks/use-session';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
@@ -84,9 +93,11 @@ function AnalyticsSkeleton() {
 function Analytics({
   summary,
   onChooseTemplate,
+  onReplayTour,
 }: {
   summary: DashboardSummaryResponse;
   onChooseTemplate: () => void;
+  onReplayTour: () => void;
 }) {
   const { t, locale } = useI18n();
   const canManage = useCanManage();
@@ -100,10 +111,31 @@ function Analytics({
   const usagePct =
     usage.messagesLimit === 0 ? 0 : (usage.messagesUsedThisMonth / usage.messagesLimit) * 100;
 
-  const steps: readonly { done: boolean; label: string; href: Route }[] = [
-    { done: onboarding.hasAiConfig, label: t.dashboard.stepAiConfig, href: '/ai-config' },
+  const steps: readonly {
+    done: boolean;
+    label: string;
+    href: Route;
+    tour?: OnboardingTourTarget;
+  }[] = [
+    {
+      done: onboarding.hasAiConfig,
+      label: t.dashboard.stepAiConfig,
+      href: '/ai-config',
+      tour: 'tone-chat',
+    },
     { done: onboarding.hasServices, label: t.dashboard.stepServices, href: '/services' },
-    { done: onboarding.hasKnowledge, label: t.dashboard.stepKnowledge, href: '/knowledge' },
+    {
+      done: onboarding.hasKnowledge,
+      label: t.dashboard.stepKnowledge,
+      href: '/knowledge',
+      tour: 'url-import',
+    },
+    {
+      done: summary.channels.googleCalendarConnected,
+      label: t.dashboard.stepCalendar,
+      href: '/bookings',
+      tour: 'calendar',
+    },
     { done: onboarding.hasTestedSandbox, label: t.dashboard.stepSandbox, href: '/sandbox' },
   ];
   const doneCount = steps.filter((s) => s.done).length;
@@ -228,7 +260,7 @@ function Analytics({
           />
           <ol className="space-y-1">
             {steps.map((step) => (
-              <li key={step.href}>
+              <li key={step.href} data-tour={step.tour}>
                 <Link
                   href={step.href}
                   className="flex min-h-11 min-w-0 items-center gap-3 rounded-md px-2 text-sm transition-colors outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 md:min-h-9"
@@ -256,7 +288,21 @@ function Analytics({
                 </Link>
               </li>
             ))}
+            <li
+              data-tour="channels"
+              className="flex min-h-11 min-w-0 items-center gap-3 rounded-md px-2 text-sm text-muted-foreground md:min-h-9"
+            >
+              <MessagesSquareIcon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 break-words">{t.dashboard.stepChannels}</span>
+              <Badge variant="outline" className="shrink-0">
+                {t.dashboard.comingSoon}
+              </Badge>
+            </li>
           </ol>
+          <Button variant="ghost" size="sm" className="w-full sm:w-auto" onClick={onReplayTour}>
+            <SparklesIcon aria-hidden="true" />
+            {t.dashboard.replayTour}
+          </Button>
           <div className="space-y-2 rounded-lg border border-dashed p-3">
             {canManage ? (
               <Button className="w-full sm:w-auto" onClick={onChooseTemplate}>
@@ -278,6 +324,23 @@ export function OverviewView() {
   const { t } = useI18n();
   const summary = useDashboardSummary();
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const onboardingStatus = useOnboardingStatus();
+  const completeOnboarding = useCompleteOnboarding();
+  const [tourReplay, setTourReplay] = useState(false);
+  const [tourDismissed, setTourDismissed] = useState(false);
+  // Derived (no effect): auto-open once for users who never finished it, only
+  // after the summary rendered so every [data-tour] target is in the DOM.
+  const tourOpen =
+    tourReplay ||
+    (summary.isSuccess && onboardingStatus.data?.completed === false && !tourDismissed);
+
+  const finishTour = () => {
+    setTourReplay(false);
+    setTourDismissed(true);
+    if (onboardingStatus.data?.completed !== true && !completeOnboarding.isPending) {
+      completeOnboarding.mutate();
+    }
+  };
 
   return (
     <div className="max-w-full min-w-0 space-y-6 overflow-x-hidden">
@@ -302,6 +365,9 @@ export function OverviewView() {
               summary={summary.data}
               onChooseTemplate={() => {
                 setTemplatesOpen(true);
+              }}
+              onReplayTour={() => {
+                setTourReplay(true);
               }}
             />
           )}
@@ -328,6 +394,7 @@ export function OverviewView() {
       </div>
 
       <TemplateDialog open={templatesOpen} onOpenChange={setTemplatesOpen} />
+      {tourOpen && <VoiceConcierge onFinish={finishTour} />}
     </div>
   );
 }

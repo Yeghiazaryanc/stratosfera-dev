@@ -59,7 +59,7 @@ async function claimSource(payload: IndexingJobPayload): Promise<PreparedSource 
       select: { id: true, type: true, storageKey: true },
     });
     if (source === null) return null;
-    if (source.type === 'URL') throw new KnowledgeIndexingError('UNSUPPORTED_TYPE');
+    // URL sources are indexed from the server-stored text snapshot taken at import time.
     if (source.storageKey === null) throw new KnowledgeIndexingError('FILE_MISSING');
     const ext = storageKeyExt(source.storageKey);
     const kind = ext === null ? undefined : FILE_KIND_BY_EXT[ext];

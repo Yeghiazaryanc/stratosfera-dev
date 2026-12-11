@@ -1,7 +1,7 @@
 'use client';
 
 import type { KnowledgeSourceDto } from '@stratosfera/shared';
-import { FileTextIcon } from 'lucide-react';
+import { ExternalLinkIcon, FileTextIcon, GlobeIcon, SheetIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import {
   Table,
@@ -14,9 +14,34 @@ import {
 import { formatDate, formatInteger } from '@/lib/format';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
-import { sourceTypeLabel } from './source-meta';
+import { sourceHost, sourceTypeLabel } from './source-meta';
 import { SourceActions, type SourceActionHandlers } from './source-actions';
 import { StatusPill } from './status-pill';
+
+function SourceIcon({ type }: { type: KnowledgeSourceDto['type'] }) {
+  if (type === 'URL') return <GlobeIcon className="size-4" />;
+  if (type === 'SPREADSHEET') return <SheetIcon className="size-4" />;
+  return <FileTextIcon className="size-4" />;
+}
+
+/** External link to the imported page (never rendered as HTML, only as an href). */
+function SourceUrlLink({ url }: { url: string | null }) {
+  const { t } = useI18n();
+  if (url === null) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer nofollow"
+      className="inline-flex max-w-full min-w-0 items-center gap-1 text-xs text-primary underline-offset-4 hover:underline"
+      title={url}
+    >
+      <span className="truncate">{sourceHost(url)}</span>
+      <ExternalLinkIcon className="size-3 shrink-0" aria-hidden="true" />
+      <span className="sr-only">{t.knowledge.openSource}</span>
+    </a>
+  );
+}
 
 interface ListProps {
   sources: readonly KnowledgeSourceDto[];
@@ -35,10 +60,11 @@ function SourceCards({ sources, canManage, handlers }: ListProps) {
               className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-foreground"
               aria-hidden="true"
             >
-              <FileTextIcon className="size-4" />
+              <SourceIcon type={s.type} />
             </span>
             <div className="min-w-0 flex-1 space-y-1.5">
               <p className="font-medium break-words">{s.title}</p>
+              <SourceUrlLink url={s.sourceUrl} />
               <div className="flex flex-wrap items-center gap-1.5">
                 <StatusPill status={s.status} errorMessage={s.errorMessage} />
                 <Badge variant="outline">{sourceTypeLabel(s.type, t)}</Badge>
@@ -90,6 +116,7 @@ function SourceTable({ sources, canManage, handlers }: ListProps) {
                 <p className="truncate font-medium" title={s.title}>
                   {s.title}
                 </p>
+                <SourceUrlLink url={s.sourceUrl} />
               </TableCell>
               <TableCell>
                 <Badge variant="outline">{sourceTypeLabel(s.type, t)}</Badge>

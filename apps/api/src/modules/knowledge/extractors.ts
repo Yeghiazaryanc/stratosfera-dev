@@ -1,6 +1,13 @@
-import type { KnowledgeFileKind } from '@stratosfera/shared';
+import { KB_SPREADSHEET_MAX_ROWS, type KnowledgeFileKind } from '@stratosfera/shared';
 import mammoth from 'mammoth';
 import { extractText, getDocumentProxy } from 'unpdf';
+import {
+  SpreadsheetError,
+  type SheetTable,
+  parseCsv,
+  parseXlsx,
+  renderTableAsText,
+} from '../../lib/spreadsheet-parser';
 import { decodeStrictUtf8 } from './file-validator';
 import { KnowledgeIndexingError } from './indexing-errors';
 
@@ -45,6 +52,27 @@ async function extractDocx(bytes: Buffer): Promise<string> {
   return result.value;
 }
 
+async function extractSpreadsheet(bytes: Buffer, kind: 'csv' | 'xlsx'): Promise<string> {
+  const options = { maxRows: KB_SPREADSHEET_MAX_ROWS };
+  let table: SheetTable;
+  try {
+    if (kind === 'csv') {
+      const decoded = decodeStrictUtf8(bytes);
+      if (decoded === null) throw new KnowledgeIndexingError('FILE_TYPE_MISMATCH');
+      table = parseCsv(decoded, options);
+    } else {
+      table = await parseXlsx(bytes, options);
+    }
+  } catch (err: unknown) {
+    if (err instanceof SpreadsheetError) {
+      if (err.code === 'TOO_MANY_ROWS') throw new KnowledgeIndexingError('TOO_MANY_ROWS');
+      if (err.code === 'EMPTY') throw new KnowledgeIndexingError('NO_TEXT');
+    }
+    throw err;
+  }
+  return renderTableAsText(table);
+}
+
 /** Extracts clean UTF-8 text; parser failures become a user-safe EXTRACTION_FAILED. */
 export async function extractDocumentText(bytes: Buffer, kind: KnowledgeFileKind): Promise<string> {
   let raw: string;
@@ -62,6 +90,10 @@ export async function extractDocumentText(bytes: Buffer, kind: KnowledgeFileKind
         raw = decoded;
         break;
       }
+      case 'csv':
+      case 'xlsx':
+        raw = await extractSpreadsheet(bytes, kind);
+        break;
     }
   } catch (err: unknown) {
     if (err instanceof KnowledgeIndexingError) throw err;

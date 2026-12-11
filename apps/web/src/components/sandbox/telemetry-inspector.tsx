@@ -2,9 +2,17 @@ import type {
   BookingActionTelemetry,
   DetectedLanguage,
   KnowledgeCitation,
+  MediaTelemetry,
   Telemetry,
 } from '@stratosfera/shared';
-import { ActivityIcon, BookOpenIcon, CalendarCheckIcon, MoonIcon, SunIcon } from 'lucide-react';
+import {
+  ActivityIcon,
+  BookOpenIcon,
+  CalendarCheckIcon,
+  EyeIcon,
+  MoonIcon,
+  SunIcon,
+} from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -138,6 +146,46 @@ function BookingActionSummary({ action }: { action: BookingActionTelemetry }) {
   );
 }
 
+/** Vision / STT / TTS details of a photo or voice-note turn. */
+function MediaSummary({ media }: { media: MediaTelemetry }) {
+  const { t } = useI18n();
+  const understood = media.inputType === 'AUDIO' ? media.transcript : media.visionSummary;
+  return (
+    <section
+      aria-label={t.sandbox.telemetryMedia}
+      className="min-w-0 space-y-2 rounded-lg border p-3 text-sm"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <EyeIcon className="size-4 text-primary" aria-hidden="true" />
+        <span className="font-semibold">{t.sandbox.telemetryMedia}</span>
+        {media.inputType !== undefined && (
+          <Badge variant="secondary">
+            {media.inputType === 'AUDIO' ? t.sandbox.mediaAudio : t.sandbox.mediaImage}
+          </Badge>
+        )}
+        {media.providerMode !== undefined && (
+          <Badge variant="outline">
+            {t.sandbox.mediaProvider}: {media.providerMode}
+          </Badge>
+        )}
+      </div>
+      {understood !== undefined && (
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-xs text-muted-foreground">
+            {media.inputType === 'AUDIO' ? t.sandbox.mediaTranscript : t.sandbox.mediaVision}
+          </p>
+          <p className="text-xs break-words whitespace-pre-wrap">{understood}</p>
+        </div>
+      )}
+      {media.voiceReplyGenerated !== undefined && (
+        <p className="text-xs text-muted-foreground">
+          {t.sandbox.mediaVoiceReply}: {media.voiceReplyGenerated ? t.sandbox.yes : t.sandbox.no}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function TelemetryDetails({ telemetry: t }: { telemetry: Telemetry }) {
   const budgetPct =
     t.monthlyTokenBudget > 0
@@ -147,6 +195,7 @@ function TelemetryDetails({ telemetry: t }: { telemetry: Telemetry }) {
     <div className="space-y-4">
       <KnowledgeCitations citations={t.citations} />
       {t.bookingAction !== undefined && <BookingActionSummary action={t.bookingAction} />}
+      {t.media !== undefined && <MediaSummary media={t.media} />}
       <div className="flex flex-wrap gap-1.5">
         <Badge variant={t.provider === 'openai' ? 'default' : 'secondary'}>
           {t.provider === 'none'

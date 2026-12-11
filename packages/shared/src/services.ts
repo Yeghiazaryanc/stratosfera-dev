@@ -58,3 +58,41 @@ export const ListServicesQuerySchema = CursorPaginationQuerySchema.extend({
     .transform((v) => v === 'true'),
 });
 export type ListServicesQuery = z.infer<typeof ListServicesQuerySchema>;
+
+// ------------------------------------------------------------------
+// Bulk import (.csv / .xlsx)
+// ------------------------------------------------------------------
+
+export const SERVICES_IMPORT_MAX_BYTES = 2 * 1024 * 1024;
+export const SERVICES_IMPORT_MAX_ROWS = 200;
+
+export const ServiceImportModeSchema = z.enum(['merge', 'replace']);
+export type ServiceImportMode = z.infer<typeof ServiceImportModeSchema>;
+
+export const ServiceImportFieldsSchema = z.object({
+  mode: ServiceImportModeSchema.default('merge'),
+});
+
+/** One validated spreadsheet row (price already converted to minor units). */
+export const ServiceImportRowSchema = z.object({
+  name: ServiceFields.name,
+  description: ServiceFields.description,
+  durationMinutes: ServiceFields.durationMinutes,
+  priceMinor: ServiceFields.priceMinor,
+  currency: ServiceFields.currency,
+});
+export type ServiceImportRow = z.infer<typeof ServiceImportRowSchema>;
+
+export const ServiceImportResultSchema = z.object({
+  mode: ServiceImportModeSchema,
+  totalRows: z.number().int(),
+  created: z.number().int(),
+  updated: z.number().int(),
+  deactivated: z.number().int(),
+});
+export type ServiceImportResult = z.infer<typeof ServiceImportResultSchema>;
+
+/** Field-error key for a spreadsheet cell: `rows.<1-based data row>.<field>`. */
+export function serviceImportErrorKey(row: number, field: string): string {
+  return `rows.${String(row)}.${field}`;
+}

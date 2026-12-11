@@ -89,6 +89,8 @@ function refreshSession(): Promise<boolean> {
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
+  /** Multipart body (the browser sets the boundary `content-type` itself). */
+  form?: FormData;
   signal?: AbortSignal | undefined;
   /**
    * Public-page probe (landing, legal): a 401 is an expected answer, so skip
@@ -100,12 +102,14 @@ export interface RequestOptions {
 async function send(path: string, options: RequestOptions): Promise<Response> {
   const headers: Record<string, string> = { 'x-correlation-id': crypto.randomUUID() };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
+  const body: BodyInit | undefined =
+    options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
   try {
     return await fetch(path, {
       method: options.method ?? 'GET',
       credentials: 'same-origin',
       headers,
-      ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
+      ...(body !== undefined && { body }),
       ...(options.signal !== undefined && { signal: options.signal }),
     });
   } catch (err: unknown) {
@@ -177,6 +181,16 @@ export async function apiJson<S extends z.ZodType>(
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw invalidResponse();
   return parsed.data;
+}
+
+/** Multipart POST (file uploads) whose success body is validated against `schema`. */
+export function apiForm<S extends z.ZodType>(
+  path: string,
+  form: FormData,
+  schema: S,
+  options: Omit<RequestOptions, 'body' | 'form' | 'method'> = {},
+): Promise<z.output<S>> {
+  return apiJson(path, schema, { ...options, method: 'POST', form });
 }
 
 /** Request with no response body (204). */

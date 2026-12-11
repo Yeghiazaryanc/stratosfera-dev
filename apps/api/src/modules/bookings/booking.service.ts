@@ -38,6 +38,7 @@ import {
   widen,
 } from './booking-context';
 import { multiDayRejection, slotUnavailable } from './booking-errors';
+import type { EngagementScheduler } from '../engagement/engagement-queue';
 import type { ReminderScheduler } from './reminder-queue';
 
 type Tx = Prisma.TransactionClient;
@@ -125,6 +126,8 @@ export interface BookingServiceDeps {
   calendarService: CalendarConnectionService;
   calendarProvider: CalendarProvider;
   reminders: ReminderScheduler;
+  /** Review Booster + follow-up cancellation (absent → engagement jobs are not touched). */
+  engagement?: EngagementScheduler;
   logger: Logger;
   now: () => Date;
 }
@@ -337,7 +340,7 @@ function mapConstraintError(err: unknown): unknown {
 // ---------------------------------------------------------------------------
 
 export function createBookingService(deps: BookingServiceDeps) {
-  const { calendarService, calendarProvider, reminders, logger, now } = deps;
+  const { calendarService, calendarProvider, reminders, engagement, logger, now } = deps;
 
   function eventFor(row: BookingWithRelations, timezone: string): CalendarEventInput {
     const who = row.contact.displayName ?? 'Customer';
@@ -496,6 +499,41 @@ export function createBookingService(deps: BookingServiceDeps) {
         { err, tenantId, bookingId: row.id, correlationId },
         'reminder scheduling failed',
       );
+    }
+  }
+
+  /**
+   * Best-effort, after commit: (re)schedule the Review Booster at `endAt + 2h`
+   * and drop the conversation's pending Smart Follow-Up (the customer booked).
+   * The worker re-checks everything at fire time.
+   */
+  async function scheduleEngagement(
+    tenantId: string,
+    row: { id: string; endAt: Date; conversationId: string | null },
+    correlationId: string,
+  ): Promise<void> {
+    if (engagement === undefined) return;
+    try {
+      await engagement.scheduleReview(
+        { tenantId, bookingId: row.id, endAt: row.endAt },
+        correlationId,
+      );
+      if (row.conversationId !== null) await engagement.cancelFollowUp(row.conversationId);
+    } catch (err: unknown) {
+      logger.error(
+        { err, tenantId, bookingId: row.id, correlationId },
+        'engagement scheduling failed',
+      );
+    }
+  }
+
+  async function cancelEngagement(tenantId: string, bookingId: string, correlationId: string) {
+    if (engagement === undefined) return;
+    try {
+      await engagement.cancelReview(bookingId);
+    } catch (err: unknown) {
+      // A stale review job re-checks the booking status at fire time and is dropped.
+      logger.error({ err, tenantId, bookingId, correlationId }, 'review cancellation failed');
     }
   }
 
@@ -669,6 +707,7 @@ export function createBookingService(deps: BookingServiceDeps) {
       if (outcome.created) {
         calendarSynced = await syncCreate(tenantId, outcome.row, ctx.timezone, correlationId);
         await scheduleReminders(tenantId, outcome.row, correlationId);
+        await scheduleEngagement(tenantId, outcome.row, correlationId);
       }
       const final = outcome.created ? await reload(tenantId, outcome.row.id) : outcome.row;
       return {
@@ -797,6 +836,7 @@ export function createBookingService(deps: BookingServiceDeps) {
 
       const calendarSynced = await syncMove(tenantId, before, after, ctx.timezone, correlationId);
       await scheduleReminders(tenantId, after, correlationId);
+      await scheduleEngagement(tenantId, after, correlationId);
       return {
         booking: toBookingDto(await reload(tenantId, bookingId)),
         created: false,
@@ -837,6 +877,7 @@ export function createBookingService(deps: BookingServiceDeps) {
       });
       if (!changed) return toBookingDto(row);
       await cancelReminders(tenantId, bookingId, correlationId);
+      await cancelEngagement(tenantId, bookingId, correlationId);
       await syncDelete(tenantId, row, correlationId);
       return toBookingDto(await reload(tenantId, bookingId));
     },

@@ -10,6 +10,19 @@ export type SenderType = z.infer<typeof SenderTypeSchema>;
 export const MessageContentTypeSchema = z.enum(['TEXT', 'IMAGE', 'AUDIO', 'DOCUMENT']);
 export type MessageContentType = z.infer<typeof MessageContentTypeSchema>;
 
+export const MediaKindSchema = z.enum(['IMAGE', 'AUDIO']);
+export type MediaKind = z.infer<typeof MediaKindSchema>;
+
+/** Attachment of a message; `url` is an authenticated same-origin API path. */
+export const MessageMediaSchema = z.object({
+  kind: MediaKindSchema,
+  mimeType: z.string(),
+  /** STT transcript (audio) or Vision summary (image); null until processed. */
+  transcript: z.string().nullable(),
+  url: z.string(),
+});
+export type MessageMedia = z.infer<typeof MessageMediaSchema>;
+
 export const MessageSchema = z.object({
   id: z.uuid(),
   conversationId: z.uuid(),
@@ -19,6 +32,8 @@ export const MessageSchema = z.object({
   isAfterHours: z.boolean(),
   correlationId: z.string().nullable(),
   createdAt: z.string(),
+  media: MessageMediaSchema.nullable().default(null),
+  isVoiceReply: z.boolean().default(false),
 });
 export type MessageDto = z.infer<typeof MessageSchema>;
 
@@ -55,6 +70,18 @@ export type LlmProviderName = z.infer<typeof LlmProviderNameSchema>;
 export const DetectedLanguageSchema = z.enum([...LanguageCodeSchema.options, 'hy-translit']);
 export type DetectedLanguage = z.infer<typeof DetectedLanguageSchema>;
 
+export const MediaProviderModeSchema = z.enum(['openai', 'mock']);
+export type MediaProviderMode = z.infer<typeof MediaProviderModeSchema>;
+
+export const MediaTelemetrySchema = z.object({
+  inputType: MediaKindSchema.optional(),
+  transcript: z.string().optional(),
+  visionSummary: z.string().optional(),
+  voiceReplyGenerated: z.boolean().optional(),
+  providerMode: MediaProviderModeSchema.optional(),
+});
+export type MediaTelemetry = z.infer<typeof MediaTelemetrySchema>;
+
 export const TelemetrySchema = z.object({
   provider: LlmProviderNameSchema,
   model: z.string(),
@@ -73,6 +100,8 @@ export const TelemetrySchema = z.object({
   citations: z.array(KnowledgeCitationSchema).default([]),
   /** Last booking tool action of this turn (absent when no booking tool ran). */
   bookingAction: BookingActionTelemetrySchema.optional(),
+  /** Vision / STT / TTS details of a multimodal turn. */
+  media: MediaTelemetrySchema.optional(),
 });
 export type Telemetry = z.infer<typeof TelemetrySchema>;
 
@@ -82,3 +111,35 @@ export const SendSandboxMessageResponseSchema = z.object({
   telemetry: TelemetrySchema,
 });
 export type SendSandboxMessageResponse = z.infer<typeof SendSandboxMessageResponseSchema>;
+
+// ------------------------------------------------------------------
+// Multimodal sandbox messages (multipart upload)
+// ------------------------------------------------------------------
+
+export const SANDBOX_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+export const SANDBOX_AUDIO_MAX_BYTES = 10 * 1024 * 1024;
+
+export const SANDBOX_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export const SANDBOX_AUDIO_MIME_TYPES = [
+  'audio/webm',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/mp4',
+] as const;
+export const SandboxMediaMimeSchema = z.enum([
+  ...SANDBOX_IMAGE_MIME_TYPES,
+  ...SANDBOX_AUDIO_MIME_TYPES,
+]);
+export type SandboxMediaMime = z.infer<typeof SandboxMediaMimeSchema>;
+
+/** Text fields of `POST /sandbox/conversations/:id/media` (multipart). */
+export const SendSandboxMediaFieldsSchema = z.object({
+  text: z.string().trim().max(SANDBOX_MESSAGE_MAX_LENGTH).optional(),
+  /** Sandbox preview: synthesize a voice reply even if voice replies are off. */
+  voiceReply: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((v) => v === 'true'),
+});
+export type SendSandboxMediaFields = z.infer<typeof SendSandboxMediaFieldsSchema>;
