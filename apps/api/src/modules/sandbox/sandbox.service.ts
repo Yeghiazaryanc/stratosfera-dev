@@ -342,23 +342,31 @@ export function createSandboxService(deps: SandboxServiceDeps) {
           },
           'sandbox llm generation failed',
         );
-        await withTenantContext(auth.tenantId, async (tx) => {
-          const note = await tx.message.create({
-            data: {
-              tenantId: auth.tenantId,
-              conversationId,
-              senderType: 'SYSTEM',
-              body: PROVIDER_FAILURE_NOTE,
-              isAfterHours: turn.afterHours,
-              correlationId,
-              deliveryStatus: 'FAILED',
-            },
+        try {
+          await withTenantContext(auth.tenantId, async (tx) => {
+            const note = await tx.message.create({
+              data: {
+                tenantId: auth.tenantId,
+                conversationId,
+                senderType: 'SYSTEM',
+                body: PROVIDER_FAILURE_NOTE,
+                isAfterHours: turn.afterHours,
+                correlationId,
+                deliveryStatus: 'FAILED',
+              },
+            });
+            await tx.conversation.update({
+              where: { id: conversationId },
+              data: { lastMessageAt: note.createdAt },
+            });
           });
-          await tx.conversation.update({
-            where: { id: conversationId },
-            data: { lastMessageAt: note.createdAt },
-          });
-        });
+        } catch (dbErr: unknown) {
+          // Secondary failure must not mask the primary one: the client still gets AI_PROVIDER_ERROR.
+          logger.error(
+            { err: dbErr, correlationId, conversationId },
+            'failed to persist provider-failure note',
+          );
+        }
         throw new AppError(
           'AI_PROVIDER_ERROR',
           'The AI provider failed to respond. Please retry.',

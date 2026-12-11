@@ -51,16 +51,38 @@ export function setSessionExpiredHandler(handler: (() => void) | null): void {
  */
 let refreshPromise: Promise<boolean> | null = null;
 
-function refreshSession(): Promise<boolean> {
-  refreshPromise ??= fetch('/api/v1/auth/refresh', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'x-correlation-id': crypto.randomUUID() },
-  })
-    .then((res) => res.ok)
-    .finally(() => {
-      refreshPromise = null;
+function networkError(): ApiError {
+  return new ApiError({
+    status: 0,
+    code: 'NETWORK_ERROR',
+    message: 'Cannot reach the server. Check your connection and try again.',
+  });
+}
+
+/**
+ * Resolves `true` when the session was rotated, `false` when the server
+ * rejected the refresh (session truly expired). A network failure rejects with
+ * NETWORK_ERROR instead, so callers never mistake "offline" for "logged out".
+ */
+async function performRefresh(): Promise<boolean> {
+  let res: Response;
+  try {
+    res = await fetch('/api/v1/auth/refresh', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'x-correlation-id': crypto.randomUUID() },
     });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw networkError();
+  }
+  return res.ok;
+}
+
+function refreshSession(): Promise<boolean> {
+  refreshPromise ??= performRefresh().finally(() => {
+    refreshPromise = null;
+  });
   return refreshPromise;
 }
 
@@ -83,11 +105,7 @@ async function send(path: string, options: RequestOptions): Promise<Response> {
     });
   } catch (err: unknown) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
-    throw new ApiError({
-      status: 0,
-      code: 'NETWORK_ERROR',
-      message: 'Cannot reach the server. Check your connection and try again.',
-    });
+    throw networkError();
   }
 }
 
@@ -137,16 +155,22 @@ export async function apiJson<S extends z.ZodType>(
   options: RequestOptions = {},
 ): Promise<z.output<S>> {
   const res = await request(path, options);
-  const json: unknown = await res.json();
-  const parsed = schema.safeParse(json);
-  if (!parsed.success) {
-    throw new ApiError({
+  const invalidResponse = () =>
+    new ApiError({
       status: res.status,
       code: 'INVALID_RESPONSE',
       message: 'The server returned an unexpected response.',
       correlationId: res.headers.get('x-correlation-id') ?? undefined,
     });
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw invalidResponse();
   }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) throw invalidResponse();
   return parsed.data;
 }
 

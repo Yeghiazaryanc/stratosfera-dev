@@ -72,9 +72,14 @@ const LockedRefreshRowSchema = z.object({
 
 /** Thrown inside the rotation transaction to roll it back when a race is lost. */
 class RotationRaceError extends Error {
-  constructor() {
+  readonly familyId: string;
+  readonly userId: string;
+
+  constructor(familyId: string, userId: string) {
     super('Refresh token was rotated concurrently');
     this.name = 'RotationRaceError';
+    this.familyId = familyId;
+    this.userId = userId;
   }
 }
 
@@ -107,6 +112,27 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
       data: { revokedAt: now() },
     });
     return result.count;
+  }
+
+  /** Reuse (or a lost rotation race): kill the whole family and log a security event. */
+  async function handleReuse(
+    userId: string,
+    familyId: string,
+    meta: RequestMeta,
+  ): Promise<RefreshOutcome> {
+    const revokedCount = await revokeFamily(familyId);
+    logger.warn(
+      {
+        event: 'security.refresh_token_reuse',
+        userId,
+        familyId,
+        revokedCount,
+        correlationId: meta.correlationId,
+        ipAddress: meta.ipAddress,
+      },
+      'refresh token reuse detected; token family revoked',
+    );
+    return { kind: 'reuse_detected' };
   }
 
   /** Oldest membership wins until workspace switching exists. */
@@ -277,29 +303,18 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
             where: { id: row.id, revokedAt: null },
             data: { revokedAt: current, replacedByTokenId: replacement.id },
           });
-          if (revoked.count !== 1) throw new RotationRaceError();
+          if (revoked.count !== 1) throw new RotationRaceError(row.familyId, row.userId);
 
           return { kind: 'rotated', userId: row.userId, familyId: row.familyId, nextToken };
         });
       } catch (err: unknown) {
         if (!(err instanceof RotationRaceError)) throw err;
-        return { kind: 'reuse_detected' };
+        // The transaction rolled back; revoke outside it so the revocation sticks.
+        return handleReuse(err.userId, err.familyId, meta);
       }
 
       if (txResult.kind === 'reuse') {
-        const revokedCount = await revokeFamily(txResult.familyId);
-        logger.warn(
-          {
-            event: 'security.refresh_token_reuse',
-            userId: txResult.userId,
-            familyId: txResult.familyId,
-            revokedCount,
-            correlationId: meta.correlationId,
-            ipAddress: meta.ipAddress,
-          },
-          'refresh token reuse detected; token family revoked',
-        );
-        return { kind: 'reuse_detected' };
+        return handleReuse(txResult.userId, txResult.familyId, meta);
       }
       if (txResult.kind === 'invalid') return { kind: 'invalid' };
 
