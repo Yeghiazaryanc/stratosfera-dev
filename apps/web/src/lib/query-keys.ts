@@ -16,4 +16,5 @@ export const queryKeys = {
   calendarStatus: ['calendar', 'status'] as const,
   calendarList: ['calendar', 'calendars'] as const,
   publicSession: ['public-session'] as const,
+  onboardingStatus: ['onboarding', 'status'] as const,
 };

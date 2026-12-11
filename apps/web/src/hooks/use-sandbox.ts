@@ -1,15 +1,17 @@
 'use client';
 
 import {
+  type MediaKind,
   type MessageDto,
   MessagePageSchema,
   SandboxConversationListSchema,
   SandboxConversationSchema,
   type SendSandboxMessageRequest,
+  type SendSandboxMessageResponse,
   SendSandboxMessageResponseSchema,
 } from '@stratosfera/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiJson, apiVoid } from '@/lib/api-client';
+import { apiForm, apiJson, apiVoid } from '@/lib/api-client';
 import { queryKeys } from '@/lib/query-keys';
 
 const MESSAGE_PAGE_SIZE = 100;
@@ -62,18 +64,10 @@ export function useDeleteConversation() {
   });
 }
 
-export function useSendSandboxMessage(conversationId: string | null) {
+function useSandboxTurnCallbacks(conversationId: string | null) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input: SendSandboxMessageRequest) => {
-      if (conversationId === null) throw new Error('No active sandbox session');
-      return apiJson(
-        `/api/v1/sandbox/conversations/${conversationId}/messages`,
-        SendSandboxMessageResponseSchema,
-        { method: 'POST', body: input },
-      );
-    },
-    onSuccess: (result) => {
+  return {
+    onSuccess: (result: SendSandboxMessageResponse) => {
       if (conversationId === null) return;
       queryClient.setQueryData<MessageDto[]>(queryKeys.sandboxMessages(conversationId), (prev) => [
         ...(prev ?? []),
@@ -90,5 +84,47 @@ export function useSendSandboxMessage(conversationId: string | null) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.sandboxMessages(conversationId) });
       }
     },
+  };
+}
+
+export function useSendSandboxMessage(conversationId: string | null) {
+  const callbacks = useSandboxTurnCallbacks(conversationId);
+  return useMutation({
+    mutationFn: (input: SendSandboxMessageRequest) => {
+      if (conversationId === null) throw new Error('No active sandbox session');
+      return apiJson(
+        `/api/v1/sandbox/conversations/${conversationId}/messages`,
+        SendSandboxMessageResponseSchema,
+        { method: 'POST', body: input },
+      );
+    },
+    ...callbacks,
+  });
+}
+
+export interface SandboxMediaInput {
+  file: File;
+  kind: MediaKind;
+  caption: string;
+  voiceReply: boolean;
+}
+
+/** Photo / voice-note turn (multipart): Vision or STT → AI reply (→ optional TTS). */
+export function useSendSandboxMedia(conversationId: string | null) {
+  const callbacks = useSandboxTurnCallbacks(conversationId);
+  return useMutation({
+    mutationFn: ({ file, caption, voiceReply }: SandboxMediaInput) => {
+      if (conversationId === null) throw new Error('No active sandbox session');
+      const form = new FormData();
+      if (caption.trim() !== '') form.set('text', caption.trim());
+      form.set('voiceReply', voiceReply ? 'true' : 'false');
+      form.set('file', file, file.name);
+      return apiForm(
+        `/api/v1/sandbox/conversations/${conversationId}/media`,
+        form,
+        SendSandboxMessageResponseSchema,
+      );
+    },
+    ...callbacks,
   });
 }

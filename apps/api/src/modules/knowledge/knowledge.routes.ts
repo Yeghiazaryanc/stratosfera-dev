@@ -2,6 +2,7 @@ import {
   AppError,
   CreateTextSourceRequestSchema,
   IdParamsSchema,
+  ImportUrlRequestSchema,
   KnowledgeSearchRequestSchema,
   ListKnowledgeSourcesQuerySchema,
   MANAGER_ROLES,
@@ -24,6 +25,7 @@ export interface KnowledgeRouterDeps {
   storage: ObjectStorage;
   rateLimiter: RateLimiter;
   searchRateLimit: RateLimitRule;
+  urlImportRateLimit: RateLimitRule;
   logger: Logger;
 }
 
@@ -100,6 +102,18 @@ export function createKnowledgeRouter(deps: KnowledgeRouterDeps): Router {
     res
       .status(202)
       .json(await knowledgeService.createTextSource(getAuth(req), input, req.correlationId));
+  });
+
+  const urlImportLimiter = rateLimit({
+    limiter: deps.rateLimiter,
+    name: 'kb-url-import',
+    rule: deps.urlImportRateLimit,
+    key: (req) => getAuth(req).tenantId,
+  });
+
+  router.post('/url', managersOnly, urlImportLimiter, async (req, res) => {
+    const input = ImportUrlRequestSchema.parse(req.body);
+    res.status(202).json(await knowledgeService.importUrl(getAuth(req), input, req.correlationId));
   });
 
   router.post('/sources/presign', managersOnly, async (req, res) => {

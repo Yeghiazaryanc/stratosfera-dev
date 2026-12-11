@@ -5,6 +5,8 @@ const PDF_MAGIC = Buffer.from('%PDF-', 'ascii');
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 /** UTF-8 byte-order mark (tolerated and stripped for text files). */
 const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf]);
+/** ZIP entry name every SpreadsheetML workbook carries (stored uncompressed in the local header). */
+const XLSX_WORKBOOK_ENTRY = Buffer.from('xl/workbook', 'ascii');
 
 export type FileValidationResult = { ok: true } | { ok: false; reason: string };
 
@@ -27,7 +29,8 @@ function startsWith(bytes: Uint8Array, prefix: Uint8Array): boolean {
 /**
  * Pure magic-byte check: the file content must match the declared kind.
  * PDF → `%PDF-`; DOCX → ZIP local-file header `PK\x03\x04`; text → valid
- * UTF-8 without NUL bytes.
+ * UTF-8 without NUL bytes; CSV → like text; XLSX → ZIP header + an
+ * `xl/workbook*` entry.
  */
 export function validateFileSignature(
   bytes: Uint8Array,
@@ -43,7 +46,15 @@ export function validateFileSignature(
       return startsWith(bytes, ZIP_MAGIC)
         ? { ok: true }
         : { ok: false, reason: 'missing ZIP header' };
-    case 'text': {
+    case 'xlsx':
+      if (!startsWith(bytes, ZIP_MAGIC)) return { ok: false, reason: 'missing ZIP header' };
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).includes(
+        XLSX_WORKBOOK_ENTRY,
+      )
+        ? { ok: true }
+        : { ok: false, reason: 'not a SpreadsheetML workbook' };
+    case 'text':
+    case 'csv': {
       if (bytes.includes(0)) return { ok: false, reason: 'contains NUL bytes' };
       return decodeStrictUtf8(bytes) === null
         ? { ok: false, reason: 'invalid UTF-8' }

@@ -1,9 +1,9 @@
 'use client';
 
 import {
-  KNOWLEDGE_MAX_UPLOAD_BYTES,
   PresignUploadRequestSchema,
   type UploadContentType,
+  maxUploadBytesFor,
 } from '@stratosfera/shared';
 import { CheckIcon, FileTextIcon, Loader2Icon, UploadCloudIcon } from 'lucide-react';
 import { type DragEvent, type SubmitEvent, useRef, useState } from 'react';
@@ -33,8 +33,11 @@ const TYPE_BY_EXT: Readonly<Record<string, UploadContentType>> = {
   txt: 'text/plain',
   md: 'text/markdown',
   markdown: 'text/markdown',
+  csv: 'text/csv',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
-const ACCEPT = '.pdf,.docx,.txt,.md,application/pdf,text/plain,text/markdown';
+const ACCEPT =
+  '.pdf,.docx,.txt,.md,.csv,.xlsx,application/pdf,text/plain,text/markdown,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 /** Content type from the extension (browsers often report "" for .md). */
 export function detectUploadType(fileName: string): UploadContentType | null {
@@ -83,12 +86,19 @@ export function UploadDialog({
 
   const pick = (picked: File | undefined) => {
     if (picked === undefined) return;
-    if (detectUploadType(picked.name) === null) {
+    const pickedType = detectUploadType(picked.name);
+    if (pickedType === null) {
       setFileError(t.knowledge.fileUnsupported);
       return;
     }
-    if (picked.size > KNOWLEDGE_MAX_UPLOAD_BYTES) {
-      setFileError(fmt(t.knowledge.fileTooLarge, { size: formatBytes(picked.size) }));
+    const limit = maxUploadBytesFor(pickedType);
+    if (picked.size > limit) {
+      setFileError(
+        fmt(t.knowledge.fileTooLarge, {
+          size: formatBytes(picked.size),
+          limit: formatBytes(limit),
+        }),
+      );
       return;
     }
     if (picked.size === 0) {

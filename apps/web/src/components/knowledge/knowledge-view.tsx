@@ -1,7 +1,7 @@
 'use client';
 
 import type { KnowledgeSourceDto } from '@stratosfera/shared';
-import { BookOpenIcon, PlusIcon, UploadCloudIcon } from 'lucide-react';
+import { BookOpenIcon, GlobeIcon, PlusIcon, UploadCloudIcon } from 'lucide-react';
 import { useState } from 'react';
 import { EmptyState, ErrorState, PageHeader } from '@/components/async-states';
 import { Button } from '@/components/ui/button';
@@ -17,6 +17,7 @@ import { SearchPanel } from './search-panel';
 import { SourcesList } from './sources-list';
 import { TextSourceDialog } from './text-source-dialog';
 import { UploadDialog } from './upload-dialog';
+import { UrlImportDialog } from './url-import-dialog';
 
 export function KnowledgeView() {
   const { t } = useI18n();
@@ -24,6 +25,7 @@ export function KnowledgeView() {
   const canManage = useCanManage();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [textOpen, setTextOpen] = useState(false);
+  const [urlOpen, setUrlOpen] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<KnowledgeSourceDto | null>(null);
 
@@ -46,6 +48,16 @@ export function KnowledgeView() {
       >
         <PlusIcon aria-hidden="true" />
         {t.knowledge.addFaq}
+      </Button>
+      <Button
+        variant="outline"
+        data-tour="url-import"
+        onClick={() => {
+          setUrlOpen(true);
+        }}
+      >
+        <GlobeIcon aria-hidden="true" />
+        {t.knowledge.importUrl}
       </Button>
       <Button
         onClick={() => {
@@ -125,6 +137,7 @@ export function KnowledgeView() {
 
       <UploadDialog open={uploadOpen} onOpenChange={setUploadOpen} />
       <TextSourceDialog open={textOpen} onOpenChange={setTextOpen} />
+      <UrlImportDialog open={urlOpen} onOpenChange={setUrlOpen} />
       <ChunksDialog
         sourceId={previewId}
         onOpenChange={(open) => {

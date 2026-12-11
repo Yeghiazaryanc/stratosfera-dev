@@ -47,6 +47,12 @@ export function toAiConfigDto(row: AiConfigRow): AiConfig {
     checkOutTime: row.checkOutTime,
     businessAddress: row.businessAddress,
     googleMapsUrl: row.googleMapsUrl,
+    voiceReplyEnabled: row.voiceReplyEnabled,
+    voiceId: row.voiceId,
+    smartFollowUpEnabled: row.smartFollowUpEnabled,
+    followUpDelayMinutes: row.followUpDelayMinutes,
+    reviewBoosterEnabled: row.reviewBoosterEnabled,
+    reviewUrl: row.reviewUrl,
     updatedAt: row.updatedAt.toISOString(),
   });
 }
@@ -65,7 +71,21 @@ export function toServiceDto(row: ServiceRow): ServiceDto {
   });
 }
 
+/** Authenticated same-origin path serving a sandbox message's stored media. */
+export function sandboxMediaUrl(messageId: string): string {
+  return `/api/v1/sandbox/media/${messageId}`;
+}
+
 export function toMessageDto(row: MessageRow): MessageDto {
+  const media =
+    row.mediaStorageKey === null || row.mediaMimeType === null
+      ? null
+      : {
+          kind: row.mediaMimeType.startsWith('image/') ? 'IMAGE' : 'AUDIO',
+          mimeType: row.mediaMimeType,
+          transcript: row.mediaTranscript,
+          url: sandboxMediaUrl(row.id),
+        };
   return MessageSchema.parse({
     id: row.id,
     conversationId: row.conversationId,
@@ -75,6 +95,8 @@ export function toMessageDto(row: MessageRow): MessageDto {
     isAfterHours: row.isAfterHours,
     correlationId: row.correlationId,
     createdAt: row.createdAt.toISOString(),
+    media,
+    isVoiceReply: row.isVoiceReply,
   });
 }
 

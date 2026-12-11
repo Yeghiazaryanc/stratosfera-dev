@@ -12,12 +12,24 @@ import type { RateLimiter } from '../../lib/rate-limiter';
 import { LocalFsObjectStorage, deriveUploadSigningKey } from '../../lib/storage/local-fs-storage';
 import { createMediaPreprocessor } from '../../modules/ai/media-preprocessor';
 import { MockEmbeddingProvider } from '../../modules/ai/mock-embedding-provider';
+import { MockMediaProvider } from '../../modules/ai/mock-media-provider';
+import type {
+  EngagementScheduler,
+  FollowUpTarget,
+  ReviewTarget,
+} from '../../modules/engagement/engagement-queue';
 import type { IndexingQueue } from '../../modules/knowledge/indexing-queue';
 import { MockLlmProvider } from '../../modules/ai/mock-provider';
 import { createTokenCipher } from '../../lib/token-crypto';
 import type { ReminderScheduler, ReminderTarget } from '../../modules/bookings/reminder-queue';
 import { MockCalendarProvider } from '../../modules/calendar/mock-provider';
 import type { OAuthStatePayload, OAuthStateStore } from '../../modules/calendar/oauth-state';
+import {
+  type FetchFn,
+  type ResolveFn,
+  type UrlFetcher,
+  createUrlFetcher,
+} from '../../modules/knowledge/url-fetcher';
 
 export const TEST_ACCESS_SECRET = new TextEncoder().encode(
   'test-secret-test-secret-test-secret-0123',
@@ -109,6 +121,86 @@ export function createRecordingReminderScheduler(): ReminderScheduler & {
   };
 }
 
+/** Engagement scheduler stub recording follow-ups / review checks. */
+export function createRecordingEngagementScheduler(): EngagementScheduler & {
+  followUps: FollowUpTarget[];
+  cancelledFollowUps: string[];
+  reviews: ReviewTarget[];
+  cancelledReviews: string[];
+} {
+  const followUps: FollowUpTarget[] = [];
+  const cancelledFollowUps: string[] = [];
+  const reviews: ReviewTarget[] = [];
+  const cancelledReviews: string[] = [];
+  return {
+    followUps,
+    cancelledFollowUps,
+    reviews,
+    cancelledReviews,
+    scheduleFollowUp(target) {
+      followUps.push(target);
+      return Promise.resolve();
+    },
+    cancelFollowUp(conversationId) {
+      cancelledFollowUps.push(conversationId);
+      return Promise.resolve();
+    },
+    scheduleReview(target) {
+      reviews.push(target);
+      return Promise.resolve(true);
+    },
+    cancelReview(bookingId) {
+      cancelledReviews.push(bookingId);
+      return Promise.resolve();
+    },
+    close: () => Promise.resolve(),
+  };
+}
+
+/** A public documentation-free address every fake hostname resolves to. */
+export const FAKE_PUBLIC_IP = '93.184.216.34';
+
+export interface FakePage {
+  status?: number;
+  contentType?: string;
+  body?: string;
+  location?: string;
+}
+
+function bytesOf(text: string): AsyncIterable<Uint8Array> {
+  return ReadableStream.from([new Uint8Array(Buffer.from(text, 'utf8'))]);
+}
+
+/**
+ * Real SSRF-checking `UrlFetcher` with the network faked: hostnames resolve
+ * via `dnsTable` (default: a public IP) and responses come from `pages`.
+ */
+export function createFakeWebFetcher(
+  pages: Readonly<Record<string, FakePage>>,
+  dnsTable: Readonly<Record<string, string>> = {},
+): UrlFetcher {
+  const resolve: ResolveFn = (hostname) =>
+    Promise.resolve([{ address: dnsTable[hostname] ?? FAKE_PUBLIC_IP, family: 4 }]);
+  const fetchFn: FetchFn = (url) => {
+    const page = pages[url];
+    if (page === undefined) {
+      return Promise.resolve({
+        status: 404,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        body: bytesOf('not found'),
+      });
+    }
+    const headers = new Headers({ 'content-type': page.contentType ?? 'text/html; charset=utf-8' });
+    if (page.location !== undefined) headers.set('location', page.location);
+    return Promise.resolve({
+      status: page.status ?? 200,
+      headers,
+      body: bytesOf(page.body ?? ''),
+    });
+  };
+  return createUrlFetcher({ resolve, fetchFn });
+}
+
 export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
   return createApp({
     logger: createLogger({ level: 'silent' }),
@@ -121,16 +213,21 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
       auth: { limit: 1_000, windowSec: 900 },
       sandboxMessages: { limit: 1_000, windowSec: 300 },
       knowledgeSearch: { limit: 1_000, windowSec: 300 },
+      knowledgeUrlImport: { limit: 1_000, windowSec: 300 },
+      servicesImport: { limit: 1_000, windowSec: 300 },
     },
     llmProvider: new MockLlmProvider(),
     mediaPreprocessor: createMediaPreprocessor(),
+    mediaProvider: new MockMediaProvider(),
     embeddingProvider: new MockEmbeddingProvider(),
     objectStorage: createTestStorage(),
     indexingQueue: createRecordingQueue(),
+    urlFetcher: createFakeWebFetcher({}),
     calendarProvider: new MockCalendarProvider(),
     tokenCipher: TEST_TOKEN_CIPHER,
     oauthStateStore: createMemoryOAuthStateStore(),
     reminderScheduler: createRecordingReminderScheduler(),
+    engagementScheduler: createRecordingEngagementScheduler(),
     ...overrides,
   });
 }

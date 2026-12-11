@@ -7,6 +7,8 @@ import {
   BOOKING_MODES,
   BookingModeSchema,
   DayHoursSchema,
+  FOLLOW_UP_DELAY_MAX_MINUTES,
+  FOLLOW_UP_DELAY_MIN_MINUTES,
   HttpUrlSchema,
   LANGUAGE_CODES,
   LANGUAGE_LABELS,
@@ -14,17 +16,25 @@ import {
   LanguageCodeSchema,
   LlmModelSchema,
   TONES_OF_VOICE,
+  TTS_VOICE_IDS,
   TimeOfDaySchema,
   ToneOfVoiceSchema,
+  TtsVoiceSchema,
   WEEKDAYS,
   type Weekday,
 } from '@stratosfera/shared';
-import { AudioLinesIcon, EyeIcon, Loader2Icon } from 'lucide-react';
-import { useMemo } from 'react';
+import {
+  AudioLinesIcon,
+  EyeIcon,
+  Loader2Icon,
+  type LucideIcon,
+  MessageCircleHeartIcon,
+  StarIcon,
+} from 'lucide-react';
+import { type ReactNode, useMemo } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { FormField, fieldA11y } from '@/components/ui/form-field';
@@ -45,7 +55,28 @@ import { formatInteger } from '@/lib/format';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 
+const optionalHttpUrl = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || HttpUrlSchema.safeParse(v).success, {
+    error: 'Enter a valid http(s) link',
+  });
+
 const AiConfigFormSchema = z.object({
+  voiceReplyEnabled: z.boolean(),
+  voiceId: TtsVoiceSchema,
+  smartFollowUpEnabled: z.boolean(),
+  followUpDelayMinutes: z
+    .number({ error: 'Enter minutes' })
+    .int({ error: 'Whole minutes only' })
+    .min(FOLLOW_UP_DELAY_MIN_MINUTES, {
+      error: `Minimum ${String(FOLLOW_UP_DELAY_MIN_MINUTES)} minutes`,
+    })
+    .max(FOLLOW_UP_DELAY_MAX_MINUTES, {
+      error: `Maximum ${String(FOLLOW_UP_DELAY_MAX_MINUTES)} minutes`,
+    }),
+  reviewBoosterEnabled: z.boolean(),
+  reviewUrl: optionalHttpUrl,
   bookingMode: BookingModeSchema,
   bookingBufferMinutes: z
     .number({ error: 'Enter minutes' })
@@ -57,12 +88,7 @@ const AiConfigFormSchema = z.object({
   checkInTime: TimeOfDaySchema,
   checkOutTime: TimeOfDaySchema,
   businessAddress: z.string().trim().max(300),
-  googleMapsUrl: z
-    .string()
-    .trim()
-    .refine((v) => v === '' || HttpUrlSchema.safeParse(v).success, {
-      error: 'Enter a valid http(s) link',
-    }),
+  googleMapsUrl: optionalHttpUrl,
   personaName: z.string().trim().min(1, { error: 'Give your assistant a name' }).max(60),
   toneOfVoice: ToneOfVoiceSchema,
   supportedLanguages: z.array(LanguageCodeSchema).min(1, { error: 'Select at least one language' }),
@@ -85,6 +111,7 @@ type AiConfigFormValues = z.infer<typeof AiConfigFormSchema>;
 
 function toFormValues(config: AiConfig): AiConfigFormValues {
   const llmModel = LlmModelSchema.safeParse(config.llmModel);
+  const voiceId = TtsVoiceSchema.safeParse(config.voiceId);
   return {
     personaName: config.personaName,
     toneOfVoice: config.toneOfVoice,
@@ -101,7 +128,47 @@ function toFormValues(config: AiConfig): AiConfigFormValues {
     checkOutTime: config.checkOutTime,
     businessAddress: config.businessAddress ?? '',
     googleMapsUrl: config.googleMapsUrl ?? '',
+    voiceReplyEnabled: config.voiceReplyEnabled,
+    voiceId: voiceId.success ? voiceId.data : 'alloy',
+    smartFollowUpEnabled: config.smartFollowUpEnabled,
+    followUpDelayMinutes: config.followUpDelayMinutes,
+    reviewBoosterEnabled: config.reviewBoosterEnabled,
+    reviewUrl: config.reviewUrl ?? '',
   };
+}
+
+/** Label + hint + switch row; `children` are the dependent settings. */
+function ToggleRow({
+  id,
+  icon: Icon,
+  label,
+  hint,
+  control,
+  children,
+}: {
+  id: string;
+  icon: LucideIcon;
+  label: string;
+  hint: string;
+  control: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="grid min-w-0 gap-3 rounded-md border px-3 py-2">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 basis-48 space-y-0.5">
+          <Label htmlFor={id} className="gap-1.5">
+            <Icon className="size-4" aria-hidden="true" /> {label}
+          </Label>
+          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+            {hint}
+          </p>
+        </div>
+        <div className="shrink-0">{control}</div>
+      </div>
+      {children}
+    </div>
+  );
 }
 
 export function AiConfigForm({
@@ -124,6 +191,26 @@ export function AiConfigForm({
   const { errors, isDirty } = form.formState;
   const readOnly = !canManage || update.isPending;
   const bookingMode = form.watch('bookingMode');
+  const voiceReplyEnabled = form.watch('voiceReplyEnabled');
+  const smartFollowUpEnabled = form.watch('smartFollowUpEnabled');
+  const reviewBoosterEnabled = form.watch('reviewBoosterEnabled');
+  const switchField = (
+    name: 'visionEnabled' | 'voiceReplyEnabled' | 'smartFollowUpEnabled' | 'reviewBoosterEnabled',
+  ) => (
+    <Controller
+      control={form.control}
+      name={name}
+      render={({ field }) => (
+        <Switch
+          id={name}
+          checked={field.value}
+          onCheckedChange={field.onChange}
+          disabled={readOnly}
+          aria-describedby={`${name}-hint`}
+        />
+      )}
+    />
+  );
 
   const onSubmit = (values: AiConfigFormValues) => {
     update.mutate(
@@ -134,6 +221,7 @@ export function AiConfigForm({
         fallbackMessage: values.fallbackMessage.trim() === '' ? null : values.fallbackMessage,
         businessAddress: values.businessAddress === '' ? null : values.businessAddress,
         googleMapsUrl: values.googleMapsUrl === '' ? null : values.googleMapsUrl,
+        reviewUrl: values.reviewUrl === '' ? null : values.reviewUrl,
       },
       {
         onSuccess: () => {
@@ -483,44 +571,112 @@ export function AiConfigForm({
                 />
               </FormField>
             </div>
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2">
-              <div className="min-w-0 flex-1 basis-48 space-y-0.5">
-                <Label htmlFor="visionEnabled" className="gap-1.5">
-                  <EyeIcon className="size-4" aria-hidden="true" /> {t.aiConfig.visionLabel}
-                </Label>
-                <p className="text-xs text-muted-foreground">{t.aiConfig.visionHint}</p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Badge variant="outline">{t.aiConfig.adapterReady}</Badge>
-                <Controller
-                  control={form.control}
-                  name="visionEnabled"
-                  render={({ field }) => (
-                    <Switch
-                      id="visionEnabled"
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                      disabled={readOnly}
-                    />
-                  )}
-                />
-              </div>
-            </div>
-            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2 opacity-70">
-              <div className="min-w-0 flex-1 basis-48 space-y-0.5">
-                <Label htmlFor="audioEnabled" className="gap-1.5">
-                  <AudioLinesIcon className="size-4" aria-hidden="true" /> {t.aiConfig.voiceLabel}
-                </Label>
-                <p className="text-xs text-muted-foreground">{t.aiConfig.voiceHint}</p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Badge variant="outline">{t.aiConfig.adapterReady}</Badge>
-                <Switch id="audioEnabled" checked={false} disabled aria-describedby="audio-note" />
-                <span id="audio-note" className="sr-only">
-                  {t.aiConfig.notAvailable}
-                </span>
-              </div>
-            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>{t.aiConfig.automationTitle}</CardTitle>
+            <CardDescription>{t.aiConfig.automationDescription}</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-3">
+            <ToggleRow
+              id="visionEnabled"
+              icon={EyeIcon}
+              label={t.aiConfig.visionLabel}
+              hint={t.aiConfig.visionHint}
+              control={switchField('visionEnabled')}
+            />
+            <ToggleRow
+              id="voiceReplyEnabled"
+              icon={AudioLinesIcon}
+              label={t.aiConfig.voiceReplyLabel}
+              hint={t.aiConfig.voiceReplyHint}
+              control={switchField('voiceReplyEnabled')}
+            >
+              {voiceReplyEnabled && (
+                <FormField id="voiceId" label={t.aiConfig.voiceId}>
+                  <Controller
+                    control={form.control}
+                    name="voiceId"
+                    render={({ field }) => (
+                      <Select
+                        value={field.value}
+                        onValueChange={field.onChange}
+                        disabled={readOnly}
+                      >
+                        <SelectTrigger id="voiceId" className="w-full sm:w-48">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {TTS_VOICE_IDS.map((v) => (
+                            <SelectItem key={v} value={v} className="capitalize">
+                              {v}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
+                </FormField>
+              )}
+            </ToggleRow>
+            <ToggleRow
+              id="smartFollowUpEnabled"
+              icon={MessageCircleHeartIcon}
+              label={t.aiConfig.followUpLabel}
+              hint={t.aiConfig.followUpHint}
+              control={switchField('smartFollowUpEnabled')}
+            >
+              {smartFollowUpEnabled && (
+                <FormField
+                  id="followUpDelayMinutes"
+                  label={t.aiConfig.followUpDelay}
+                  error={errors.followUpDelayMinutes?.message}
+                  description={t.aiConfig.followUpDelayHint}
+                >
+                  <Input
+                    {...fieldA11y('followUpDelayMinutes', errors.followUpDelayMinutes?.message)}
+                    type="number"
+                    inputMode="numeric"
+                    min={FOLLOW_UP_DELAY_MIN_MINUTES}
+                    max={FOLLOW_UP_DELAY_MAX_MINUTES}
+                    step={5}
+                    className="w-full sm:w-48"
+                    disabled={readOnly}
+                    {...form.register('followUpDelayMinutes', { valueAsNumber: true })}
+                  />
+                </FormField>
+              )}
+            </ToggleRow>
+            <ToggleRow
+              id="reviewBoosterEnabled"
+              icon={StarIcon}
+              label={t.aiConfig.reviewLabel}
+              hint={t.aiConfig.reviewHint}
+              control={switchField('reviewBoosterEnabled')}
+            >
+              {reviewBoosterEnabled && (
+                <FormField
+                  id="reviewUrl"
+                  label={t.aiConfig.reviewUrl}
+                  error={errors.reviewUrl === undefined ? undefined : t.aiConfig.invalidMapsUrl}
+                  description={t.aiConfig.reviewUrlHint}
+                >
+                  <Input
+                    {...fieldA11y(
+                      'reviewUrl',
+                      errors.reviewUrl === undefined ? undefined : t.aiConfig.invalidMapsUrl,
+                    )}
+                    type="url"
+                    inputMode="url"
+                    placeholder="https://g.page/r/…/review"
+                    disabled={readOnly}
+                    {...form.register('reviewUrl')}
+                  />
+                </FormField>
+              )}
+            </ToggleRow>
           </CardContent>
         </Card>
 

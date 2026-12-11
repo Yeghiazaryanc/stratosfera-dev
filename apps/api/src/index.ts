@@ -7,8 +7,14 @@ import { createRedisRateLimiter } from './lib/rate-limiter';
 import { closeRedis, createBullConnection, createRedisClient, pingRedis } from './lib/redis';
 import { createObjectStorage } from './lib/storage/factory';
 import { createMediaPreprocessor } from './modules/ai/media-preprocessor';
-import { createEmbeddingProvider, createLlmProvider } from './modules/ai/provider-factory';
+import {
+  createEmbeddingProvider,
+  createLlmProvider,
+  createMediaProvider,
+} from './modules/ai/provider-factory';
+import { createEngagementScheduler } from './modules/engagement/engagement-queue';
 import { createIndexingQueue } from './modules/knowledge/indexing-queue';
+import { createUrlFetcher } from './modules/knowledge/url-fetcher';
 import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto';
 import { createReminderScheduler } from './modules/bookings/reminder-queue';
 import { createRedisOAuthStateStore } from './modules/calendar/oauth-state';
@@ -33,6 +39,12 @@ const reminderScheduler = createReminderScheduler({
   logger,
 });
 
+const engagementScheduler = createEngagementScheduler({
+  connection: queueConnection,
+  prefix: env.BULLMQ_PREFIX,
+  logger,
+});
+
 const app = createApp({
   logger,
   checks: {
@@ -45,13 +57,16 @@ const app = createApp({
   rateLimiter: createRedisRateLimiter(redis),
   llmProvider: createLlmProvider(env, logger),
   mediaPreprocessor: createMediaPreprocessor(),
+  mediaProvider: createMediaProvider(env, logger),
   embeddingProvider: createEmbeddingProvider(env, logger),
   objectStorage: createObjectStorage(env, logger, { uploadSecret: accessSecret }),
   indexingQueue,
+  urlFetcher: createUrlFetcher(),
   calendarProvider: createCalendarProvider(env, logger),
   tokenCipher: createTokenCipher(resolveTokenMasterSecret(env)),
   oauthStateStore: createRedisOAuthStateStore(redis),
   reminderScheduler,
+  engagementScheduler,
 });
 
 const server: Server = app.listen(env.PORT, () => {
@@ -97,9 +112,11 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
   // 2. Release DB pool and Redis regardless of step 1's outcome.
   const cleanup = await Promise.allSettled([
     disconnectPrisma(),
-    Promise.all([indexingQueue.close(), reminderScheduler.close()]).then(() =>
-      closeRedis(queueConnection),
-    ),
+    Promise.all([
+      indexingQueue.close(),
+      reminderScheduler.close(),
+      engagementScheduler.close(),
+    ]).then(() => closeRedis(queueConnection)),
     closeRedis(redis),
   ]);
   for (const result of cleanup) {

@@ -57,6 +57,18 @@ export function createAiConfigRouter(authenticate: RequestHandler, now: () => Da
             businessAddress: p.businessAddress === '' ? null : p.businessAddress,
           }),
           ...(p.googleMapsUrl !== undefined && { googleMapsUrl: p.googleMapsUrl }),
+          ...(p.voiceReplyEnabled !== undefined && { voiceReplyEnabled: p.voiceReplyEnabled }),
+          ...(p.voiceId !== undefined && { voiceId: p.voiceId }),
+          ...(p.smartFollowUpEnabled !== undefined && {
+            smartFollowUpEnabled: p.smartFollowUpEnabled,
+          }),
+          ...(p.followUpDelayMinutes !== undefined && {
+            followUpDelayMinutes: p.followUpDelayMinutes,
+          }),
+          ...(p.reviewBoosterEnabled !== undefined && {
+            reviewBoosterEnabled: p.reviewBoosterEnabled,
+          }),
+          ...(p.reviewUrl !== undefined && { reviewUrl: p.reviewUrl }),
         },
       });
       await writeAudit(tx, {

@@ -25,3 +25,11 @@ export function estimateCostUsdMicros(
     promptTokens * pricing.inputMicrosPerMTok + completionTokens * pricing.outputMicrosPerMTok;
   return Math.ceil(numerator / 1_000_000);
 }
+
+/** Speech pricing approximations in USD micros (no token usage is returned for these). */
+export const AUDIO_PRICING = {
+  /** gpt-4o-mini-transcribe ≈ $0.003 / minute. */
+  sttMicrosPerMinute: 3_000,
+  /** gpt-4o-mini-tts ≈ $0.015 / minute ≈ $12 / 1M chars → 12 micros / char. */
+  ttsMicrosPerChar: 12,
+} as const;

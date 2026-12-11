@@ -100,7 +100,7 @@ const AI_CONFIG = {
   businessHours: DEMO_BUSINESS_HOURS,
   fallbackMessage:
     'Շնորհակալություն հաղորդագրության համար։ Մեր ադմինիստրատորը շուտով կկապվի Ձեզ հետ։',
-  visionEnabled: false,
+  visionEnabled: true,
   llmModel: 'gpt-4o-mini',
   temperature: 0.3,
   maxTokensPerReply: 500,

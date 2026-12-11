@@ -2,6 +2,7 @@
 
 import {
   type CreateTextSourceRequest,
+  type ImportUrlRequest,
   IN_PROGRESS_INDEXING_STATUSES,
   type KnowledgeSearchRequest,
   KnowledgeSearchResponseSchema,
@@ -75,6 +76,16 @@ export function useCreateTextSource() {
         method: 'POST',
         body: input,
       }),
+    onSuccess: upsert,
+  });
+}
+
+/** SSRF-safe 1-click import: the API fetches the page, the worker indexes it. */
+export function useImportUrl() {
+  const upsert = useUpsertSource();
+  return useMutation({
+    mutationFn: (input: ImportUrlRequest) =>
+      apiJson('/api/v1/knowledge/url', KnowledgeSourceSchema, { method: 'POST', body: input }),
     onSuccess: upsert,
   });
 }

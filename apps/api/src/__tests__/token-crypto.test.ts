@@ -7,9 +7,16 @@ import {
 
 const cipher = createTokenCipher('unit-test-master-secret-0123456789abcdef');
 
+/**
+ * Flips one bit of the decoded bytes. (Swapping the last base64url character
+ * is not a reliable tamper: its low bits can be padding that decodes to the
+ * same bytes, which made this test fail ~1 in 4 runs.)
+ */
 function flipLastChar(segment: string): string {
-  const last = segment.at(-1) === 'A' ? 'B' : 'A';
-  return `${segment.slice(0, -1)}${last}`;
+  const bytes = Buffer.from(segment, 'base64url');
+  const last = bytes.length - 1;
+  bytes[last] = (bytes[last] ?? 0) ^ 0x01;
+  return bytes.toString('base64url');
 }
 
 describe('token-crypto (AES-256-GCM)', () => {
