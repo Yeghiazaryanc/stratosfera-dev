@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { useReindexSource } from '@/hooks/use-knowledge';
 import { errorMessage } from '@/lib/api-client';
+import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
 
 export interface SourceActionHandlers {
@@ -24,6 +25,7 @@ export function SourceActions({
   handlers: SourceActionHandlers;
   className?: string;
 }) {
+  const { t } = useI18n();
   const reindex = useReindexSource();
   const busy = source.status === 'PENDING' || source.status === 'INDEXING';
   const reindexing = reindex.isPending && reindex.variables === source.id;
@@ -32,9 +34,9 @@ export function SourceActions({
     if (reindex.isPending) return;
     try {
       await reindex.mutateAsync(source.id);
-      toast.success('Re-indexing started');
+      toast.success(t.knowledge.reindexStarted);
     } catch (err: unknown) {
-      toast.error('Could not re-index', { description: errorMessage(err) });
+      toast.error(t.knowledge.reindexFailed, { description: errorMessage(err) });
     }
   };
 
@@ -46,10 +48,10 @@ export function SourceActions({
         onClick={() => {
           handlers.onPreview(source);
         }}
-        aria-label={`Preview chunks of ${source.title}`}
+        aria-label={`${t.knowledge.chunks}: ${source.title}`}
       >
         <EyeIcon aria-hidden="true" />
-        <span>Chunks</span>
+        <span>{t.knowledge.chunks}</span>
       </Button>
       {canManage && (
         <>
@@ -58,15 +60,15 @@ export function SourceActions({
             size="sm"
             onClick={() => void runReindex()}
             disabled={busy || reindexing || !source.hasFile}
-            title={source.hasFile ? undefined : 'Seeded sources have no stored file to re-index'}
-            aria-label={`Re-index ${source.title}`}
+            title={source.hasFile ? undefined : t.knowledge.noFile}
+            aria-label={`${t.knowledge.reindex}: ${source.title}`}
           >
             {reindexing ? (
               <Loader2Icon className="animate-spin" aria-hidden="true" />
             ) : (
               <RefreshCwIcon aria-hidden="true" />
             )}
-            <span>Re-index</span>
+            <span>{t.knowledge.reindex}</span>
           </Button>
           <Button
             variant="ghost"
@@ -75,10 +77,10 @@ export function SourceActions({
             onClick={() => {
               handlers.onDelete(source);
             }}
-            aria-label={`Delete ${source.title}`}
+            aria-label={`${t.common.delete}: ${source.title}`}
           >
             <Trash2Icon aria-hidden="true" />
-            <span className="md:sr-only lg:not-sr-only">Delete</span>
+            <span className="md:sr-only lg:not-sr-only">{t.common.delete}</span>
           </Button>
         </>
       )}

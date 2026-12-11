@@ -12,6 +12,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { useKnowledgeSource } from '@/hooks/use-knowledge';
 import { formatInteger } from '@/lib/format';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 
 export function ChunksDialog({
   sourceId,
@@ -20,22 +22,27 @@ export function ChunksDialog({
   sourceId: string | null;
   onOpenChange: (open: boolean) => void;
 }) {
+  const { t } = useI18n();
   const detail = useKnowledgeSource(sourceId);
   return (
     <Dialog open={sourceId !== null} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="break-words">
-            {detail.data?.title ?? 'Indexed chunks'}
+            {detail.data?.title ?? t.knowledge.chunksTitle}
           </DialogTitle>
           <DialogDescription>
             {detail.data === undefined
-              ? 'Loading chunks…'
-              : `${formatInteger(detail.data.chunkCount)} chunks indexed${
+              ? t.knowledge.chunksLoading
+              : fmt(
                   detail.data.chunkCount > KNOWLEDGE_CHUNK_PREVIEW_LIMIT
-                    ? ` — showing the first ${String(KNOWLEDGE_CHUNK_PREVIEW_LIMIT)}`
-                    : ''
-                }.`}
+                    ? t.knowledge.chunksCountLimited
+                    : t.knowledge.chunksCount,
+                  {
+                    n: formatInteger(detail.data.chunkCount),
+                    limit: KNOWLEDGE_CHUNK_PREVIEW_LIMIT,
+                  },
+                )}
           </DialogDescription>
         </DialogHeader>
         {detail.isPending ? (
@@ -48,18 +55,21 @@ export function ChunksDialog({
             error={detail.error}
             onRetry={() => void detail.refetch()}
             retrying={detail.isFetching}
-            title="Could not load chunks"
+            title={t.knowledge.chunksError}
           />
         ) : detail.data.chunks.length === 0 ? (
           <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-            No chunks yet — they appear once indexing finishes.
+            {t.knowledge.chunksEmpty}
           </p>
         ) : (
           <ol className="space-y-3">
             {detail.data.chunks.map((chunk) => (
               <li key={chunk.id} className="rounded-lg border bg-muted/40 p-3">
                 <p className="mb-1 text-xs font-medium text-muted-foreground">
-                  Chunk #{chunk.chunkIndex} · ~{formatInteger(chunk.tokenCount)} tokens
+                  {fmt(t.knowledge.chunkMeta, {
+                    index: chunk.chunkIndex,
+                    tokens: formatInteger(chunk.tokenCount),
+                  })}
                 </p>
                 <p className="text-sm whitespace-pre-wrap break-words">{chunk.content}</p>
               </li>

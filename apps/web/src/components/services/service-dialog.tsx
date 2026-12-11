@@ -37,6 +37,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useCreateService, useUpdateService } from '@/hooks/use-services';
 import { errorMessage, isApiError } from '@/lib/api-client';
+import { useI18n } from '@/lib/i18n/context';
 
 const ServiceFormSchema = z
   .object({
@@ -88,6 +89,7 @@ export function ServiceDialog({
   service: ServiceDto | null;
   defaultCurrency: SupportedCurrency;
 }) {
+  const { t } = useI18n();
   const create = useCreateService();
   const update = useUpdateService();
   const pending = create.isPending || update.isPending;
@@ -113,7 +115,7 @@ export function ServiceDialog({
     };
     const callbacks = {
       onSuccess: () => {
-        toast.success(service === null ? 'Service added' : 'Service updated');
+        toast.success(service === null ? t.services.added : t.services.updated);
         onOpenChange(false);
       },
       onError: (err: unknown) => {
@@ -150,10 +152,10 @@ export function ServiceDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{service === null ? 'Add service' : 'Edit service'}</DialogTitle>
-          <DialogDescription>
-            The AI quotes exactly these prices and durations — it never invents its own.
-          </DialogDescription>
+          <DialogTitle>
+            {service === null ? t.services.dialogAdd : t.services.dialogEdit}
+          </DialogTitle>
+          <DialogDescription>{t.services.dialogDescription}</DialogDescription>
         </DialogHeader>
         <form
           noValidate
@@ -164,9 +166,9 @@ export function ServiceDialog({
         >
           <FormField
             id="svc-name"
-            label="Name"
+            label={t.services.fieldName}
             error={errors.name?.message}
-            description="Tip: add the Armenian name too, e.g. “Կանացի սանրվածք / Women’s haircut”."
+            description={t.services.fieldNameHint}
           >
             <Input
               {...fieldA11y('svc-name', errors.name?.message)}
@@ -176,7 +178,7 @@ export function ServiceDialog({
           </FormField>
           <FormField
             id="svc-description"
-            label="Description (optional)"
+            label={t.services.fieldDescription}
             error={errors.description?.message}
           >
             <Textarea
@@ -189,7 +191,7 @@ export function ServiceDialog({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <FormField
               id="svc-duration"
-              label="Duration (min)"
+              label={t.services.fieldDuration}
               error={errors.durationMinutes?.message}
             >
               <Input
@@ -202,7 +204,7 @@ export function ServiceDialog({
                 {...form.register('durationMinutes', { valueAsNumber: true })}
               />
             </FormField>
-            <FormField id="svc-price" label="Price" error={errors.price?.message}>
+            <FormField id="svc-price" label={t.services.fieldPrice} error={errors.price?.message}>
               <Input
                 {...fieldA11y('svc-price', errors.price?.message)}
                 inputMode="decimal"
@@ -211,7 +213,11 @@ export function ServiceDialog({
                 {...form.register('price')}
               />
             </FormField>
-            <FormField id="svc-currency" label="Currency" error={errors.currency?.message}>
+            <FormField
+              id="svc-currency"
+              label={t.services.fieldCurrency}
+              error={errors.currency?.message}
+            >
               <Controller
                 control={form.control}
                 name="currency"
@@ -233,7 +239,7 @@ export function ServiceDialog({
             </FormField>
           </div>
           <div className="flex items-center justify-between rounded-md border px-3 py-2">
-            <Label htmlFor="svc-active">Active (offered by the AI)</Label>
+            <Label htmlFor="svc-active">{t.services.fieldActive}</Label>
             <Controller
               control={form.control}
               name="isActive"
@@ -263,11 +269,11 @@ export function ServiceDialog({
                 onOpenChange(false);
               }}
             >
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button type="submit" disabled={pending}>
               {pending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-              {pending ? 'Saving…' : service === null ? 'Add service' : 'Save'}
+              {pending ? t.common.saving : service === null ? t.services.dialogAdd : t.common.save}
             </Button>
           </DialogFooter>
         </form>

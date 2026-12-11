@@ -39,6 +39,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useCanManage } from '@/hooks/use-session';
 import { useUpdateWorkspace, useWorkspace } from '@/hooks/use-workspace';
 import { errorMessage } from '@/lib/api-client';
+import { useI18n } from '@/lib/i18n/context';
 
 const SettingsFormSchema = z.object({
   name: z.string().trim().min(2, { error: 'Name is too short' }).max(80),
@@ -49,6 +50,7 @@ const SettingsFormSchema = z.object({
 type SettingsFormValues = z.infer<typeof SettingsFormSchema>;
 
 function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManage: boolean }) {
+  const { t } = useI18n();
   const update = useUpdateWorkspace();
   const values = useMemo<SettingsFormValues>(
     () => ({
@@ -68,17 +70,17 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
 
   const onSubmit = (v: SettingsFormValues) => {
     update.mutate(v, {
-      onSuccess: () => toast.success('Workspace settings saved'),
-      onError: (err) => toast.error('Could not save', { description: errorMessage(err) }),
+      onSuccess: () => toast.success(t.settings.saved),
+      onError: (err) => toast.error(t.common.couldNotSave, { description: errorMessage(err) }),
     });
   };
 
   return (
     <Card className="w-full max-w-2xl min-w-0">
       <CardHeader>
-        <CardTitle>Workspace</CardTitle>
+        <CardTitle>{t.settings.cardTitle}</CardTitle>
         <CardDescription>
-          Address: <span className="font-mono break-all">{workspace.slug}</span>
+          {t.settings.address} <span className="font-mono break-all">{workspace.slug}</span>
         </CardDescription>
       </CardHeader>
       <form
@@ -88,7 +90,7 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
         }}
       >
         <CardContent className="grid gap-4">
-          <FormField id="ws-name" label="Business name" error={errors.name?.message}>
+          <FormField id="ws-name" label={t.settings.businessName} error={errors.name?.message}>
             <Input
               {...fieldA11y('ws-name', errors.name?.message)}
               disabled={readOnly}
@@ -96,7 +98,11 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
             />
           </FormField>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <FormField id="ws-timezone" label="Timezone" error={errors.timezone?.message}>
+            <FormField
+              id="ws-timezone"
+              label={t.settings.timezone}
+              error={errors.timezone?.message}
+            >
               <Controller
                 control={form.control}
                 name="timezone"
@@ -116,7 +122,11 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
                 )}
               />
             </FormField>
-            <FormField id="ws-currency" label="Currency" error={errors.currency?.message}>
+            <FormField
+              id="ws-currency"
+              label={t.settings.currency}
+              error={errors.currency?.message}
+            >
               <Controller
                 control={form.control}
                 name="currency"
@@ -138,7 +148,7 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
             </FormField>
             <FormField
               id="ws-language"
-              label="Default language"
+              label={t.settings.defaultLanguage}
               error={errors.defaultLanguage?.message}
             >
               <Controller
@@ -173,7 +183,7 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
                   form.reset(values);
                 }}
               >
-                Discard
+                {t.common.discard}
               </Button>
               <Button
                 type="submit"
@@ -181,13 +191,11 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
                 disabled={!isDirty || update.isPending}
               >
                 {update.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-                {update.isPending ? 'Saving…' : 'Save changes'}
+                {update.isPending ? t.common.saving : t.common.saveChanges}
               </Button>
             </>
           ) : (
-            <p className="text-sm text-muted-foreground">
-              Only owners and admins can change workspace settings.
-            </p>
+            <p className="text-sm text-muted-foreground">{t.settings.managersOnly}</p>
           )}
         </CardFooter>
       </form>
@@ -196,14 +204,12 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
 }
 
 export function SettingsView() {
+  const { t } = useI18n();
   const workspace = useWorkspace();
   const canManage = useCanManage();
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Workspace Settings"
-        description="Business details used across the AI, pricing and analytics."
-      />
+      <PageHeader title={t.settings.title} description={t.settings.description} />
       {workspace.isPending ? (
         <Skeleton className="h-72 max-w-2xl rounded-xl" aria-busy="true" />
       ) : workspace.isError ? (
@@ -211,6 +217,7 @@ export function SettingsView() {
           error={workspace.error}
           onRetry={() => void workspace.refetch()}
           retrying={workspace.isFetching}
+          title={t.settings.loadError}
         />
       ) : (
         <SettingsForm workspace={workspace.data} canManage={canManage} />

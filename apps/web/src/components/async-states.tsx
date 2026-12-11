@@ -1,20 +1,25 @@
+'use client';
+
 import { AlertTriangleIcon, InboxIcon, RotateCwIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { isApiError } from '@/lib/api-client';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 
 export function ErrorState({
   error,
   onRetry,
   retrying = false,
-  title = 'Could not load this section',
+  title,
 }: {
   error: unknown;
   onRetry: () => void;
   retrying?: boolean;
   title?: string;
 }) {
-  const message = isApiError(error) ? error.message : 'Something went wrong.';
+  const { t } = useI18n();
+  const message = isApiError(error) ? error.message : t.common.somethingWrong;
   const correlationId = isApiError(error) ? error.correlationId : undefined;
   return (
     <div
@@ -23,15 +28,17 @@ export function ErrorState({
     >
       <AlertTriangleIcon className="size-6 text-destructive" aria-hidden="true" />
       <div className="space-y-1">
-        <p className="font-medium">{title}</p>
+        <p className="font-medium">{title ?? t.common.couldNotLoad}</p>
         <p className="text-sm break-words text-muted-foreground">{message}</p>
         {correlationId !== undefined && (
-          <p className="font-mono text-xs text-muted-foreground">Ref: {correlationId}</p>
+          <p className="font-mono text-xs text-muted-foreground">
+            {fmt(t.common.ref, { id: correlationId })}
+          </p>
         )}
       </div>
       <Button variant="outline" size="sm" onClick={onRetry} disabled={retrying}>
         <RotateCwIcon className={retrying ? 'animate-spin' : undefined} aria-hidden="true" />
-        Retry
+        {t.common.retry}
       </Button>
     </div>
   );

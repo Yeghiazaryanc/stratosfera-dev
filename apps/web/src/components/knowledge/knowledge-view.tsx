@@ -9,6 +9,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useKnowledgeSources } from '@/hooks/use-knowledge';
 import { useCanManage } from '@/hooks/use-session';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 import { ChunksDialog } from './chunks-dialog';
 import { DeleteSourceDialog } from './delete-dialog';
 import { SearchPanel } from './search-panel';
@@ -17,6 +19,7 @@ import { TextSourceDialog } from './text-source-dialog';
 import { UploadDialog } from './upload-dialog';
 
 export function KnowledgeView() {
+  const { t } = useI18n();
   const sources = useKnowledgeSources();
   const canManage = useCanManage();
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -42,7 +45,7 @@ export function KnowledgeView() {
         }}
       >
         <PlusIcon aria-hidden="true" />
-        Add FAQ / Policy
+        {t.knowledge.addFaq}
       </Button>
       <Button
         onClick={() => {
@@ -50,7 +53,7 @@ export function KnowledgeView() {
         }}
       >
         <UploadCloudIcon aria-hidden="true" />
-        Upload Document (PDF / DOCX)
+        {t.knowledge.upload}
       </Button>
     </div>
   ) : undefined;
@@ -62,26 +65,25 @@ export function KnowledgeView() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Knowledge Base"
-        description="Documents, FAQs and policies your AI administrator uses to answer customers. Retrieval is hybrid (semantic vectors + keyword trigrams) and strictly isolated to your workspace."
+        title={t.knowledge.title}
+        description={t.knowledge.description}
         actions={actions}
       />
 
       <Tabs defaultValue="sources">
         <TabsList className="w-full sm:w-fit">
-          <TabsTrigger value="sources">Sources</TabsTrigger>
-          <TabsTrigger value="search">Test Knowledge Search</TabsTrigger>
+          <TabsTrigger value="sources">{t.knowledge.tabSources}</TabsTrigger>
+          <TabsTrigger value="search">{t.knowledge.tabSearch}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="sources" className="mt-4 space-y-3">
           {busyCount > 0 && (
             <p className="text-xs text-muted-foreground" aria-live="polite">
-              Indexing {busyCount} {busyCount === 1 ? 'source' : 'sources'} — this list refreshes
-              automatically.
+              {fmt(t.knowledge.indexing, { n: busyCount })}
             </p>
           )}
           {sources.isPending ? (
-            <div className="space-y-3" aria-busy="true" aria-label="Loading sources">
+            <div className="space-y-3" aria-busy="true" aria-label={t.knowledge.loadingSources}>
               {Array.from({ length: 3 }, (_, i) => (
                 <Skeleton key={i} className="h-20 w-full rounded-xl" />
               ))}
@@ -91,17 +93,13 @@ export function KnowledgeView() {
               error={sources.error}
               onRetry={() => void sources.refetch()}
               retrying={sources.isFetching}
-              title="Could not load knowledge sources"
+              title={t.knowledge.loadError}
             />
           ) : sources.data.items.length === 0 ? (
             <EmptyState
               icon={<BookOpenIcon className="size-8" />}
-              title="No knowledge yet"
-              description={
-                canManage
-                  ? 'Upload a price list, policy PDF or add FAQs so the AI can answer beyond your catalog.'
-                  : 'An owner or admin can add documents and FAQs here.'
-              }
+              title={t.knowledge.emptyTitle}
+              description={canManage ? t.knowledge.emptyManager : t.knowledge.emptyAgent}
               action={
                 canManage ? (
                   <Button
@@ -110,7 +108,7 @@ export function KnowledgeView() {
                     }}
                   >
                     <PlusIcon aria-hidden="true" />
-                    Add your first FAQ
+                    {t.knowledge.addFirst}
                   </Button>
                 ) : undefined
               }

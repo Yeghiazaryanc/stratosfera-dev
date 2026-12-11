@@ -19,6 +19,20 @@ export function useMe() {
   });
 }
 
+/**
+ * Non-blocking "am I signed in?" probe for public pages (landing, legal).
+ * A 401 is a normal answer here: no refresh attempt, no redirect to /login.
+ */
+export function usePublicSession() {
+  return useQuery({
+    queryKey: queryKeys.publicSession,
+    queryFn: ({ signal }) =>
+      apiJson('/api/v1/auth/me', MeResponseSchema, { signal, publicRequest: true }),
+    retry: false,
+    staleTime: 5 * 60_000,
+  });
+}
+
 /** Current role, or null while loading. */
 export function useCanManage(): boolean {
   const { data } = useMe();
@@ -31,7 +45,7 @@ function useOnAuthenticated() {
   return (me: MeResponse) => {
     queryClient.clear();
     queryClient.setQueryData(queryKeys.me, me);
-    router.replace('/sandbox');
+    router.replace('/dashboard');
   };
 }
 

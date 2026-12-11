@@ -22,11 +22,15 @@ import {
 import { FormField, fieldA11y } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { useRegister } from '@/hooks/use-session';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
+import { TRIAL_DAYS } from '@stratosfera/shared';
 import { applyServerErrors } from './apply-server-errors';
 
 const FIELDS = ['workspaceName', 'fullName', 'email', 'password'] as const;
 
 export function RegisterForm() {
+  const { t } = useI18n();
   const register = useRegister();
   const [formError, setFormError] = useState('');
   const form = useForm<RegisterFormValues, unknown, RegisterRequest>({
@@ -49,10 +53,11 @@ export function RegisterForm() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-xl">Create your workspace</CardTitle>
-        <CardDescription>
-          Set up your AI administrator in minutes. Armenian, Russian and English out of the box.
-        </CardDescription>
+        <CardTitle className="text-xl">{t.auth.registerTitle}</CardTitle>
+        <CardDescription>{t.auth.registerDescription}</CardDescription>
+        <p className="text-xs font-medium text-success-soft-foreground">
+          {fmt(t.auth.trialNote, { days: TRIAL_DAYS })}
+        </p>
       </CardHeader>
       <form
         noValidate
@@ -61,7 +66,11 @@ export function RegisterForm() {
         }}
       >
         <CardContent className="grid gap-4">
-          <FormField id="workspaceName" label="Business name" error={errors.workspaceName?.message}>
+          <FormField
+            id="workspaceName"
+            label={t.auth.businessName}
+            error={errors.workspaceName?.message}
+          >
             <Input
               {...fieldA11y('workspaceName', errors.workspaceName?.message)}
               autoComplete="organization"
@@ -71,7 +80,7 @@ export function RegisterForm() {
               {...form.register('workspaceName')}
             />
           </FormField>
-          <FormField id="fullName" label="Your name" error={errors.fullName?.message}>
+          <FormField id="fullName" label={t.auth.yourName} error={errors.fullName?.message}>
             <Input
               {...fieldA11y('fullName', errors.fullName?.message)}
               autoComplete="name"
@@ -79,7 +88,7 @@ export function RegisterForm() {
               {...form.register('fullName')}
             />
           </FormField>
-          <FormField id="email" label="Work email" error={errors.email?.message}>
+          <FormField id="email" label={t.auth.workEmail} error={errors.email?.message}>
             <Input
               {...fieldA11y('email', errors.email?.message)}
               type="email"
@@ -90,9 +99,9 @@ export function RegisterForm() {
           </FormField>
           <FormField
             id="password"
-            label="Password"
+            label={t.auth.password}
             error={errors.password?.message}
-            description="At least 8 characters, including a letter and a number."
+            description={t.auth.passwordHint}
           >
             <Input
               {...fieldA11y('password', errors.password?.message)}
@@ -114,12 +123,22 @@ export function RegisterForm() {
         <CardFooter className="mt-6 flex-col gap-3">
           <Button type="submit" className="w-full" disabled={busy}>
             {busy && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-            {busy ? 'Creating workspace…' : 'Create workspace'}
+            {busy ? t.auth.creating : t.auth.createWorkspace}
           </Button>
           <p className="text-sm text-muted-foreground">
-            Already have an account?{' '}
+            {t.auth.haveAccount}{' '}
             <Link href="/login" className="font-medium text-primary hover:underline">
-              Sign in
+              {t.auth.signIn}
+            </Link>
+          </p>
+          <p className="text-center text-xs text-muted-foreground">
+            {t.auth.legalNote}{' '}
+            <Link href="/terms" className="underline hover:text-foreground">
+              {t.landing.footer.terms}
+            </Link>{' '}
+            {t.auth.and}{' '}
+            <Link href="/privacy" className="underline hover:text-foreground">
+              {t.landing.footer.privacy}
             </Link>
           </p>
         </CardFooter>

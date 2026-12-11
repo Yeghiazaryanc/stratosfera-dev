@@ -5,6 +5,7 @@ import { Loader2Icon, SendIcon } from 'lucide-react';
 import { type KeyboardEvent, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
+import { useI18n } from '@/lib/i18n/context';
 
 export function ChatComposer({
   disabled,
@@ -16,6 +17,7 @@ export function ChatComposer({
   /** Resolves true when the message was accepted (input is then cleared). */
   onSend: (body: string) => Promise<boolean>;
 }) {
+  const { t } = useI18n();
   const [value, setValue] = useState('');
   const trimmed = value.trim();
   const canSend = !disabled && !pending && trimmed.length > 0;
@@ -42,7 +44,7 @@ export function ChatComposer({
       }}
     >
       <label htmlFor="sandbox-input" className="sr-only">
-        Message as a customer
+        {t.sandbox.composerLabel}
       </label>
       <Textarea
         id="sandbox-input"
@@ -51,7 +53,7 @@ export function ChatComposer({
           setValue(e.target.value);
         }}
         onKeyDown={onKeyDown}
-        placeholder="Type as a customer…"
+        placeholder={t.sandbox.composerPlaceholder}
         aria-describedby="sandbox-input-hint"
         maxLength={SANDBOX_MESSAGE_MAX_LENGTH}
         rows={1}
@@ -59,9 +61,9 @@ export function ChatComposer({
         className="max-h-40 min-h-11 min-w-0 flex-1 resize-none md:min-h-9"
       />
       <span id="sandbox-input-hint" className="sr-only">
-        Enter to send, Shift+Enter for a new line
+        {t.sandbox.composerHint}
       </span>
-      <Button type="submit" size="icon" disabled={!canSend} aria-label="Send message">
+      <Button type="submit" size="icon" disabled={!canSend} aria-label={t.sandbox.send}>
         {pending ? (
           <Loader2Icon className="animate-spin" aria-hidden="true" />
         ) : (

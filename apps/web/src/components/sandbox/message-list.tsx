@@ -4,6 +4,7 @@ import type { MessageDto } from '@stratosfera/shared';
 import { BotIcon, ImageIcon, MoonIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { formatTime } from '@/lib/format';
+import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
 
 function Bubble({
@@ -13,6 +14,7 @@ function Bubble({
   message: Pick<MessageDto, 'senderType' | 'body' | 'contentType' | 'isAfterHours' | 'createdAt'>;
   pending?: boolean;
 }) {
+  const { t } = useI18n();
   if (message.senderType === 'SYSTEM') {
     return (
       <li className="mx-auto max-w-[85%] rounded-md bg-danger-soft px-3 py-1.5 text-center text-xs break-words text-danger-soft-foreground">
@@ -40,7 +42,9 @@ function Bubble({
           pending && 'opacity-60',
         )}
       >
-        <span className="sr-only">{fromCustomer ? 'Customer: ' : 'AI: '}</span>
+        <span className="sr-only">
+          {fromCustomer ? t.sandbox.customerPrefix : t.sandbox.aiPrefix}
+        </span>
         {message.contentType !== 'TEXT' && (
           <span className="mb-1 flex items-center gap-1 text-xs opacity-80">
             <ImageIcon className="size-3" aria-hidden="true" /> {message.contentType.toLowerCase()}
@@ -51,11 +55,11 @@ function Bubble({
         </p>
         <p className="mt-1 flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
           {fromCustomer && message.isAfterHours && (
-            <span className="flex items-center gap-0.5" title="Sent after business hours">
-              <MoonIcon className="size-3" aria-hidden="true" /> after hours ·
+            <span className="flex items-center gap-0.5" title={t.sandbox.afterHours}>
+              <MoonIcon className="size-3" aria-hidden="true" /> {t.sandbox.afterHoursShort} ·
             </span>
           )}
-          {pending ? 'sending…' : formatTime(message.createdAt)}
+          {pending ? t.sandbox.sending : formatTime(message.createdAt)}
         </p>
       </div>
     </li>
@@ -69,20 +73,27 @@ export function MessageList({
   messages: readonly MessageDto[];
   pending: { body: string; contentType: MessageDto['contentType'] } | null;
 }) {
-  const endRef = useRef<HTMLDivElement>(null);
+  const { t } = useI18n();
+  const scrollRef = useRef<HTMLDivElement>(null);
   const count = messages.length + (pending === null ? 0 : 1);
 
   // DOM side effect only (not data fetching): keep the newest message in view.
+  // Scrolls this list's own container — never the page — so an embedded chat
+  // (e.g. on /dashboard) does not yank the window down on load.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+    const el = scrollRef.current;
+    if (el !== null) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [count]);
 
   return (
-    <div className="h-full max-w-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 md:px-4">
+    <div
+      ref={scrollRef}
+      className="h-full max-w-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 md:px-4"
+    >
       <ol
         role="log"
         aria-live="polite"
-        aria-label="Conversation"
+        aria-label={t.sandbox.conversation}
         className="flex min-w-0 flex-col gap-3"
       >
         {messages.map((m) => (
@@ -102,7 +113,7 @@ export function MessageList({
             />
             <li
               className="flex items-center gap-2 text-xs text-muted-foreground"
-              aria-label="AI is typing"
+              aria-label={t.sandbox.typing}
             >
               <span
                 className="flex size-7 items-center justify-center rounded-full bg-success-soft text-success-soft-foreground"
@@ -119,7 +130,6 @@ export function MessageList({
           </>
         )}
       </ol>
-      <div ref={endRef} />
     </div>
   );
 }

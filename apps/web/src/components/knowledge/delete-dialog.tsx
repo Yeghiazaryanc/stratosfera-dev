@@ -15,6 +15,8 @@ import {
 import { Button } from '@/components/ui/button';
 import { useDeleteSource } from '@/hooks/use-knowledge';
 import { errorMessage } from '@/lib/api-client';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 
 export function DeleteSourceDialog({
   source,
@@ -23,16 +25,17 @@ export function DeleteSourceDialog({
   source: KnowledgeSourceDto | null;
   onOpenChange: (open: boolean) => void;
 }) {
+  const { t } = useI18n();
   const remove = useDeleteSource();
 
   const confirm = async () => {
     if (source === null || remove.isPending) return;
     try {
       await remove.mutateAsync(source.id);
-      toast.success('Source deleted');
+      toast.success(t.knowledge.deleted);
       onOpenChange(false);
     } catch (err: unknown) {
-      toast.error('Could not delete the source', { description: errorMessage(err) });
+      toast.error(t.knowledge.deleteFailed, { description: errorMessage(err) });
     }
   };
 
@@ -45,17 +48,16 @@ export function DeleteSourceDialog({
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete this knowledge source?</AlertDialogTitle>
+          <AlertDialogTitle>{t.knowledge.deleteTitle}</AlertDialogTitle>
           <AlertDialogDescription>
-            “{source?.title}” and all of its indexed chunks will be permanently removed. The AI will
-            stop using it immediately.
+            {fmt(t.knowledge.deleteBody, { title: source?.title ?? '' })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={remove.isPending}>Cancel</AlertDialogCancel>
+          <AlertDialogCancel disabled={remove.isPending}>{t.common.cancel}</AlertDialogCancel>
           <Button variant="destructive" onClick={() => void confirm()} disabled={remove.isPending}>
             {remove.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-            Delete
+            {t.common.delete}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

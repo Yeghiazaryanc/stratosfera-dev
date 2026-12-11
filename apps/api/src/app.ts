@@ -8,6 +8,7 @@ import { correlationIdMiddleware } from './middleware/correlation-id';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestLoggerMiddleware } from './middleware/request-logger';
 import { createAiConfigRouter } from './modules/ai-config/ai-config.routes';
+import { createDashboardRouter } from './modules/dashboard/dashboard.routes';
 import type { ObjectStorage } from './lib/storage/object-storage';
 import type { EmbeddingProvider } from './modules/ai/embedding-provider';
 import type { LlmProvider } from './modules/ai/llm-provider';
@@ -20,6 +21,8 @@ import { createKnowledgeService } from './modules/knowledge/knowledge.service';
 import { createSandboxRouter } from './modules/sandbox/sandbox.routes';
 import { createSandboxService } from './modules/sandbox/sandbox.service';
 import { createServicesRouter } from './modules/services/services.routes';
+import { createTemplatesRouter } from './modules/templates/templates.routes';
+import { createTemplatesService } from './modules/templates/templates.service';
 import { createWorkspaceRouter } from './modules/workspace/workspace.routes';
 import { createHealthRouter, type HealthChecks } from './routes/health';
 
@@ -95,6 +98,11 @@ export function createApp(deps: AppDeps): Express {
     logger,
   });
 
+  const templatesService = createTemplatesService({
+    embeddingProvider: deps.embeddingProvider,
+    logger,
+  });
+
   const v1 = Router();
   v1.use(
     '/auth',
@@ -130,6 +138,8 @@ export function createApp(deps: AppDeps): Express {
       logger,
     }),
   );
+  v1.use('/dashboard', createDashboardRouter(authenticate, now));
+  v1.use('/templates', createTemplatesRouter({ authenticate, templatesService }));
   app.use('/api/v1', v1);
 
   app.use(notFoundHandler);

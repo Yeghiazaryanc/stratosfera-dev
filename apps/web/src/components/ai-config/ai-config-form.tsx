@@ -10,7 +10,6 @@ import {
   LanguageCodeSchema,
   LlmModelSchema,
   TONES_OF_VOICE,
-  TONE_LABELS,
   ToneOfVoiceSchema,
   WEEKDAYS,
   type Weekday,
@@ -38,6 +37,8 @@ import { Textarea } from '@/components/ui/textarea';
 import { useUpdateAiConfig } from '@/hooks/use-ai-config';
 import { errorMessage } from '@/lib/api-client';
 import { formatInteger } from '@/lib/format';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 
 const AiConfigFormSchema = z.object({
   personaName: z.string().trim().min(1, { error: 'Give your assistant a name' }).max(60),
@@ -59,16 +60,6 @@ const AiConfigFormSchema = z.object({
   }),
 });
 type AiConfigFormValues = z.infer<typeof AiConfigFormSchema>;
-
-const DAY_NAMES: Readonly<Record<Weekday, string>> = {
-  mon: 'Monday',
-  tue: 'Tuesday',
-  wed: 'Wednesday',
-  thu: 'Thursday',
-  fri: 'Friday',
-  sat: 'Saturday',
-  sun: 'Sunday',
-};
 
 function toFormValues(config: AiConfig): AiConfigFormValues {
   const llmModel = LlmModelSchema.safeParse(config.llmModel);
@@ -94,6 +85,8 @@ export function AiConfigForm({
   monthTokensUsed: number;
   canManage: boolean;
 }) {
+  const { t } = useI18n();
+  const DAY_NAMES: Readonly<Record<Weekday, string>> = t.aiConfig.days;
   const update = useUpdateAiConfig();
   const values = useMemo(() => toFormValues(config), [config]);
   const form = useForm<AiConfigFormValues>({
@@ -113,12 +106,10 @@ export function AiConfigForm({
       },
       {
         onSuccess: () => {
-          toast.success('AI configuration saved', {
-            description: 'New replies in the sandbox use these settings immediately.',
-          });
+          toast.success(t.aiConfig.saved, { description: t.aiConfig.savedBody });
         },
         onError: (err) => {
-          toast.error('Could not save', { description: errorMessage(err) });
+          toast.error(t.common.couldNotSave, { description: errorMessage(err) });
         },
       },
     );
@@ -134,32 +125,34 @@ export function AiConfigForm({
     >
       <Card>
         <CardHeader>
-          <CardTitle>Persona & tone</CardTitle>
-          <CardDescription>
-            How your AI administrator introduces itself and talks to customers.
-          </CardDescription>
+          <CardTitle>{t.aiConfig.personaTitle}</CardTitle>
+          <CardDescription>{t.aiConfig.personaDescription}</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
-          <FormField id="personaName" label="Assistant name" error={errors.personaName?.message}>
+          <FormField
+            id="personaName"
+            label={t.aiConfig.assistantName}
+            error={errors.personaName?.message}
+          >
             <Input
               {...fieldA11y('personaName', errors.personaName?.message)}
               disabled={readOnly}
               {...form.register('personaName')}
             />
           </FormField>
-          <FormField id="toneOfVoice" label="Tone of voice" error={errors.toneOfVoice?.message}>
+          <FormField id="toneOfVoice" label={t.aiConfig.tone} error={errors.toneOfVoice?.message}>
             <Controller
               control={form.control}
               name="toneOfVoice"
               render={({ field }) => (
                 <Select value={field.value} onValueChange={field.onChange} disabled={readOnly}>
-                  <SelectTrigger id="toneOfVoice" aria-label="Tone of voice">
+                  <SelectTrigger id="toneOfVoice" aria-label={t.aiConfig.tone}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
                     {TONES_OF_VOICE.map((tone) => (
                       <SelectItem key={tone} value={tone}>
-                        {TONE_LABELS[tone]}
+                        {t.aiConfig.tones[tone]}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -168,7 +161,7 @@ export function AiConfigForm({
             />
           </FormField>
           <fieldset className="grid gap-2">
-            <legend className="mb-2 text-sm font-medium">Supported languages</legend>
+            <legend className="mb-2 text-sm font-medium">{t.aiConfig.languages}</legend>
             <Controller
               control={form.control}
               name="supportedLanguages"
@@ -204,10 +197,7 @@ export function AiConfigForm({
                 </div>
               )}
             />
-            <p className="text-xs text-muted-foreground">
-              Armenian includes Latin transliteration (e.g. “barev, vaxy tex ka?”) — replies are
-              written in Armenian script.
-            </p>
+            <p className="text-xs text-muted-foreground">{t.aiConfig.languagesHint}</p>
             {errors.supportedLanguages?.message !== undefined && (
               <p role="alert" className="text-xs font-medium text-destructive">
                 {errors.supportedLanguages.message}
@@ -216,9 +206,9 @@ export function AiConfigForm({
           </fieldset>
           <FormField
             id="systemPromptOverride"
-            label="Business instructions"
+            label={t.aiConfig.instructions}
             error={errors.systemPromptOverride?.message}
-            description="Extra rules for your assistant, e.g. “Always offer a free consultation for coloring.”"
+            description={t.aiConfig.instructionsHint}
           >
             <Textarea
               {...fieldA11y('systemPromptOverride', errors.systemPromptOverride?.message)}
@@ -229,9 +219,9 @@ export function AiConfigForm({
           </FormField>
           <FormField
             id="fallbackMessage"
-            label="Fallback message"
+            label={t.aiConfig.fallback}
             error={errors.fallbackMessage?.message}
-            description="Used when the assistant cannot help (translated to the customer’s language)."
+            description={t.aiConfig.fallbackHint}
           >
             <Textarea
               {...fieldA11y('fallbackMessage', errors.fallbackMessage?.message)}
@@ -246,10 +236,8 @@ export function AiConfigForm({
       <div className="grid min-w-0 grid-cols-1 content-start gap-6">
         <Card>
           <CardHeader>
-            <CardTitle>Business hours</CardTitle>
-            <CardDescription>
-              Messages outside these hours are tracked as after-hours captures.
-            </CardDescription>
+            <CardTitle>{t.aiConfig.hoursTitle}</CardTitle>
+            <CardDescription>{t.aiConfig.hoursDescription}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-2">
             {WEEKDAYS.map((day) => {
@@ -270,7 +258,7 @@ export function AiConfigForm({
                             checked={field.value}
                             onCheckedChange={field.onChange}
                             disabled={readOnly}
-                            aria-label={`${DAY_NAMES[day]} open`}
+                            aria-label={fmt(t.aiConfig.dayOpen, { day: DAY_NAMES[day] })}
                           />
                         )}
                       />
@@ -283,7 +271,7 @@ export function AiConfigForm({
                         <Input
                           type="time"
                           className="w-full min-w-0 sm:w-28"
-                          aria-label={`${DAY_NAMES[day]} opening time`}
+                          aria-label={fmt(t.aiConfig.opensAt, { day: DAY_NAMES[day] })}
                           disabled={readOnly}
                           {...form.register(`businessHours.${day}.open`)}
                         />
@@ -291,7 +279,7 @@ export function AiConfigForm({
                         <Input
                           type="time"
                           className="w-full min-w-0 sm:w-28"
-                          aria-label={`${DAY_NAMES[day]} closing time`}
+                          aria-label={fmt(t.aiConfig.closesAt, { day: DAY_NAMES[day] })}
                           aria-invalid={message !== undefined}
                           disabled={readOnly}
                           {...form.register(`businessHours.${day}.close`)}
@@ -314,14 +302,14 @@ export function AiConfigForm({
 
         <Card>
           <CardHeader>
-            <CardTitle>Model & capabilities</CardTitle>
+            <CardTitle>{t.aiConfig.modelTitle}</CardTitle>
             <CardDescription>
               {formatInteger(monthTokensUsed)} tokens used this month.
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <FormField id="llmModel" label="Model">
+              <FormField id="llmModel" label={t.aiConfig.model}>
                 <Controller
                   control={form.control}
                   name="llmModel"
@@ -343,7 +331,7 @@ export function AiConfigForm({
               </FormField>
               <FormField
                 id="monthlyTokenBudget"
-                label="Monthly token budget"
+                label={t.aiConfig.budget}
                 error={errors.monthlyTokenBudget?.message}
               >
                 <Input
@@ -360,14 +348,12 @@ export function AiConfigForm({
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2">
               <div className="min-w-0 flex-1 basis-48 space-y-0.5">
                 <Label htmlFor="visionEnabled" className="gap-1.5">
-                  <EyeIcon className="size-4" aria-hidden="true" /> Image understanding (Vision)
+                  <EyeIcon className="size-4" aria-hidden="true" /> {t.aiConfig.visionLabel}
                 </Label>
-                <p className="text-xs text-muted-foreground">
-                  When off, photos get a polite “please describe in text” reply.
-                </p>
+                <p className="text-xs text-muted-foreground">{t.aiConfig.visionHint}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <Badge variant="outline">Phase 2/4 Adapter Ready</Badge>
+                <Badge variant="outline">{t.aiConfig.adapterReady}</Badge>
                 <Controller
                   control={form.control}
                   name="visionEnabled"
@@ -385,17 +371,15 @@ export function AiConfigForm({
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2 opacity-70">
               <div className="min-w-0 flex-1 basis-48 space-y-0.5">
                 <Label htmlFor="audioEnabled" className="gap-1.5">
-                  <AudioLinesIcon className="size-4" aria-hidden="true" /> Voice messages (Whisper)
+                  <AudioLinesIcon className="size-4" aria-hidden="true" /> {t.aiConfig.voiceLabel}
                 </Label>
-                <p className="text-xs text-muted-foreground">
-                  Transcription adapter ships with the WhatsApp channel.
-                </p>
+                <p className="text-xs text-muted-foreground">{t.aiConfig.voiceHint}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <Badge variant="outline">Phase 2/4 Adapter Ready</Badge>
+                <Badge variant="outline">{t.aiConfig.adapterReady}</Badge>
                 <Switch id="audioEnabled" checked={false} disabled aria-describedby="audio-note" />
                 <span id="audio-note" className="sr-only">
-                  Not available yet
+                  {t.aiConfig.notAvailable}
                 </span>
               </div>
             </div>
@@ -412,7 +396,7 @@ export function AiConfigForm({
                 form.reset(values);
               }}
             >
-              Discard
+              {t.common.discard}
             </Button>
             <Button
               type="submit"
@@ -420,13 +404,11 @@ export function AiConfigForm({
               disabled={!isDirty || update.isPending}
             >
               {update.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-              {update.isPending ? 'Saving…' : 'Save changes'}
+              {update.isPending ? t.common.saving : t.common.saveChanges}
             </Button>
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground">
-            Only owners and admins can change AI settings.
-          </p>
+          <p className="text-sm text-muted-foreground">{t.aiConfig.managersOnly}</p>
         )}
       </div>
     </form>
