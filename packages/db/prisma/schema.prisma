@@ -1,0 +1,483 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum TenantStatus {
+  TRIAL
+  ACTIVE
+  SUSPENDED
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  AGENT
+}
+
+enum ChannelType {
+  WHATSAPP
+  INSTAGRAM
+  GOOGLE_CALENDAR
+  SANDBOX
+}
+
+enum ConnectionStatus {
+  DISCONNECTED
+  CONNECTED
+  TOKEN_EXPIRED
+  ERROR
+}
+
+enum KnowledgeSourceType {
+  FAQ
+  PDF
+  DOCX
+  URL
+  MANUAL
+}
+
+enum IndexingStatus {
+  PENDING
+  INDEXING
+  READY
+  FAILED
+}
+
+enum ConversationMode {
+  AI
+  HUMAN
+}
+
+enum ConversationStatus {
+  OPEN
+  RESOLVED
+  ARCHIVED
+}
+
+enum SenderType {
+  CUSTOMER
+  AI
+  AGENT
+  SYSTEM
+}
+
+enum MessageContentType {
+  TEXT
+  IMAGE
+  AUDIO
+  DOCUMENT
+}
+
+enum DeliveryStatus {
+  RECEIVED
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  NO_SHOW
+}
+
+enum BookingActor {
+  AI
+  HUMAN
+}
+
+enum WebhookProvider {
+  META_WHATSAPP
+  META_INSTAGRAM
+  GOOGLE_CALENDAR
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSED
+  FAILED
+  DEAD_LETTER
+}
+
+// ==========================================
+// GLOBAL IDENTITY & MULTI-TENANT CORE
+// ==========================================
+
+model Tenant {
+  id              String       @id @default(uuid()) @db.Uuid
+  name            String
+  slug            String       @unique
+  timezone        String       @default("Asia/Yerevan")
+  defaultLanguage String       @default("hy")
+  currency        String       @default("AMD")
+  status          TenantStatus @default(TRIAL)
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+
+  members            TenantMember[]
+  channelConnections ChannelConnection[]
+  aiConfig           AiConfig?
+  knowledgeSources   KnowledgeSource[]
+  knowledgeChunks    KnowledgeChunk[]
+  contacts           Contact[]
+  conversations      Conversation[]
+  messages           Message[]
+  services           Service[]
+  bookings           Booking[]
+  aiUsageLogs        AiUsageLog[]
+  webhookEvents      WebhookEvent[]
+  auditLogs          AuditLog[]
+
+  @@map("tenants")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  fullName     String   @map("full_name")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  memberships           TenantMember[]
+  refreshTokens         RefreshToken[]
+  assignedConversations Conversation[] @relation("AssignedAgent")
+  sentMessages          Message[]      @relation("MessageSenderUser")
+  auditLogs             AuditLog[]
+
+  @@map("users")
+}
+
+model TenantMember {
+  id        String     @id @default(uuid()) @db.Uuid
+  tenantId  String     @map("tenant_id") @db.Uuid
+  userId    String     @map("user_id") @db.Uuid
+  role      MemberRole @default(AGENT)
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+  @@map("tenant_members")
+}
+
+model RefreshToken {
+  id                String    @id @default(uuid()) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  tokenHash         String    @unique @map("token_hash")
+  familyId          String    @map("family_id") @db.Uuid
+  expiresAt         DateTime  @map("expires_at")
+  revokedAt         DateTime? @map("revoked_at")
+  replacedByTokenId String?   @map("replaced_by_token_id") @db.Uuid
+  userAgent         String?   @map("user_agent")
+  ipAddress         String?   @map("ip_address")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+// ==========================================
+// CHANNELS & AI CONFIGURATION
+// ==========================================
+
+model ChannelConnection {
+  id                   String           @id @default(uuid()) @db.Uuid
+  tenantId             String           @map("tenant_id") @db.Uuid
+  type                 ChannelType
+  status               ConnectionStatus @default(DISCONNECTED)
+  externalAccountId    String           @map("external_account_id")
+  displayName          String?          @map("display_name")
+  // AES-256-GCM encrypted JSON blob (access_token, refresh_token, etc.)
+  encryptedCredentials String?          @map("encrypted_credentials")
+  encryptionKeyVersion Int              @default(1) @map("encryption_key_version")
+  metadata             Json             @default("{}")
+  lastSyncedAt         DateTime?        @map("last_synced_at")
+  createdAt            DateTime         @default(now()) @map("created_at")
+  updatedAt            DateTime         @updatedAt @map("updated_at")
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+
+  @@unique([type, externalAccountId])
+  @@index([tenantId, type])
+  @@map("channel_connections")
+}
+
+model AiConfig {
+  id                   String   @id @default(uuid()) @db.Uuid
+  tenantId             String   @unique @map("tenant_id") @db.Uuid
+  personaName          String   @default("AI Assistant") @map("persona_name")
+  toneOfVoice          String   @default("friendly_professional") @map("tone_of_voice")
+  systemPromptOverride String?  @map("system_prompt_override")
+  supportedLanguages   String[] @default(["hy", "ru", "en"]) @map("supported_languages")
+  // JSON schedule by weekday for After-Hours analytics & booking window
+  businessHours        Json     @default("{}") @map("business_hours")
+  handoffRules         Json     @default("{}") @map("handoff_rules")
+  fallbackMessage      String?  @map("fallback_message")
+  visionEnabled        Boolean  @default(false) @map("vision_enabled")
+  llmModel             String   @default("gpt-4o-mini") @map("llm_model")
+  temperature          Float    @default(0.3)
+  maxTokensPerReply    Int      @default(500) @map("max_tokens_per_reply")
+  monthlyTokenBudget   Int      @default(2000000) @map("monthly_token_budget")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("ai_configs")
+}
+
+// ==========================================
+// KNOWLEDGE BASE & PGVECTOR RAG
+// ==========================================
+
+model KnowledgeSource {
+  id           String              @id @default(uuid()) @db.Uuid
+  tenantId     String              @map("tenant_id") @db.Uuid
+  title        String
+  type         KnowledgeSourceType
+  status       IndexingStatus      @default(PENDING)
+  storageKey   String?             @map("storage_key")
+  sourceUrl    String?             @map("source_url")
+  contentHash  String?             @map("content_hash")
+  errorMessage String?             @map("error_message")
+  createdAt    DateTime            @default(now()) @map("created_at")
+  updatedAt    DateTime            @updatedAt @map("updated_at")
+
+  tenant Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  chunks KnowledgeChunk[]
+
+  @@index([tenantId, status])
+  @@map("knowledge_sources")
+}
+
+model KnowledgeChunk {
+  id         String                       @id @default(uuid()) @db.Uuid
+  tenantId   String                       @map("tenant_id") @db.Uuid
+  sourceId   String                       @map("source_id") @db.Uuid
+  chunkIndex Int                          @map("chunk_index")
+  content    String
+  tokenCount Int                          @map("token_count")
+  embedding  Unsupported("vector(1536)")?
+  metadata   Json                         @default("{}")
+  createdAt  DateTime                     @default(now()) @map("created_at")
+
+  tenant Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  source KnowledgeSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, sourceId])
+  @@map("knowledge_chunks")
+}
+
+// ==========================================
+// INBOX, SANDBOX & CONVERSATIONS
+// ==========================================
+
+model Contact {
+  id               String      @id @default(uuid()) @db.Uuid
+  tenantId         String      @map("tenant_id") @db.Uuid
+  channelType      ChannelType @map("channel_type")
+  externalUserId   String      @map("external_user_id")
+  displayName      String?     @map("display_name")
+  phone            String?
+  email            String?
+  detectedLanguage String?     @map("detected_language")
+  metadata         Json        @default("{}")
+  createdAt        DateTime    @default(now()) @map("created_at")
+  updatedAt        DateTime    @updatedAt @map("updated_at")
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+  bookings      Booking[]
+
+  @@unique([tenantId, channelType, externalUserId])
+  @@index([tenantId, phone])
+  @@map("contacts")
+}
+
+model Conversation {
+  id                  String             @id @default(uuid()) @db.Uuid
+  tenantId            String             @map("tenant_id") @db.Uuid
+  contactId           String             @map("contact_id") @db.Uuid
+  channelConnectionId String?            @map("channel_connection_id") @db.Uuid
+  isSandbox           Boolean            @default(false) @map("is_sandbox")
+  mode                ConversationMode   @default(AI)
+  status              ConversationStatus @default(OPEN)
+  assignedAgentId     String?            @map("assigned_agent_id") @db.Uuid
+  unreadCount         Int                @default(0) @map("unread_count")
+  humanTakeoverAt     DateTime?          @map("human_takeover_at")
+  lastMessageAt       DateTime           @default(now()) @map("last_message_at")
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
+
+  tenant            Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contact           Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  channelConnection ChannelConnection? @relation(fields: [channelConnectionId], references: [id], onDelete: SetNull)
+  assignedAgent     User?              @relation("AssignedAgent", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  messages          Message[]
+  bookings          Booking[]
+  aiUsageLogs       AiUsageLog[]
+
+  // Cursor pagination for Inbox (excluding sandbox)
+  @@index([tenantId, isSandbox, status, lastMessageAt(sort: Desc), id(sort: Desc)])
+  @@index([tenantId, contactId])
+  @@map("conversations")
+}
+
+model Message {
+  id                String             @id @default(uuid()) @db.Uuid
+  tenantId          String             @map("tenant_id") @db.Uuid
+  conversationId    String             @map("conversation_id") @db.Uuid
+  senderType        SenderType         @map("sender_type")
+  senderUserId      String?            @map("sender_user_id") @db.Uuid
+  contentType       MessageContentType @default(TEXT) @map("content_type")
+  body              String
+  mediaMetadata     Json?              @map("media_metadata")
+  externalMessageId String?            @map("external_message_id")
+  deliveryStatus    DeliveryStatus     @default(RECEIVED) @map("delivery_status")
+  isAfterHours      Boolean            @default(false) @map("is_after_hours")
+  correlationId     String?            @map("correlation_id")
+  createdAt         DateTime           @default(now()) @map("created_at")
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderUser   User?        @relation("MessageSenderUser", fields: [senderUserId], references: [id], onDelete: SetNull)
+
+  // Atomic webhook deduplication (NULL externalMessageId allowed multiple times in Postgres)
+  @@unique([tenantId, externalMessageId])
+  // Cursor pagination inside a conversation
+  @@index([tenantId, conversationId, createdAt(sort: Desc), id(sort: Desc)])
+  // After-hours analytics aggregation
+  @@index([tenantId, isAfterHours, createdAt])
+  @@map("messages")
+}
+
+// ==========================================
+// SERVICES, BOOKINGS & ROI ANALYTICS
+// ==========================================
+
+model Service {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @map("tenant_id") @db.Uuid
+  name            String
+  description     String?
+  durationMinutes Int      @map("duration_minutes")
+  // Minor currency units (integer) to prevent floating-point rounding bugs
+  priceMinor      Int      @map("price_minor")
+  currency        String   @default("AMD")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+
+  @@index([tenantId, isActive])
+  @@map("services")
+}
+
+model Booking {
+  id                      String        @id @default(uuid()) @db.Uuid
+  tenantId                String        @map("tenant_id") @db.Uuid
+  conversationId          String?       @map("conversation_id") @db.Uuid
+  contactId               String        @map("contact_id") @db.Uuid
+  serviceId               String?       @map("service_id") @db.Uuid
+  calendarResourceId      String        @default("primary") @map("calendar_resource_id")
+  status                  BookingStatus @default(PENDING)
+  startAt                 DateTime      @map("start_at")
+  endAt                   DateTime      @map("end_at")
+  estimatedValueMinor     Int           @default(0) @map("estimated_value_minor")
+  currency                String        @default("AMD")
+  isAfterHoursBooking     Boolean       @default(false) @map("is_after_hours_booking")
+  bookedBy                BookingActor  @default(AI) @map("booked_by")
+  externalCalendarEventId String?       @map("external_calendar_event_id")
+  idempotencyKey          String        @map("idempotency_key")
+  createdAt               DateTime      @default(now()) @map("created_at")
+  updatedAt               DateTime      @updatedAt @map("updated_at")
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  contact      Contact       @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  service      Service?      @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, idempotencyKey])
+  // ROI & After-Hours Dashboard queries
+  @@index([tenantId, status, isAfterHoursBooking, createdAt])
+  @@index([tenantId, startAt, endAt])
+  @@map("bookings")
+}
+
+// ==========================================
+// OBSERVABILITY, COST & WEBHOOK RELIABILITY
+// ==========================================
+
+model AiUsageLog {
+  id                     String   @id @default(uuid()) @db.Uuid
+  tenantId               String   @map("tenant_id") @db.Uuid
+  conversationId         String?  @map("conversation_id") @db.Uuid
+  model                  String
+  promptTokens           Int      @map("prompt_tokens")
+  completionTokens       Int      @map("completion_tokens")
+  // USD micro-dollars (1 USD = 1_000_000 micros) for exact cost summing
+  estimatedCostUsdMicros Int      @map("estimated_cost_usd_micros")
+  latencyMs              Int      @map("latency_ms")
+  correlationId          String?  @map("correlation_id")
+  createdAt              DateTime @default(now()) @map("created_at")
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@map("ai_usage_logs")
+}
+
+model WebhookEvent {
+  id              String          @id @default(uuid()) @db.Uuid
+  tenantId        String?         @map("tenant_id") @db.Uuid
+  provider        WebhookProvider
+  externalEventId String          @map("external_event_id")
+  status          WebhookStatus   @default(RECEIVED)
+  payloadHash     String          @map("payload_hash")
+  errorMessage    String?         @map("error_message")
+  receivedAt      DateTime        @default(now()) @map("received_at")
+  processedAt     DateTime?       @map("processed_at")
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, externalEventId])
+  @@index([tenantId, status, receivedAt])
+  @@map("webhook_events")
+}
+
+model AuditLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  action        String
+  resourceType  String   @map("resource_type")
+  resourceId    String?  @map("resource_id")
+  metadata      Json     @default("{}")
+  correlationId String?  @map("correlation_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  tenant    Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actorUser User?  @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
