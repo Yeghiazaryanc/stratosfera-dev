@@ -10,3 +10,5 @@ export * from './workspace';
 export * from './ai-config';
 export * from './services';
 export * from './sandbox';
+export * from './knowledge';
+export * from './knowledge-embedding';

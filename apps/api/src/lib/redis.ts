@@ -1,6 +1,17 @@
 import { Redis } from 'ioredis';
 import type { Logger } from './logger';
 
+/** Upper bound for any single producer-side Redis command (queue.add, DLQ add). */
+export const BULL_PRODUCER_COMMAND_TIMEOUT_MS = 5_000;
+
+/** Fail-fast options: no offline queue, one retry, bounded connect + command time. */
+export const FAIL_FAST_REDIS_OPTIONS = {
+  maxRetriesPerRequest: 1,
+  enableOfflineQueue: false,
+  connectTimeout: 2_000,
+  commandTimeout: BULL_PRODUCER_COMMAND_TIMEOUT_MS,
+} as const;
+
 export function createRedisClient(url: string, logger: Logger): Redis {
   const client = new Redis(url, {
     // Fail fast so readiness probes report degraded instead of hanging.
@@ -28,4 +39,25 @@ export async function closeRedis(client: Redis): Promise<void> {
     return;
   }
   await client.quit();
+}
+
+/**
+ * Dedicated ioredis connection for BullMQ. Workers need
+ * `maxRetriesPerRequest: null` (blocking commands must never time out);
+ * producers fail fast so an API request never hangs on a Redis outage.
+ * BullMQ owns these keys (job retention is bounded via removeOnComplete/Fail).
+ */
+export function createBullConnection(
+  url: string,
+  role: 'producer' | 'worker',
+  logger: Logger,
+): Redis {
+  const client = new Redis(
+    url,
+    role === 'worker' ? { maxRetriesPerRequest: null } : FAIL_FAST_REDIS_OPTIONS,
+  );
+  client.on('error', (err: Error) => {
+    logger.warn({ err: { name: err.name, message: err.message }, role }, 'bullmq redis error');
+  });
+  return client;
 }

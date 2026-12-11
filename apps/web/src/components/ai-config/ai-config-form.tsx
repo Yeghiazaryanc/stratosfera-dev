@@ -127,7 +127,7 @@ export function AiConfigForm({
   return (
     <form
       noValidate
-      className="grid gap-6 xl:grid-cols-2"
+      className="grid w-full max-w-full min-w-0 grid-cols-1 gap-6 xl:grid-cols-2"
       onSubmit={(e) => {
         void form.handleSubmit(onSubmit)(e);
       }}
@@ -179,9 +179,11 @@ export function AiConfigForm({
                     return (
                       <div
                         key={code}
-                        className="flex items-center justify-between rounded-md border px-3 py-2"
+                        className="flex min-w-0 items-center justify-between gap-3 rounded-md border px-3 py-2"
                       >
-                        <Label htmlFor={`lang-${code}`}>{LANGUAGE_LABELS[code]}</Label>
+                        <Label htmlFor={`lang-${code}`} className="min-w-0">
+                          {LANGUAGE_LABELS[code]}
+                        </Label>
                         <Switch
                           id={`lang-${code}`}
                           checked={checked}
@@ -241,7 +243,7 @@ export function AiConfigForm({
         </CardContent>
       </Card>
 
-      <div className="grid content-start gap-6">
+      <div className="grid min-w-0 grid-cols-1 content-start gap-6">
         <Card>
           <CardHeader>
             <CardTitle>Business hours</CardTitle>
@@ -256,29 +258,31 @@ export function AiConfigForm({
               const message =
                 dayErrors?.close?.message ?? dayErrors?.open?.message ?? dayErrors?.message;
               return (
-                <div key={day} className="grid gap-1">
-                  <div className="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2">
-                    <Controller
-                      control={form.control}
-                      name={`businessHours.${day}.enabled`}
-                      render={({ field }) => (
-                        <Switch
-                          id={`hours-${day}`}
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                          disabled={readOnly}
-                          aria-label={`${DAY_NAMES[day]} open`}
-                        />
-                      )}
-                    />
-                    <Label htmlFor={`hours-${day}`} className="w-24">
-                      {DAY_NAMES[day]}
-                    </Label>
+                <div key={day} className="grid min-w-0 gap-1">
+                  <div className="flex min-w-0 flex-col gap-2 rounded-md border px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <Controller
+                        control={form.control}
+                        name={`businessHours.${day}.enabled`}
+                        render={({ field }) => (
+                          <Switch
+                            id={`hours-${day}`}
+                            checked={field.value}
+                            onCheckedChange={field.onChange}
+                            disabled={readOnly}
+                            aria-label={`${DAY_NAMES[day]} open`}
+                          />
+                        )}
+                      />
+                      <Label htmlFor={`hours-${day}`} className="min-w-0 truncate sm:w-24">
+                        {DAY_NAMES[day]}
+                      </Label>
+                    </div>
                     {enabled ? (
-                      <div className="ml-auto flex items-center gap-2">
+                      <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto">
                         <Input
                           type="time"
-                          className="w-28"
+                          className="w-full min-w-0 sm:w-28"
                           aria-label={`${DAY_NAMES[day]} opening time`}
                           disabled={readOnly}
                           {...form.register(`businessHours.${day}.open`)}
@@ -286,7 +290,7 @@ export function AiConfigForm({
                         <span aria-hidden="true">–</span>
                         <Input
                           type="time"
-                          className="w-28"
+                          className="w-full min-w-0 sm:w-28"
                           aria-label={`${DAY_NAMES[day]} closing time`}
                           aria-invalid={message !== undefined}
                           disabled={readOnly}
@@ -294,7 +298,7 @@ export function AiConfigForm({
                         />
                       </div>
                     ) : (
-                      <span className="ml-auto text-sm text-muted-foreground">Closed</span>
+                      <span className="text-sm text-muted-foreground sm:ml-auto">Closed</span>
                     )}
                   </div>
                   {message !== undefined && (
@@ -316,7 +320,7 @@ export function AiConfigForm({
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <FormField id="llmModel" label="Model">
                 <Controller
                   control={form.control}
@@ -353,8 +357,8 @@ export function AiConfigForm({
                 />
               </FormField>
             </div>
-            <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
-              <div className="space-y-0.5">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2">
+              <div className="min-w-0 flex-1 basis-48 space-y-0.5">
                 <Label htmlFor="visionEnabled" className="gap-1.5">
                   <EyeIcon className="size-4" aria-hidden="true" /> Image understanding (Vision)
                 </Label>
@@ -362,7 +366,7 @@ export function AiConfigForm({
                   When off, photos get a polite “please describe in text” reply.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <Badge variant="outline">Phase 2/4 Adapter Ready</Badge>
                 <Controller
                   control={form.control}
@@ -378,8 +382,8 @@ export function AiConfigForm({
                 />
               </div>
             </div>
-            <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 opacity-70">
-              <div className="space-y-0.5">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2 opacity-70">
+              <div className="min-w-0 flex-1 basis-48 space-y-0.5">
                 <Label htmlFor="audioEnabled" className="gap-1.5">
                   <AudioLinesIcon className="size-4" aria-hidden="true" /> Voice messages (Whisper)
                 </Label>
@@ -387,7 +391,7 @@ export function AiConfigForm({
                   Transcription adapter ships with the WhatsApp channel.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <Badge variant="outline">Phase 2/4 Adapter Ready</Badge>
                 <Switch id="audioEnabled" checked={false} disabled aria-describedby="audio-note" />
                 <span id="audio-note" className="sr-only">
@@ -399,9 +403,10 @@ export function AiConfigForm({
         </Card>
 
         {canManage ? (
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button
               variant="outline"
+              className="w-full sm:w-auto"
               disabled={!isDirty || update.isPending}
               onClick={() => {
                 form.reset(values);
@@ -409,7 +414,11 @@ export function AiConfigForm({
             >
               Discard
             </Button>
-            <Button type="submit" disabled={!isDirty || update.isPending}>
+            <Button
+              type="submit"
+              className="w-full sm:w-auto"
+              disabled={!isDirty || update.isPending}
+            >
               {update.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
               {update.isPending ? 'Saving…' : 'Save changes'}
             </Button>

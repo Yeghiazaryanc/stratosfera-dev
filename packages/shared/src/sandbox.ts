@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { LanguageCodeSchema } from './common';
+import { KnowledgeCitationSchema } from './knowledge';
 import { cursorPageSchema } from './pagination';
 
 export const SenderTypeSchema = z.enum(['CUSTOMER', 'AI', 'AGENT', 'SYSTEM']);
@@ -67,6 +68,8 @@ export const TelemetrySchema = z.object({
   monthTokensUsed: z.number().int(),
   monthlyTokenBudget: z.number().int(),
   correlationId: z.string(),
+  /** Knowledge-base chunks injected into the prompt (empty when none matched). */
+  citations: z.array(KnowledgeCitationSchema).default([]),
 });
 export type Telemetry = z.infer<typeof TelemetrySchema>;
 

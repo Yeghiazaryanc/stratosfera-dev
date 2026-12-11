@@ -5,22 +5,29 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
+    "dev:worker": "tsx watch --env-file-if-exists=../../.env src/worker.ts",
     "build": "tsup",
     "start": "node --env-file-if-exists=../../.env dist/index.js",
+    "start:worker": "node --env-file-if-exists=../../.env dist/worker.js",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1189.0",
+    "@aws-sdk/s3-request-presigner": "3.1189.0",
     "@prisma/client": "6.19.3",
     "@stratosfera/db": "workspace:*",
     "@stratosfera/shared": "workspace:*",
+    "bullmq": "6.7.13",
     "cookie-parser": "1.4.7",
     "cors": "2.8.6",
     "express": "5.3.0",
     "ioredis": "6.1.1",
     "jose": "6.3.1",
+    "mammoth": "1.13.1",
     "pino": "10.4.0",
     "pino-http": "11.0.0",
+    "unpdf": "3.0.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

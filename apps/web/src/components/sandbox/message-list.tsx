@@ -15,17 +15,17 @@ function Bubble({
 }) {
   if (message.senderType === 'SYSTEM') {
     return (
-      <li className="mx-auto max-w-[85%] rounded-md bg-destructive/10 px-3 py-1.5 text-center text-xs text-destructive">
+      <li className="mx-auto max-w-[85%] rounded-md bg-danger-soft px-3 py-1.5 text-center text-xs break-words text-danger-soft-foreground">
         {message.body}
       </li>
     );
   }
   const fromCustomer = message.senderType === 'CUSTOMER';
   return (
-    <li className={cn('flex gap-2', fromCustomer ? 'justify-end' : 'justify-start')}>
+    <li className={cn('flex min-w-0 gap-2', fromCustomer ? 'justify-end' : 'justify-start')}>
       {!fromCustomer && (
         <span
-          className="mt-1 flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary"
+          className="mt-1 flex size-7 shrink-0 items-center justify-center rounded-full bg-success-soft text-success-soft-foreground"
           aria-hidden="true"
         >
           <BotIcon className="size-4" />
@@ -33,10 +33,10 @@ function Bubble({
       )}
       <div
         className={cn(
-          'max-w-[80%] rounded-2xl px-3.5 py-2 text-sm shadow-xs',
+          'max-w-[85%] min-w-0 rounded-2xl border px-3.5 py-2 text-sm break-words shadow-xs md:max-w-[75%]',
           fromCustomer
-            ? 'rounded-br-sm bg-primary text-primary-foreground'
-            : 'rounded-bl-sm bg-muted',
+            ? 'rounded-br-sm border-transparent bg-bubble-customer text-bubble-customer-foreground'
+            : 'rounded-bl-sm border-bubble-ai-border bg-bubble-ai text-bubble-ai-foreground',
           pending && 'opacity-60',
         )}
       >
@@ -46,13 +46,10 @@ function Bubble({
             <ImageIcon className="size-3" aria-hidden="true" /> {message.contentType.toLowerCase()}
           </span>
         )}
-        <p className="whitespace-pre-wrap break-words">{message.body}</p>
-        <p
-          className={cn(
-            'mt-1 flex items-center justify-end gap-1 text-[10px]',
-            fromCustomer ? 'text-primary-foreground/70' : 'text-muted-foreground',
-          )}
-        >
+        <p className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+          {message.body}
+        </p>
+        <p className="mt-1 flex items-center justify-end gap-1 text-[10px] text-muted-foreground">
           {fromCustomer && message.isAfterHours && (
             <span className="flex items-center gap-0.5" title="Sent after business hours">
               <MoonIcon className="size-3" aria-hidden="true" /> after hours ·
@@ -81,8 +78,13 @@ export function MessageList({
   }, [count]);
 
   return (
-    <div className="h-full overflow-y-auto px-4 py-4">
-      <ol role="log" aria-live="polite" aria-label="Conversation" className="flex flex-col gap-3">
+    <div className="h-full max-w-full min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 md:px-4">
+      <ol
+        role="log"
+        aria-live="polite"
+        aria-label="Conversation"
+        className="flex min-w-0 flex-col gap-3"
+      >
         {messages.map((m) => (
           <Bubble key={m.id} message={m} />
         ))}
@@ -103,7 +105,7 @@ export function MessageList({
               aria-label="AI is typing"
             >
               <span
-                className="flex size-7 items-center justify-center rounded-full bg-primary/10 text-primary"
+                className="flex size-7 items-center justify-center rounded-full bg-success-soft text-success-soft-foreground"
                 aria-hidden="true"
               >
                 <BotIcon className="size-4" />

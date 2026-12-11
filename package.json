@@ -8,7 +8,8 @@
   },
   "scripts": {
     "prepare": "husky",
-    "dev": "pnpm --parallel --filter @stratosfera/api --filter @stratosfera/web dev",
+    "dev": "pnpm --parallel --filter @stratosfera/api --filter @stratosfera/web run '/^dev(:worker)?$/'",
+    "dev:worker": "pnpm --filter @stratosfera/api dev:worker",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint . --max-warnings 0",

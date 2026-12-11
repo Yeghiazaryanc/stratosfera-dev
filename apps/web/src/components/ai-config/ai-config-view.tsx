@@ -17,7 +17,7 @@ export function AiConfigView() {
         description="Configure how your assistant speaks, which languages it handles and when you are open."
       />
       {aiConfig.isPending ? (
-        <div className="grid gap-6 xl:grid-cols-2" aria-busy="true">
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2" aria-busy="true">
           <Skeleton className="h-[520px] rounded-xl" />
           <Skeleton className="h-[520px] rounded-xl" />
         </div>

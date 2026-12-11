@@ -7,6 +7,9 @@ export interface SamplePrompt {
 }
 
 export const SAMPLE_PROMPTS: readonly SamplePrompt[] = [
+  { label: 'KB · EN', body: 'Hi! Do you have parking near the studio?', contentType: 'TEXT' },
+  { label: 'KB · HY', body: 'Պե՞տք է լվանալ մազերը ներկումից առաջ։', contentType: 'TEXT' },
+  { label: 'KB · RU', body: 'Как можно оплатить?', contentType: 'TEXT' },
   { label: 'HY', body: 'Բարև Ձեզ, ինչքա՞ն արժե կանացի սանրվածքը։', contentType: 'TEXT' },
   { label: 'HY translit', body: 'barev, gner@ inchqan en?', contentType: 'TEXT' },
   { label: 'HY translit', body: 'barev, vaxy tex ka? manikyur uzum em', contentType: 'TEXT' },

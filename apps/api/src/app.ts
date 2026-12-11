@@ -8,10 +8,15 @@ import { correlationIdMiddleware } from './middleware/correlation-id';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestLoggerMiddleware } from './middleware/request-logger';
 import { createAiConfigRouter } from './modules/ai-config/ai-config.routes';
+import type { ObjectStorage } from './lib/storage/object-storage';
+import type { EmbeddingProvider } from './modules/ai/embedding-provider';
 import type { LlmProvider } from './modules/ai/llm-provider';
 import type { MediaPreprocessor } from './modules/ai/media-preprocessor';
 import { createAuthRouter } from './modules/auth/auth.routes';
 import { createAuthService } from './modules/auth/auth.service';
+import type { IndexingQueue } from './modules/knowledge/indexing-queue';
+import { createKnowledgeRouter } from './modules/knowledge/knowledge.routes';
+import { createKnowledgeService } from './modules/knowledge/knowledge.service';
 import { createSandboxRouter } from './modules/sandbox/sandbox.routes';
 import { createSandboxService } from './modules/sandbox/sandbox.service';
 import { createServicesRouter } from './modules/services/services.routes';
@@ -32,6 +37,9 @@ export interface AppDeps {
   rateLimits?: Partial<RateLimitConfig>;
   llmProvider: LlmProvider;
   mediaPreprocessor: MediaPreprocessor;
+  embeddingProvider: EmbeddingProvider;
+  objectStorage: ObjectStorage;
+  indexingQueue: IndexingQueue;
   now?: () => Date;
 }
 
@@ -52,7 +60,7 @@ export function createApp(deps: AppDeps): Express {
     cors({
       origin: deps.webOrigin,
       credentials: true,
-      methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+      methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
       allowedHeaders: ['content-type', 'x-correlation-id'],
       exposedHeaders: ['x-correlation-id', 'retry-after'],
     }),
@@ -76,8 +84,15 @@ export function createApp(deps: AppDeps): Express {
   const sandboxService = createSandboxService({
     llmProvider: deps.llmProvider,
     mediaPreprocessor: deps.mediaPreprocessor,
+    embeddingProvider: deps.embeddingProvider,
     logger,
     now,
+  });
+  const knowledgeService = createKnowledgeService({
+    storage: deps.objectStorage,
+    embeddingProvider: deps.embeddingProvider,
+    indexingQueue: deps.indexingQueue,
+    logger,
   });
 
   const v1 = Router();
@@ -102,6 +117,17 @@ export function createApp(deps: AppDeps): Express {
       sandboxService,
       rateLimiter: deps.rateLimiter,
       messageRateLimit: rateLimits.sandboxMessages,
+    }),
+  );
+  v1.use(
+    '/knowledge',
+    createKnowledgeRouter({
+      authenticate,
+      knowledgeService,
+      storage: deps.objectStorage,
+      rateLimiter: deps.rateLimiter,
+      searchRateLimit: rateLimits.knowledgeSearch,
+      logger,
     }),
   );
   app.use('/api/v1', v1);

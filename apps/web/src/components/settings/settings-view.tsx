@@ -74,11 +74,11 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
   };
 
   return (
-    <Card className="max-w-2xl">
+    <Card className="w-full max-w-2xl min-w-0">
       <CardHeader>
         <CardTitle>Workspace</CardTitle>
         <CardDescription>
-          Address: <span className="font-mono">{workspace.slug}</span>
+          Address: <span className="font-mono break-all">{workspace.slug}</span>
         </CardDescription>
       </CardHeader>
       <form
@@ -95,7 +95,7 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
               {...form.register('name')}
             />
           </FormField>
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <FormField id="ws-timezone" label="Timezone" error={errors.timezone?.message}>
               <Controller
                 control={form.control}
@@ -162,11 +162,12 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
             </FormField>
           </div>
         </CardContent>
-        <CardFooter className="mt-6 justify-end gap-2">
+        <CardFooter className="mt-6 flex-col-reverse items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end">
           {canManage ? (
             <>
               <Button
                 variant="outline"
+                className="w-full sm:w-auto"
                 disabled={!isDirty || update.isPending}
                 onClick={() => {
                   form.reset(values);
@@ -174,7 +175,11 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
               >
                 Discard
               </Button>
-              <Button type="submit" disabled={!isDirty || update.isPending}>
+              <Button
+                type="submit"
+                className="w-full sm:w-auto"
+                disabled={!isDirty || update.isPending}
+              >
                 {update.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
                 {update.isPending ? 'Saving…' : 'Save changes'}
               </Button>
