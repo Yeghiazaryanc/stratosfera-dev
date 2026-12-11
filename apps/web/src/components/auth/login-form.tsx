@@ -18,9 +18,11 @@ import {
 import { FormField, fieldA11y } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { useLogin } from '@/hooks/use-session';
+import { useI18n } from '@/lib/i18n/context';
 import { applyServerErrors } from './apply-server-errors';
 
 export function LoginForm() {
+  const { t } = useI18n();
   const login = useLogin();
   const [formError, setFormError] = useState('');
   const form = useForm<LoginFormValues, unknown, LoginRequest>({
@@ -43,8 +45,8 @@ export function LoginForm() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-xl">Sign in</CardTitle>
-        <CardDescription>Welcome back — manage your AI administrator.</CardDescription>
+        <CardTitle className="text-xl">{t.auth.signInTitle}</CardTitle>
+        <CardDescription>{t.auth.signInDescription}</CardDescription>
       </CardHeader>
       <form
         noValidate
@@ -54,7 +56,7 @@ export function LoginForm() {
         aria-describedby={formError === '' ? undefined : 'login-form-error'}
       >
         <CardContent className="grid gap-4">
-          <FormField id="email" label="Email" error={errors.email?.message}>
+          <FormField id="email" label={t.auth.email} error={errors.email?.message}>
             <Input
               {...fieldA11y('email', errors.email?.message)}
               type="email"
@@ -64,7 +66,7 @@ export function LoginForm() {
               {...form.register('email')}
             />
           </FormField>
-          <FormField id="password" label="Password" error={errors.password?.message}>
+          <FormField id="password" label={t.auth.password} error={errors.password?.message}>
             <Input
               {...fieldA11y('password', errors.password?.message)}
               type="password"
@@ -86,12 +88,12 @@ export function LoginForm() {
         <CardFooter className="mt-6 flex-col gap-3">
           <Button type="submit" className="w-full" disabled={busy}>
             {busy && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-            {busy ? 'Signing in…' : 'Sign in'}
+            {busy ? t.auth.signingIn : t.auth.signIn}
           </Button>
           <p className="text-sm text-muted-foreground">
-            New to Stratosfera?{' '}
+            {t.auth.newHere}{' '}
             <Link href="/register" className="font-medium text-primary hover:underline">
-              Create a workspace
+              {t.auth.createWorkspaceLink}
             </Link>
           </p>
         </CardFooter>

@@ -14,8 +14,11 @@ import { useDeactivateService, useServices, useUpdateService } from '@/hooks/use
 import { errorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
 import { ServiceDialog } from './service-dialog';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 
 export function ServicesView() {
+  const { t } = useI18n();
   const services = useServices();
   const me = useMe();
   const canManage = useCanManage();
@@ -34,17 +37,20 @@ export function ServicesView() {
 
   const toggleActive = (service: ServiceDto) => {
     const onError = (err: unknown) => {
-      toast.error('Could not update service', { description: errorMessage(err) });
+      toast.error(t.services.updateFailed, { description: errorMessage(err) });
     };
     if (service.isActive) {
       deactivate.mutate(service.id, {
-        onSuccess: () => toast.success(`“${service.name}” deactivated`),
+        onSuccess: () => toast.success(fmt(t.services.deactivated, { name: service.name })),
         onError,
       });
     } else {
       reactivate.mutate(
         { id: service.id, patch: { isActive: true } },
-        { onSuccess: () => toast.success(`“${service.name}” activated`), onError },
+        {
+          onSuccess: () => toast.success(fmt(t.services.activated, { name: service.name })),
+          onError,
+        },
       );
     }
   };
@@ -58,18 +64,18 @@ export function ServicesView() {
       <Button
         variant="ghost"
         size="sm"
-        aria-label={`Edit ${s.name}`}
+        aria-label={fmt(t.services.edit, { name: s.name })}
         onClick={() => {
           setDialog({ open: true, service: s });
         }}
       >
         <PencilIcon aria-hidden="true" />
-        <span className="md:sr-only">Edit</span>
+        <span className="md:sr-only">{t.services.editShort}</span>
       </Button>
       <Button
         variant="ghost"
         size="sm"
-        aria-label={s.isActive ? `Deactivate ${s.name}` : `Activate ${s.name}`}
+        aria-label={fmt(s.isActive ? t.services.deactivate : t.services.activate, { name: s.name })}
         disabled={busyId !== null}
         onClick={() => {
           toggleActive(s);
@@ -80,7 +86,9 @@ export function ServicesView() {
         ) : (
           <PowerIcon aria-hidden="true" />
         )}
-        <span className="md:sr-only">{s.isActive ? 'Deactivate' : 'Activate'}</span>
+        <span className="md:sr-only">
+          {s.isActive ? t.services.deactivateShort : t.services.activateShort}
+        </span>
       </Button>
     </div>
   );
@@ -94,7 +102,7 @@ export function ServicesView() {
         onClick={() => void services.fetchNextPage()}
       >
         {services.isFetchingNextPage && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-        Load more
+        {t.common.loadMore}
       </Button>
     </div>
   );
@@ -104,12 +112,12 @@ export function ServicesView() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Services & Prices"
-        description="Your catalog is the single source of truth for every price and duration the AI quotes."
+        title={t.services.title}
+        description={t.services.description}
         actions={
           canManage ? (
             <Button className="w-full sm:w-auto" onClick={openCreate}>
-              <PlusIcon aria-hidden="true" /> Add service
+              <PlusIcon aria-hidden="true" /> {t.services.add}
             </Button>
           ) : undefined
         }
@@ -126,14 +134,15 @@ export function ServicesView() {
           error={services.error}
           onRetry={() => void services.refetch()}
           retrying={services.isFetching}
+          title={t.services.loadError}
         />
       ) : items.length === 0 ? (
         <EmptyState
           icon={<ScissorsIcon className="size-8" />}
-          title="No services yet"
-          description="Add your services with prices and durations so the AI can answer pricing questions."
+          title={t.services.emptyTitle}
+          description={t.services.emptyDescription}
           action={
-            canManage ? <Button onClick={openCreate}>Add your first service</Button> : undefined
+            canManage ? <Button onClick={openCreate}>{t.services.addFirst}</Button> : undefined
           }
         />
       ) : (
@@ -157,11 +166,13 @@ export function ServicesView() {
                     )}
                   </div>
                   <Badge variant={s.isActive ? 'success' : 'outline'}>
-                    {s.isActive ? 'Active' : 'Inactive'}
+                    {s.isActive ? t.common.active : t.common.inactive}
                   </Badge>
                 </div>
                 <div className="mt-3 flex items-center justify-between text-sm tabular-nums">
-                  <span className="text-muted-foreground">{s.durationMinutes} min</span>
+                  <span className="text-muted-foreground">
+                    {fmt(t.common.minutesShort, { n: s.durationMinutes })}
+                  </span>
                   <span className="font-semibold">
                     {formatMinorCurrency(s.priceMinor, s.currency)}
                   </span>
@@ -174,24 +185,24 @@ export function ServicesView() {
           <Card className="hidden gap-0 overflow-hidden py-0 md:flex">
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
-                <caption className="sr-only">Services catalog</caption>
+                <caption className="sr-only">{t.services.title}</caption>
                 <thead className="border-b bg-muted/60 text-left text-xs text-muted-foreground uppercase">
                   <tr>
                     <th scope="col" className="px-4 py-3 font-medium">
-                      Service
+                      {t.services.colService}
                     </th>
                     <th scope="col" className="px-4 py-3 font-medium">
-                      Duration
+                      {t.services.colDuration}
                     </th>
                     <th scope="col" className="px-4 py-3 text-right font-medium">
-                      Price
+                      {t.services.colPrice}
                     </th>
                     <th scope="col" className="px-4 py-3 font-medium">
-                      Status
+                      {t.services.colStatus}
                     </th>
                     {canManage && (
                       <th scope="col" className="px-4 py-3 text-right font-medium">
-                        <span className="sr-only">Actions</span>
+                        <span className="sr-only">{t.knowledge.colActions}</span>
                       </th>
                     )}
                   </tr>
@@ -208,14 +219,14 @@ export function ServicesView() {
                         )}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap tabular-nums">
-                        {s.durationMinutes} min
+                        {fmt(t.common.minutesShort, { n: s.durationMinutes })}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums">
                         {formatMinorCurrency(s.priceMinor, s.currency)}
                       </td>
                       <td className="px-4 py-3">
                         <Badge variant={s.isActive ? 'success' : 'outline'}>
-                          {s.isActive ? 'Active' : 'Inactive'}
+                          {s.isActive ? t.common.active : t.common.inactive}
                         </Badge>
                       </td>
                       {canManage && <td className="px-4 py-3">{renderActions(s)}</td>}
@@ -230,9 +241,7 @@ export function ServicesView() {
       )}
 
       {!canManage && items.length > 0 && (
-        <p className="text-sm text-muted-foreground">
-          Only owners and admins can edit the catalog.
-        </p>
+        <p className="text-sm text-muted-foreground">{t.services.managersOnly}</p>
       )}
 
       {canManage && (

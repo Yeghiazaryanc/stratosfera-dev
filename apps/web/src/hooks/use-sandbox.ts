@@ -81,6 +81,7 @@ export function useSendSandboxMessage(conversationId: string | null) {
         result.assistantMessage,
       ]);
       void queryClient.invalidateQueries({ queryKey: queryKeys.aiConfig });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardSummary });
     },
     onError: () => {
       // The customer message (and a SYSTEM note on provider failure) may have been persisted.

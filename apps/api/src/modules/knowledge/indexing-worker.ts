@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { Prisma, withTenantContext } from '@stratosfera/db';
+import { createHash } from 'node:crypto';
+import { withTenantContext } from '@stratosfera/db';
 import {
   FILE_KIND_BY_EXT,
   type IndexingJobPayload,
@@ -8,7 +8,6 @@ import {
   KNOWLEDGE_INDEXING_QUEUE,
   KNOWLEDGE_MAX_UPLOAD_BYTES,
   type KnowledgeFileKind,
-  toPgVectorLiteral,
 } from '@stratosfera/shared';
 import { type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
@@ -22,7 +21,8 @@ import {
 } from '../../lib/storage/object-storage';
 import { EMBEDDING_TIMEOUT_MS, type EmbeddingProvider } from '../ai/embedding-provider';
 import { LlmProviderError } from '../ai/llm-provider';
-import { type ChunkOptions, chunkText, estimateChunkTokens } from './chunker';
+import { type ChunkOptions, chunkText } from './chunker';
+import { insertChunkRows } from './chunk-writer';
 import { extractDocumentText } from './extractors';
 import { assertFileSignature } from './file-validator';
 import {
@@ -32,8 +32,7 @@ import {
 } from './indexing-queue';
 import { KnowledgeIndexingError } from './indexing-errors';
 
-/** Rows per INSERT statement in TX2 (keeps each vector statement small). */
-export const CHUNK_INSERT_BATCH_SIZE = 50;
+export { CHUNK_INSERT_BATCH_SIZE } from './chunk-writer';
 
 export interface IndexingProcessorDeps {
   storage: ObjectStorage;
@@ -127,17 +126,12 @@ async function writeChunks(
     });
     if (exists === null) return false;
     await tx.knowledgeChunk.deleteMany({ where: { sourceId: payload.sourceId } });
-    for (let start = 0; start < chunks.length; start += CHUNK_INSERT_BATCH_SIZE) {
-      const rows = chunks.slice(start, start + CHUNK_INSERT_BATCH_SIZE).map((content, offset) => {
-        const index = start + offset;
-        const vector = embeddings[index];
-        if (vector === undefined) throw new Error('missing embedding for chunk');
-        return Prisma.sql`(${randomUUID()}::uuid, ${payload.tenantId}::uuid, ${payload.sourceId}::uuid, ${index}, ${content}, ${estimateChunkTokens(content)}, ${toPgVectorLiteral(vector)}::vector(1536))`;
-      });
-      await tx.$executeRaw`
-        INSERT INTO knowledge_chunks (id, tenant_id, source_id, chunk_index, content, token_count, embedding)
-        VALUES ${Prisma.join(rows)}`;
-    }
+    await insertChunkRows(tx, {
+      tenantId: payload.tenantId,
+      sourceId: payload.sourceId,
+      chunks,
+      embeddings,
+    });
     await tx.knowledgeSource.update({
       where: { id: payload.sourceId },
       data: { status: 'READY', contentHash, errorMessage: null },

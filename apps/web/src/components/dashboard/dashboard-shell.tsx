@@ -5,6 +5,7 @@ import {
   BotIcon,
   CalendarDaysIcon,
   CameraIcon,
+  LayoutDashboardIcon,
   Loader2Icon,
   LogOutIcon,
   type LucideIcon,
@@ -20,6 +21,7 @@ import { usePathname } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { ErrorState } from '@/components/async-states';
 import { BrandLogo, BrandMark } from '@/components/brand/brand-mark';
+import { LocaleSwitcher } from '@/components/i18n/locale-switcher';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -31,29 +33,53 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useDashboardSummary } from '@/hooks/use-dashboard';
 import { useLogout, useMe } from '@/hooks/use-session';
 import { isApiError } from '@/lib/api-client';
+import type { Dictionary } from '@/lib/i18n/dictionaries';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 import { cn } from '@/lib/utils';
 
-const NAV: readonly { href: Route; label: string; icon: LucideIcon }[] = [
-  { href: '/sandbox', label: 'Live Test Chat', icon: MessagesSquareIcon },
-  { href: '/knowledge', label: 'Knowledge Base', icon: BookOpenIcon },
-  { href: '/ai-config', label: 'AI Tone & Voice', icon: BotIcon },
-  { href: '/services', label: 'Services & Prices', icon: ScissorsIcon },
-  { href: '/settings', label: 'Workspace Settings', icon: SettingsIcon },
+type NavKey = keyof Pick<
+  Dictionary['nav'],
+  'dashboard' | 'sandbox' | 'knowledge' | 'aiConfig' | 'services' | 'settings'
+>;
+
+const NAV: readonly { href: Route; key: NavKey; icon: LucideIcon }[] = [
+  { href: '/dashboard', key: 'dashboard', icon: LayoutDashboardIcon },
+  { href: '/sandbox', key: 'sandbox', icon: MessagesSquareIcon },
+  { href: '/knowledge', key: 'knowledge', icon: BookOpenIcon },
+  { href: '/ai-config', key: 'aiConfig', icon: BotIcon },
+  { href: '/services', key: 'services', icon: ScissorsIcon },
+  { href: '/settings', key: 'settings', icon: SettingsIcon },
 ];
 
-const CHANNELS: readonly { label: string; icon: LucideIcon; phase: string }[] = [
-  { label: 'WhatsApp Business', icon: MessageCircleIcon, phase: 'Phase 4' },
-  { label: 'Instagram Direct', icon: CameraIcon, phase: 'Phase 4' },
-  { label: 'Google Calendar', icon: CalendarDaysIcon, phase: 'Phase 3' },
+type ChannelFlag = 'whatsappConnected' | 'instagramConnected' | 'googleCalendarConnected';
+
+const CHANNELS: readonly {
+  key: 'whatsapp' | 'instagram' | 'googleCalendar';
+  flag: ChannelFlag;
+  icon: LucideIcon;
+  phase: string;
+}[] = [
+  { key: 'whatsapp', flag: 'whatsappConnected', icon: MessageCircleIcon, phase: 'Phase 4' },
+  { key: 'instagram', flag: 'instagramConnected', icon: CameraIcon, phase: 'Phase 4' },
+  {
+    key: 'googleCalendar',
+    flag: 'googleCalendarConnected',
+    icon: CalendarDaysIcon,
+    phase: 'Phase 3',
+  },
 ];
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
+  const { t } = useI18n();
   return (
     <ul className="flex flex-col gap-0.5">
-      {NAV.map(({ href, label, icon: Icon }) => {
+      {NAV.map(({ href, key, icon: Icon }) => {
+        const label = t.nav[key];
         const active = pathname === href || pathname.startsWith(`${href}/`);
         return (
           <li key={href}>
@@ -79,55 +105,87 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function ChannelsBlock() {
+  const { t } = useI18n();
+  const summary = useDashboardSummary({ staleTime: 5 * 60_000 });
   return (
     <section aria-labelledby="channels-heading" className="space-y-2">
       <h2
         id="channels-heading"
         className="px-3 text-xs font-medium tracking-wide text-muted-foreground uppercase"
       >
-        Channels
+        {t.nav.channels}
       </h2>
       <ul className="space-y-1">
-        {CHANNELS.map(({ label, icon: Icon, phase }) => (
-          <li
-            key={label}
-            className="flex min-h-10 items-center gap-3 rounded-md px-3 text-sm text-muted-foreground"
-          >
-            <Icon className="size-4 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 flex-1 truncate">{label}</span>
-            <Badge variant="muted" title={`Coming soon (${phase})`}>
-              Soon
-            </Badge>
-          </li>
-        ))}
+        {CHANNELS.map(({ key, flag, icon: Icon, phase }) => {
+          const connected = summary.data?.channels[flag] === true;
+          return (
+            <li
+              key={key}
+              className="flex min-h-10 items-center gap-3 rounded-md px-3 text-sm text-muted-foreground"
+            >
+              <Icon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{t.nav[key]}</span>
+              {connected ? (
+                <Badge variant="success">{t.common.connected}</Badge>
+              ) : (
+                <Badge variant="muted" title={fmt(t.common.comingSoon, { phase })}>
+                  {t.common.soon}
+                </Badge>
+              )}
+            </li>
+          );
+        })}
       </ul>
-      <p className="px-3 text-xs text-muted-foreground">Coming soon (Phase 3–4)</p>
+      <p className="px-3 text-xs text-muted-foreground">{t.nav.channelsNote}</p>
     </section>
   );
 }
 
+function LegalLinks() {
+  const { t } = useI18n();
+  return (
+    <nav aria-label={t.landing.footer.legal} className="flex gap-1 px-1 pt-3 text-xs">
+      <Link
+        href="/privacy"
+        className="inline-flex min-h-11 items-center rounded-md px-2 text-muted-foreground hover:text-foreground md:min-h-8"
+      >
+        {t.nav.privacy}
+      </Link>
+      <Link
+        href="/terms"
+        className="inline-flex min-h-11 items-center rounded-md px-2 text-muted-foreground hover:text-foreground md:min-h-8"
+      >
+        {t.nav.terms}
+      </Link>
+    </nav>
+  );
+}
+
 function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
+  const { t } = useI18n();
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-14 shrink-0 items-center px-5">
         <BrandLogo />
       </div>
-      <nav aria-label="Main" className="flex-1 overflow-y-auto px-3 py-3">
+      <nav aria-label={t.nav.main} className="flex-1 overflow-y-auto px-3 py-3">
         <NavLinks {...(onNavigate !== undefined && { onNavigate })} />
       </nav>
       <div className="border-t px-3 py-4">
         <ChannelsBlock />
+        <LegalLinks />
       </div>
     </div>
   );
 }
 
 function ShellSkeleton() {
+  const { t } = useI18n();
   return (
-    <div className="flex min-h-dvh" aria-busy="true" aria-label="Loading workspace">
+    <div className="flex min-h-dvh" aria-busy="true" aria-label={t.nav.loadingWorkspace}>
       <div className="hidden w-64 border-r bg-sidebar p-4 lg:block">
         <Skeleton className="mb-6 h-8 w-40" />
-        {Array.from({ length: 5 }, (_, i) => (
+        {Array.from({ length: 6 }, (_, i) => (
           <Skeleton key={i} className="mb-2 h-10 w-full" />
         ))}
       </div>
@@ -144,6 +202,7 @@ function ShellSkeleton() {
 
 export function DashboardShell({ children }: { children: ReactNode }) {
   const me = useMe();
+  const { t } = useI18n();
   const logout = useLogout();
   const pathname = usePathname();
   const [navOpen, setNavOpen] = useState(false);
@@ -160,7 +219,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
             void me.refetch();
           }}
           retrying={me.isFetching}
-          title="Could not load your workspace"
+          title={t.nav.workspaceError}
         />
       </div>
     );
@@ -183,14 +242,14 @@ export function DashboardShell({ children }: { children: ReactNode }) {
                 variant="ghost"
                 size="icon"
                 className="lg:hidden"
-                aria-label="Open navigation"
+                aria-label={t.nav.openNavigation}
               >
                 <MenuIcon aria-hidden="true" />
               </Button>
             </SheetTrigger>
             <SheetContent side="left" className="bg-sidebar">
-              <SheetTitle className="sr-only">Navigation</SheetTitle>
-              <SheetDescription className="sr-only">Main navigation and channels</SheetDescription>
+              <SheetTitle className="sr-only">{t.nav.navigation}</SheetTitle>
+              <SheetDescription className="sr-only">{t.nav.navigationDescription}</SheetDescription>
               <SidebarBody
                 onNavigate={() => {
                   setNavOpen(false);
@@ -215,6 +274,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
           >
             {user.email}
           </span>
+          <LocaleSwitcher />
           <ThemeToggle />
           <Button
             variant="ghost"
@@ -223,7 +283,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               logout.mutate();
             }}
             disabled={logout.isPending}
-            aria-label="Sign out"
+            aria-label={t.nav.signOut}
             className="min-w-11"
           >
             {logout.isPending ? (
@@ -231,7 +291,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
             ) : (
               <LogOutIcon aria-hidden="true" />
             )}
-            <span className="hidden md:inline">Sign out</span>
+            <span className="hidden md:inline">{t.nav.signOut}</span>
           </Button>
         </header>
 

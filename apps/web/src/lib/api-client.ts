@@ -90,6 +90,11 @@ export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal | undefined;
+  /**
+   * Public-page probe (landing, legal): a 401 is an expected answer, so skip
+   * the refresh attempt and never fire the global session-expired redirect.
+   */
+  publicRequest?: boolean;
 }
 
 async function send(path: string, options: RequestOptions): Promise<Response> {
@@ -135,7 +140,7 @@ async function toApiError(res: Response): Promise<ApiError> {
 
 async function request(path: string, options: RequestOptions): Promise<Response> {
   let res = await send(path, options);
-  if (res.status === 401 && !NO_REFRESH_PATHS.has(path)) {
+  if (res.status === 401 && options.publicRequest !== true && !NO_REFRESH_PATHS.has(path)) {
     const refreshed = await refreshSession();
     if (refreshed) {
       res = await send(path, options);

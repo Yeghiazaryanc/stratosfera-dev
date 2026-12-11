@@ -24,6 +24,8 @@ import { type UploadStage, useUploadDocument } from '@/hooks/use-knowledge';
 import { errorMessage } from '@/lib/api-client';
 import { formatBytes } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 
 const TYPE_BY_EXT: Readonly<Record<string, UploadContentType>> = {
   pdf: 'application/pdf',
@@ -48,11 +50,11 @@ function titleFromFileName(name: string): string {
     .slice(0, 200);
 }
 
-const STAGE_LABEL: Readonly<Record<UploadStage, string>> = {
-  preparing: 'Preparing upload…',
-  uploading: 'Uploading…',
-  confirming: 'Starting indexing…',
-};
+const STAGE_KEY = {
+  preparing: 'stagePreparing',
+  uploading: 'stageUploading',
+  confirming: 'stageConfirming',
+} as const satisfies Readonly<Record<UploadStage, string>>;
 
 export function UploadDialog({
   open,
@@ -61,6 +63,7 @@ export function UploadDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const { t } = useI18n();
   const upload = useUploadDocument();
   const abortRef = useRef<AbortController | null>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -81,15 +84,15 @@ export function UploadDialog({
   const pick = (picked: File | undefined) => {
     if (picked === undefined) return;
     if (detectUploadType(picked.name) === null) {
-      setFileError('Only PDF, DOCX, TXT or Markdown files are supported.');
+      setFileError(t.knowledge.fileUnsupported);
       return;
     }
     if (picked.size > KNOWLEDGE_MAX_UPLOAD_BYTES) {
-      setFileError(`The file is ${formatBytes(picked.size)} — the limit is 10 MB.`);
+      setFileError(fmt(t.knowledge.fileTooLarge, { size: formatBytes(picked.size) }));
       return;
     }
     if (picked.size === 0) {
-      setFileError('The file is empty.');
+      setFileError(t.knowledge.fileEmpty);
       return;
     }
     setFileError(undefined);
@@ -107,7 +110,7 @@ export function UploadDialog({
     e.preventDefault();
     if (upload.isPending) return;
     if (file === null) {
-      setFileError('Choose a file to upload.');
+      setFileError(t.knowledge.fileMissing);
       return;
     }
     const contentType = detectUploadType(file.name);
@@ -137,16 +140,16 @@ export function UploadDialog({
           setStage({ stage: s, progress });
         },
       });
-      toast.success('Uploaded — indexing has started');
+      toast.success(t.knowledge.uploaded);
       reset();
       onOpenChange(false);
     } catch (err: unknown) {
       setStage(null);
       if (err instanceof DOMException && err.name === 'AbortError') {
-        toast.info('Upload cancelled');
+        toast.info(t.knowledge.uploadCancelled);
         return;
       }
-      toast.error('Upload failed', { description: errorMessage(err) });
+      toast.error(t.knowledge.uploadFailed, { description: errorMessage(err) });
     } finally {
       abortRef.current = null;
     }
@@ -165,11 +168,8 @@ export function UploadDialog({
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Upload document</DialogTitle>
-          <DialogDescription>
-            PDF, DOCX, TXT or Markdown up to 10 MB. Text is extracted, chunked and embedded in the
-            background.
-          </DialogDescription>
+          <DialogTitle>{t.knowledge.uploadTitle}</DialogTitle>
+          <DialogDescription>{t.knowledge.uploadDescription}</DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" onSubmit={(e) => void submit(e)} noValidate>
           <div className="grid gap-2">
@@ -193,7 +193,7 @@ export function UploadDialog({
               {file === null ? (
                 <>
                   <UploadCloudIcon className="size-8 text-primary" aria-hidden="true" />
-                  <span className="text-sm font-medium">Drag & drop a file, or tap to browse</span>
+                  <span className="text-sm font-medium">{t.knowledge.dropzone}</span>
                   <span className="text-xs text-muted-foreground">PDF · DOCX · TXT · MD</span>
                 </>
               ) : (
@@ -226,7 +226,7 @@ export function UploadDialog({
             )}
           </div>
 
-          <FormField id="kb-upload-title" label="Title" error={titleError}>
+          <FormField id="kb-upload-title" label={t.knowledge.fieldTitle} error={titleError}>
             <Input
               {...fieldA11y('kb-upload-title', titleError)}
               value={title}
@@ -248,7 +248,7 @@ export function UploadDialog({
                   ) : (
                     <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
                   )}
-                  {STAGE_LABEL[stage.stage]}
+                  {t.knowledge[STAGE_KEY[stage.stage]]}
                 </span>
                 {stage.stage === 'uploading' && <span className="tabular-nums">{percent}%</span>}
               </div>
@@ -256,7 +256,7 @@ export function UploadDialog({
                 value={
                   stage.stage === 'preparing' ? 5 : stage.stage === 'confirming' ? 100 : percent
                 }
-                aria-label="Upload progress"
+                aria-label={t.knowledge.uploadProgress}
               />
             </div>
           )}
@@ -273,11 +273,11 @@ export function UploadDialog({
                 onOpenChange(false);
               }}
             >
-              Cancel
+              {t.common.cancel}
             </Button>
             <Button type="submit" disabled={upload.isPending || file === null}>
               {upload.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-              Upload & index
+              {t.knowledge.uploadAndIndex}
             </Button>
           </DialogFooter>
         </form>

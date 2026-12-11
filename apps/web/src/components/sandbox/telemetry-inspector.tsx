@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatInteger, formatUsdMicros } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { useI18n } from '@/lib/i18n/context';
 
 const LANGUAGE_LABEL: Readonly<Record<DetectedLanguage, string>> = {
   hy: 'Armenian',
@@ -69,6 +70,7 @@ export function TelemetryInspector({
   /** Rendered inside a host that already titles it (mobile Sheet): no card chrome, no header. */
   embedded?: boolean;
 }) {
+  const { t: tr } = useI18n();
   return (
     <Card
       className={cn('gap-4', embedded && 'gap-3 rounded-none border-0 py-2 shadow-none')}
@@ -78,15 +80,15 @@ export function TelemetryInspector({
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <ActivityIcon className="size-4 text-primary" aria-hidden="true" />
-            AI Telemetry Inspector
+            {tr.sandbox.inspectorCardTitle}
           </CardTitle>
-          <CardDescription>Live metrics for the last AI reply.</CardDescription>
+          <CardDescription>{tr.sandbox.inspectorCardDescription}</CardDescription>
         </CardHeader>
       )}
       <CardContent>
         {telemetry === null ? (
           <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-            Send a test message to see provider, latency, tokens, cost and knowledge citations.
+            {tr.sandbox.inspectorEmpty}
           </p>
         ) : (
           <TelemetryDetails telemetry={telemetry} />

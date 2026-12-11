@@ -7,6 +7,8 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { isApiError, setSessionExpiredHandler } from '@/lib/api-client';
+import type { ActiveLocale } from '@/lib/i18n/config';
+import { I18nProvider } from '@/lib/i18n/context';
 
 function shouldRetry(failureCount: number, error: unknown): boolean {
   // Never retry client errors (4xx) — they will not succeed on their own.
@@ -14,7 +16,13 @@ function shouldRetry(failureCount: number, error: unknown): boolean {
   return failureCount < 2;
 }
 
-export function Providers({ children }: { children: ReactNode }) {
+export function Providers({
+  children,
+  initialLocale,
+}: {
+  children: ReactNode;
+  initialLocale: ActiveLocale;
+}) {
   const router = useRouter();
   const [queryClient] = useState(
     () =>
@@ -44,12 +52,14 @@ export function Providers({ children }: { children: ReactNode }) {
       storageKey="stratosfera-theme"
       disableTransitionOnChange
     >
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider delayDuration={200}>
-          {children}
-          <Toaster />
-        </TooltipProvider>
-      </QueryClientProvider>
+      <I18nProvider initialLocale={initialLocale}>
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider delayDuration={200}>
+            {children}
+            <Toaster />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </I18nProvider>
     </ThemeProvider>
   );
 }

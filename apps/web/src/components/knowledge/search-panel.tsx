@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useKnowledgeSearch } from '@/hooks/use-knowledge';
 import { formatInteger } from '@/lib/format';
+import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
 
 const EXAMPLES = [
   'Do you have parking?',
@@ -19,6 +21,7 @@ const EXAMPLES = [
 const MATCH_LABEL = { hybrid: 'Hybrid', vector: 'Vector', trigram: 'Keyword' } as const;
 
 export function SearchPanel() {
+  const { t } = useI18n();
   const search = useKnowledgeSearch();
   const [query, setQuery] = useState('');
   const [error, setError] = useState<string | undefined>(undefined);
@@ -43,13 +46,13 @@ export function SearchPanel() {
     <div className="space-y-4">
       <form onSubmit={onSubmit} className="flex flex-col gap-2 sm:flex-row" role="search">
         <label htmlFor="kb-search" className="sr-only">
-          Ask a customer question
+          {t.knowledge.searchLabel}
         </label>
         <Input
           id="kb-search"
           value={query}
           maxLength={500}
-          placeholder="Ask like a customer, e.g. “Do you have parking?”"
+          placeholder={t.knowledge.searchPlaceholder}
           aria-invalid={error !== undefined}
           aria-describedby={error !== undefined ? 'kb-search-error' : undefined}
           onChange={(e) => {
@@ -62,7 +65,7 @@ export function SearchPanel() {
           ) : (
             <SearchIcon aria-hidden="true" />
           )}
-          Search
+          {t.knowledge.search}
         </Button>
       </form>
       {error !== undefined && (
@@ -96,22 +99,23 @@ export function SearchPanel() {
               run(query);
             }}
             retrying={search.isPending}
-            title="Search failed"
+            title={t.knowledge.searchFailed}
           />
         ) : search.data === undefined ? (
           <p className="rounded-xl border border-dashed bg-card p-6 text-center text-sm text-muted-foreground">
-            Results show which chunks the AI would receive, ranked by hybrid (vector + keyword)
-            Reciprocal Rank Fusion.
+            {t.knowledge.searchIntro}
           </p>
         ) : search.data.items.length === 0 ? (
           <p className="rounded-xl border border-dashed bg-card p-6 text-center text-sm text-muted-foreground">
-            No relevant chunks found — the AI would answer without knowledge-base context.
+            {t.knowledge.searchEmpty}
           </p>
         ) : (
           <div className="space-y-3">
             <p className="text-xs text-muted-foreground">
-              {formatInteger(search.data.items.length)} results in{' '}
-              {formatInteger(search.data.tookMs)} ms
+              {fmt(t.knowledge.searchResults, {
+                n: formatInteger(search.data.items.length),
+                ms: formatInteger(search.data.tookMs),
+              })}
             </p>
             <ol className="space-y-3">
               {search.data.items.map((hit, i) => (
@@ -134,7 +138,9 @@ export function SearchPanel() {
                   <p className="mt-2 line-clamp-6 text-sm whitespace-pre-wrap break-words text-subtle-foreground">
                     {hit.content}
                   </p>
-                  <p className="mt-1 text-xs text-muted-foreground">chunk #{hit.chunkIndex}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {fmt(t.knowledge.chunkIndex, { index: hit.chunkIndex })}
+                  </p>
                 </li>
               ))}
             </ol>
