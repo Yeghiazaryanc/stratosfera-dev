@@ -1,0 +1,37 @@
+import { pino, type DestinationStream, type Logger, type LevelWithSilent } from 'pino';
+
+/** Paths censored in every log line (PII & secrets). */
+export const REDACT_PATHS = [
+  'req.headers.authorization',
+  'req.headers.cookie',
+  'res.headers["set-cookie"]',
+  '*.password',
+  '*.token',
+  '*.accessToken',
+  '*.refreshToken',
+  '*.phone',
+  '*.email',
+] as const;
+
+export interface LoggerOptions {
+  level: LevelWithSilent;
+  service?: string;
+  /** Defaults to stdout. Injectable for tests. */
+  destination?: DestinationStream;
+}
+
+export function createLogger({
+  level,
+  service = 'stratosfera-api',
+  destination,
+}: LoggerOptions): Logger {
+  const options = {
+    level,
+    base: { service },
+    timestamp: pino.stdTimeFunctions.isoTime,
+    redact: { paths: [...REDACT_PATHS], censor: '[REDACTED]' },
+  };
+  return destination === undefined ? pino(options) : pino(options, destination);
+}
+
+export type { Logger };

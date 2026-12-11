@@ -1,0 +1,79 @@
+import type { Server } from 'node:http';
+import { disconnectPrisma, pingDatabase } from '@stratosfera/db';
+import { createApp } from './app';
+import { loadApiEnv } from './config/env';
+import { createLogger, type Logger } from './lib/logger';
+import { closeRedis, createRedisClient, pingRedis } from './lib/redis';
+
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+const env = loadApiEnv();
+const logger = createLogger({ level: env.LOG_LEVEL });
+const redis = createRedisClient(env.REDIS_URL, logger);
+
+const app = createApp({
+  logger,
+  checks: {
+    postgres: pingDatabase,
+    redis: () => pingRedis(redis),
+  },
+});
+
+const server: Server = app.listen(env.PORT, () => {
+  logger.info({ port: env.PORT, env: env.NODE_ENV }, 'api listening');
+});
+
+server.on('error', (err: Error) => {
+  logger.fatal({ err }, 'http server error');
+  process.exit(1);
+});
+
+function closeServer(httpServer: Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    httpServer.close((err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+    // Let in-flight requests finish but drop idle keep-alive sockets now.
+    httpServer.closeIdleConnections();
+  });
+}
+
+let shuttingDown = false;
+
+async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log.info({ signal }, 'shutdown started');
+
+  const forceExit = setTimeout(() => {
+    log.error({ timeoutMs: SHUTDOWN_TIMEOUT_MS }, 'graceful shutdown timed out; forcing exit');
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  forceExit.unref();
+
+  const failures: unknown[] = [];
+  // 1. Stop accepting connections and drain in-flight requests.
+  try {
+    await closeServer(server);
+  } catch (err: unknown) {
+    failures.push(err);
+  }
+  // 2. Release DB pool and Redis regardless of step 1's outcome.
+  const cleanup = await Promise.allSettled([disconnectPrisma(), closeRedis(redis)]);
+  for (const result of cleanup) {
+    if (result.status === 'rejected') failures.push(result.reason);
+  }
+
+  for (const err of failures) {
+    log.error({ err }, 'error during shutdown');
+  }
+  log.info('shutdown complete');
+  process.exit(failures.length === 0 ? 0 : 1);
+}
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(signal, () => {
+    void shutdown(signal, logger);
+  });
+}

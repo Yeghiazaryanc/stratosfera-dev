@@ -1,0 +1,218 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { disconnectPrisma, prisma } from '../client';
+import { withTenantContext } from '../tenant-context';
+
+/**
+ * Runs against DATABASE_URL (stratosfera_app: NOSUPERUSER, NOBYPASSRLS).
+ * Seeding happens inside each tenant's own context — the test never bypasses RLS.
+ */
+
+interface SeededTenant {
+  id: string;
+  contactIds: string[];
+  serviceIds: string[];
+}
+
+const CONTACTS_PER_TENANT = 3;
+const SERVICES_PER_TENANT = 2;
+
+async function seedTenant(label: string): Promise<SeededTenant> {
+  const id = randomUUID();
+  return withTenantContext(id, async (tx) => {
+    await tx.tenant.create({
+      data: { id, name: `RLS Test ${label}`, slug: `rls-test-${label.toLowerCase()}-${id}` },
+    });
+    const contactIds: string[] = [];
+    for (let i = 0; i < CONTACTS_PER_TENANT; i += 1) {
+      const contact = await tx.contact.create({
+        data: {
+          tenantId: id,
+          channelType: 'SANDBOX',
+          externalUserId: `${label}-contact-${String(i)}`,
+          displayName: `${label} Contact ${String(i)}`,
+        },
+      });
+      contactIds.push(contact.id);
+    }
+    const serviceIds: string[] = [];
+    for (let i = 0; i < SERVICES_PER_TENANT; i += 1) {
+      const service = await tx.service.create({
+        data: {
+          tenantId: id,
+          name: `${label} Service ${String(i)}`,
+          durationMinutes: 60,
+          priceMinor: 1_000_000,
+        },
+      });
+      serviceIds.push(service.id);
+    }
+    return { id, contactIds, serviceIds };
+  });
+}
+
+async function deleteTenant(tenantId: string): Promise<void> {
+  // ON DELETE CASCADE removes contacts, services and bookings.
+  await withTenantContext(tenantId, (tx) => tx.tenant.delete({ where: { id: tenantId } }));
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+describe('RLS tenant isolation (stratosfera_app role)', () => {
+  let tenantA: SeededTenant;
+  let tenantB: SeededTenant;
+
+  beforeAll(async () => {
+    const [role] = await prisma.$queryRaw<
+      { current_user: string; rolsuper: boolean; rolbypassrls: boolean }[]
+    >`SELECT current_user, r.rolsuper, r.rolbypassrls FROM pg_roles r WHERE r.rolname = current_user`;
+    // Guard: the suite is meaningless if run as a role that bypasses RLS.
+    expect(role).toEqual({ current_user: 'stratosfera_app', rolsuper: false, rolbypassrls: false });
+
+    tenantA = await seedTenant('A');
+    tenantB = await seedTenant('B');
+  });
+
+  afterAll(async () => {
+    await deleteTenant(tenantA.id);
+    await deleteTenant(tenantB.id);
+    await disconnectPrisma();
+  });
+
+  it('1. fails closed: querying contacts without tenant context returns 0 rows', async () => {
+    const contacts = await prisma.contact.findMany({
+      where: { tenantId: { in: [tenantA.id, tenantB.id] } },
+    });
+    expect(contacts).toHaveLength(0);
+
+    const total = await prisma.contact.count();
+    expect(total).toBe(0);
+  });
+
+  it("2. returns ONLY Tenant A's rows inside withTenantContext(tenantA)", async () => {
+    const { contacts, services } = await withTenantContext(tenantA.id, async (tx) => ({
+      // Deliberately no tenantId filter: RLS alone must scope the results.
+      contacts: await tx.contact.findMany(),
+      services: await tx.service.findMany(),
+    }));
+
+    expect(contacts.map((c) => c.id).sort()).toEqual([...tenantA.contactIds].sort());
+    expect(services.map((s) => s.id).sort()).toEqual([...tenantA.serviceIds].sort());
+    expect(contacts.every((c) => c.tenantId === tenantA.id)).toBe(true);
+    expect(services.every((s) => s.tenantId === tenantA.id)).toBe(true);
+  });
+
+  it("3. rejects INSERT of a Tenant B contact while in Tenant A's context (RLS WITH CHECK)", async () => {
+    const attempt = withTenantContext(tenantA.id, (tx) =>
+      tx.contact.create({
+        data: { tenantId: tenantB.id, channelType: 'SANDBOX', externalUserId: 'cross-tenant' },
+      }),
+    );
+
+    await expect(attempt).rejects.toSatisfy(
+      (err: unknown) =>
+        // SQLSTATE 42501 insufficient_privilege, raised by the RLS WITH CHECK clause.
+        errorMessage(err).includes('code: "42501"') &&
+        /new row violates row-level security policy for table \\?"contacts/.test(errorMessage(err)),
+    );
+
+    const leaked = await withTenantContext(tenantB.id, (tx) =>
+      tx.contact.count({ where: { externalUserId: 'cross-tenant' } }),
+    );
+    expect(leaked).toBe(0);
+  });
+
+  it('4. 20 concurrent tenant transactions show zero cross-tenant leakage across pooled connections', async () => {
+    const PARALLEL = 20;
+    const runs = Array.from({ length: PARALLEL }, (_, i) => {
+      const expected = i % 2 === 0 ? tenantA : tenantB;
+      return withTenantContext(expected.id, async (tx) => {
+        const [setting] = await tx.$queryRaw<{ tenant: string }[]>`
+          SELECT current_setting('app.current_tenant_id', true) AS tenant FROM pg_sleep(0.01)`;
+        const contacts = await tx.contact.findMany({ select: { tenantId: true } });
+        const services = await tx.service.findMany({ select: { tenantId: true } });
+        return { expected: expected.id, setting: setting?.tenant, contacts, services };
+      });
+    });
+
+    const results = await Promise.all(runs);
+
+    expect(results).toHaveLength(PARALLEL);
+    for (const r of results) {
+      expect(r.setting).toBe(r.expected);
+      expect(r.contacts).toHaveLength(CONTACTS_PER_TENANT);
+      expect(r.services).toHaveLength(SERVICES_PER_TENANT);
+      expect(r.contacts.every((c) => c.tenantId === r.expected)).toBe(true);
+      expect(r.services.every((s) => s.tenantId === r.expected)).toBe(true);
+    }
+
+    // set_config(..., true) is transaction-local: nothing survives on pooled sessions.
+    const after = await Promise.all(
+      Array.from(
+        { length: PARALLEL },
+        () =>
+          prisma.$queryRaw<{ tenant: string | null }[]>`
+          SELECT NULLIF(current_setting('app.current_tenant_id', true), '') AS tenant`,
+      ),
+    );
+    for (const [row] of after) {
+      expect(row?.tenant ?? null).toBeNull();
+    }
+  });
+
+  it('5. rejects overlapping CONFIRMED bookings for the same tenant & calendar resource (GiST exclusion)', async () => {
+    const contactId = tenantA.contactIds[0];
+    const serviceId = tenantA.serviceIds[0];
+    if (contactId === undefined || serviceId === undefined) {
+      throw new Error('Seed data missing for Tenant A');
+    }
+    const base = {
+      tenantId: tenantA.id,
+      contactId,
+      serviceId,
+      calendarResourceId: 'primary',
+      status: 'CONFIRMED' as const,
+    };
+
+    await withTenantContext(tenantA.id, (tx) =>
+      tx.booking.create({
+        data: {
+          ...base,
+          startAt: new Date('2030-01-01T10:00:00Z'),
+          endAt: new Date('2030-01-01T11:00:00Z'),
+          idempotencyKey: randomUUID(),
+        },
+      }),
+    );
+
+    const overlapping = withTenantContext(tenantA.id, (tx) =>
+      tx.booking.create({
+        data: {
+          ...base,
+          startAt: new Date('2030-01-01T10:30:00Z'),
+          endAt: new Date('2030-01-01T11:30:00Z'),
+          idempotencyKey: randomUUID(),
+        },
+      }),
+    );
+
+    await expect(overlapping).rejects.toSatisfy((err: unknown) =>
+      errorMessage(err).includes('excl_bookings_no_overlap'),
+    );
+
+    // Adjacent ('[)' range) bookings are allowed.
+    const adjacent = await withTenantContext(tenantA.id, (tx) =>
+      tx.booking.create({
+        data: {
+          ...base,
+          startAt: new Date('2030-01-01T11:00:00Z'),
+          endAt: new Date('2030-01-01T12:00:00Z'),
+          idempotencyKey: randomUUID(),
+        },
+      }),
+    );
+    expect(adjacent.tenantId).toBe(tenantA.id);
+  });
+});

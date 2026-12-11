@@ -23,7 +23,7 @@ B2B Multi-Tenant AI Administrator for service businesses:
 - **Vision / Media:** `Message` schema supports `IMAGE | AUDIO | DOCUMENT` and `mediaMetadata`, with `AiConfig.visionEnabled = false` by default. Waiting on Karen's confirmation.
 
 ## 4. Delivery Roadmap & Status
-- [ ] **Phase 0:** Monorepo, Docker (PG+pgvector, Redis), Prisma Schema + RLS + Isolation Test, API/Web skeletons, Quality Gate & CI.
+- [x] **Phase 0:** Monorepo, Docker (PG+pgvector, Redis), Prisma Schema + RLS + Isolation Test, API/Web skeletons, Quality Gate & CI. _(verified green 2026-12-11; `Booking.startAt/endAt` are `timestamptz(3)` so `excl_bookings_no_overlap` can index `tstzrange`; `stratosfera_migrator` is `BYPASSRLS` so `resolve_channel_tenant` works under FORCE RLS)_
 - [ ] **Phase 1:** Auth (JWT + Refresh Rotation), Multi-Tenant Workspace RBAC, AI Tone & Services CRUD, Live Test Chat Sandbox.
 - [ ] **Phase 2:** Knowledge Base upload (R2/S3 presigned URLs), chunking worker, pgvector hybrid retrieval.
 - [ ] **Phase 3:** Google Calendar OAuth (encrypted tokens), availability engine, atomic booking tool-calling.

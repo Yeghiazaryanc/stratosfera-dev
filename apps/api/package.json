@@ -1,0 +1,31 @@
+{
+  "name": "@stratosfera/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
+    "build": "tsup",
+    "start": "node --env-file-if-exists=../../.env dist/index.js",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3",
+    "@stratosfera/db": "workspace:*",
+    "@stratosfera/shared": "workspace:*",
+    "express": "5.3.0",
+    "ioredis": "6.1.1",
+    "pino": "10.4.0",
+    "pino-http": "11.0.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/supertest": "7.2.1",
+    "supertest": "7.3.2",
+    "tsup": "9.0.0",
+    "tsx": "4.23.15",
+    "vitest": "5.1.2"
+  }
+}
