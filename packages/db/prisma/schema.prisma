@@ -399,8 +399,8 @@ model Booking {
   serviceId               String?       @map("service_id") @db.Uuid
   calendarResourceId      String        @default("primary") @map("calendar_resource_id")
   status                  BookingStatus @default(PENDING)
-  startAt                 DateTime      @map("start_at")
-  endAt                   DateTime      @map("end_at")
+  startAt                 DateTime      @map("start_at") @db.Timestamptz(3)
+  endAt                   DateTime      @map("end_at") @db.Timestamptz(3)
   estimatedValueMinor     Int           @default(0) @map("estimated_value_minor")
   currency                String        @default("AMD")
   isAfterHoursBooking     Boolean       @default(false) @map("is_after_hours_booking")

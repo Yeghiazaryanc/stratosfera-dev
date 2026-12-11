@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quality-gate:
+    name: Typecheck · Lint · Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: stratosfera
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stratosfera"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      NODE_ENV: test
+      STRATOSFERA_MIGRATOR_PASSWORD: ci_migrator_password
+      STRATOSFERA_APP_PASSWORD: ci_app_password
+      DATABASE_URL: postgresql://stratosfera_app:ci_app_password@localhost:5432/stratosfera?schema=public
+      DIRECT_URL: postgresql://stratosfera_migrator:ci_migrator_password@localhost:5432/stratosfera?schema=public
+      REDIS_URL: redis://localhost:6379
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Bootstrap database roles & extensions
+        env:
+          PGPASSWORD: postgres
+        run: >-
+          psql -h localhost -U postgres -d stratosfera -v ON_ERROR_STOP=1
+          -f docker/postgres/init-roles.sql
+
+      - name: Validate Prisma schema
+        run: pnpm --filter @stratosfera/db prisma:validate
+
+      - name: Apply migrations
+        run: pnpm --filter @stratosfera/db prisma:migrate
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Test
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build

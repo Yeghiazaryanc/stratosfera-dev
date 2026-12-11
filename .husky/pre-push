@@ -1,0 +1,29 @@
+#!/usr/bin/env sh
+# Blocks accidental pushes to the client remote (stratosfera-io/stratosfera).
+# Pushing there is a manual human step after milestone payment.
+# Override (humans only): ALLOW_CLIENT_PUSH=1 git push client <branch>
+
+remote_name="$1"
+remote_url="$2"
+
+case "$remote_url" in
+  *stratosfera-io/stratosfera*) is_client_url=1 ;;
+  *) is_client_url=0 ;;
+esac
+
+if [ "$remote_name" = "client" ] || [ "$is_client_url" = "1" ]; then
+  if [ "${ALLOW_CLIENT_PUSH:-}" = "1" ]; then
+    printf '\033[33m[pre-push] ALLOW_CLIENT_PUSH=1 set: allowing push to client remote "%s" (%s)\033[0m\n' "$remote_name" "$remote_url" >&2
+    exit 0
+  fi
+  printf '\033[31m\n' >&2
+  printf '  ✖ PUSH BLOCKED: target is the CLIENT remote\n' >&2
+  printf '    remote: %s\n' "$remote_name" >&2
+  printf '    url:    %s\n\n' "$remote_url" >&2
+  printf '  Pushing to stratosfera-io/stratosfera is a manual step after milestone payment.\n' >&2
+  printf '  If this is intentional, re-run with: ALLOW_CLIENT_PUSH=1 git push %s ...\n' "$remote_name" >&2
+  printf '\033[0m\n' >&2
+  exit 1
+fi
+
+exit 0
