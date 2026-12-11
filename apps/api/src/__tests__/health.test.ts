@@ -1,11 +1,8 @@
 import { ErrorResponseSchema } from '@stratosfera/shared';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import { createApp } from '../app';
-import { createLogger } from '../lib/logger';
 import type { HealthChecks } from '../routes/health';
-
-const logger = createLogger({ level: 'silent' });
+import { buildTestApp } from './helpers/test-app';
 
 const healthy: HealthChecks = {
   postgres: () => Promise.resolve(),
@@ -13,8 +10,7 @@ const healthy: HealthChecks = {
 };
 
 function build(checks: HealthChecks = healthy, readinessTimeoutMs?: number) {
-  return createApp({
-    logger,
+  return buildTestApp({
     checks,
     ...(readinessTimeoutMs !== undefined && { readinessTimeoutMs }),
   });

@@ -1,0 +1,425 @@
+'use client';
+
+import { zodResolver } from '@hookform/resolvers/zod';
+import {
+  type AiConfig,
+  DayHoursSchema,
+  LANGUAGE_CODES,
+  LANGUAGE_LABELS,
+  LLM_MODELS,
+  LanguageCodeSchema,
+  LlmModelSchema,
+  TONES_OF_VOICE,
+  TONE_LABELS,
+  ToneOfVoiceSchema,
+  WEEKDAYS,
+  type Weekday,
+} from '@stratosfera/shared';
+import { AudioLinesIcon, EyeIcon, Loader2Icon } from 'lucide-react';
+import { useMemo } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { toast } from 'sonner';
+import { z } from 'zod';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { FormField, fieldA11y } from '@/components/ui/form-field';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
+import { useUpdateAiConfig } from '@/hooks/use-ai-config';
+import { errorMessage } from '@/lib/api-client';
+import { formatInteger } from '@/lib/format';
+
+const AiConfigFormSchema = z.object({
+  personaName: z.string().trim().min(1, { error: 'Give your assistant a name' }).max(60),
+  toneOfVoice: ToneOfVoiceSchema,
+  supportedLanguages: z.array(LanguageCodeSchema).min(1, { error: 'Select at least one language' }),
+  systemPromptOverride: z.string().max(4000),
+  fallbackMessage: z.string().max(1000),
+  visionEnabled: z.boolean(),
+  llmModel: LlmModelSchema,
+  monthlyTokenBudget: z.number({ error: 'Enter a number' }).int().min(0).max(1_000_000_000),
+  businessHours: z.object({
+    mon: DayHoursSchema,
+    tue: DayHoursSchema,
+    wed: DayHoursSchema,
+    thu: DayHoursSchema,
+    fri: DayHoursSchema,
+    sat: DayHoursSchema,
+    sun: DayHoursSchema,
+  }),
+});
+type AiConfigFormValues = z.infer<typeof AiConfigFormSchema>;
+
+const DAY_NAMES: Readonly<Record<Weekday, string>> = {
+  mon: 'Monday',
+  tue: 'Tuesday',
+  wed: 'Wednesday',
+  thu: 'Thursday',
+  fri: 'Friday',
+  sat: 'Saturday',
+  sun: 'Sunday',
+};
+
+function toFormValues(config: AiConfig): AiConfigFormValues {
+  const llmModel = LlmModelSchema.safeParse(config.llmModel);
+  return {
+    personaName: config.personaName,
+    toneOfVoice: config.toneOfVoice,
+    supportedLanguages: config.supportedLanguages,
+    systemPromptOverride: config.systemPromptOverride ?? '',
+    fallbackMessage: config.fallbackMessage ?? '',
+    visionEnabled: config.visionEnabled,
+    llmModel: llmModel.success ? llmModel.data : 'gpt-4o-mini',
+    monthlyTokenBudget: config.monthlyTokenBudget,
+    businessHours: config.businessHours,
+  };
+}
+
+export function AiConfigForm({
+  config,
+  monthTokensUsed,
+  canManage,
+}: {
+  config: AiConfig;
+  monthTokensUsed: number;
+  canManage: boolean;
+}) {
+  const update = useUpdateAiConfig();
+  const values = useMemo(() => toFormValues(config), [config]);
+  const form = useForm<AiConfigFormValues>({
+    resolver: zodResolver(AiConfigFormSchema),
+    values,
+  });
+  const { errors, isDirty } = form.formState;
+  const readOnly = !canManage || update.isPending;
+
+  const onSubmit = (values: AiConfigFormValues) => {
+    update.mutate(
+      {
+        ...values,
+        systemPromptOverride:
+          values.systemPromptOverride.trim() === '' ? null : values.systemPromptOverride,
+        fallbackMessage: values.fallbackMessage.trim() === '' ? null : values.fallbackMessage,
+      },
+      {
+        onSuccess: () => {
+          toast.success('AI configuration saved', {
+            description: 'New replies in the sandbox use these settings immediately.',
+          });
+        },
+        onError: (err) => {
+          toast.error('Could not save', { description: errorMessage(err) });
+        },
+      },
+    );
+  };
+
+  return (
+    <form
+      noValidate
+      className="grid gap-6 xl:grid-cols-2"
+      onSubmit={(e) => {
+        void form.handleSubmit(onSubmit)(e);
+      }}
+    >
+      <Card>
+        <CardHeader>
+          <CardTitle>Persona & tone</CardTitle>
+          <CardDescription>
+            How your AI administrator introduces itself and talks to customers.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4">
+          <FormField id="personaName" label="Assistant name" error={errors.personaName?.message}>
+            <Input
+              {...fieldA11y('personaName', errors.personaName?.message)}
+              disabled={readOnly}
+              {...form.register('personaName')}
+            />
+          </FormField>
+          <FormField id="toneOfVoice" label="Tone of voice" error={errors.toneOfVoice?.message}>
+            <Controller
+              control={form.control}
+              name="toneOfVoice"
+              render={({ field }) => (
+                <Select value={field.value} onValueChange={field.onChange} disabled={readOnly}>
+                  <SelectTrigger id="toneOfVoice" aria-label="Tone of voice">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TONES_OF_VOICE.map((tone) => (
+                      <SelectItem key={tone} value={tone}>
+                        {TONE_LABELS[tone]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            />
+          </FormField>
+          <fieldset className="grid gap-2">
+            <legend className="mb-2 text-sm font-medium">Supported languages</legend>
+            <Controller
+              control={form.control}
+              name="supportedLanguages"
+              render={({ field }) => (
+                <div className="grid gap-2">
+                  {LANGUAGE_CODES.map((code) => {
+                    const checked = field.value.includes(code);
+                    return (
+                      <div
+                        key={code}
+                        className="flex items-center justify-between rounded-md border px-3 py-2"
+                      >
+                        <Label htmlFor={`lang-${code}`}>{LANGUAGE_LABELS[code]}</Label>
+                        <Switch
+                          id={`lang-${code}`}
+                          checked={checked}
+                          disabled={readOnly}
+                          onCheckedChange={(next) => {
+                            field.onChange(
+                              next
+                                ? LANGUAGE_CODES.filter(
+                                    (c) => c === code || field.value.includes(c),
+                                  )
+                                : field.value.filter((c) => c !== code),
+                            );
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            />
+            <p className="text-xs text-muted-foreground">
+              Armenian includes Latin transliteration (e.g. “barev, vaxy tex ka?”) — replies are
+              written in Armenian script.
+            </p>
+            {errors.supportedLanguages?.message !== undefined && (
+              <p role="alert" className="text-xs font-medium text-destructive">
+                {errors.supportedLanguages.message}
+              </p>
+            )}
+          </fieldset>
+          <FormField
+            id="systemPromptOverride"
+            label="Business instructions"
+            error={errors.systemPromptOverride?.message}
+            description="Extra rules for your assistant, e.g. “Always offer a free consultation for coloring.”"
+          >
+            <Textarea
+              {...fieldA11y('systemPromptOverride', errors.systemPromptOverride?.message)}
+              rows={4}
+              disabled={readOnly}
+              {...form.register('systemPromptOverride')}
+            />
+          </FormField>
+          <FormField
+            id="fallbackMessage"
+            label="Fallback message"
+            error={errors.fallbackMessage?.message}
+            description="Used when the assistant cannot help (translated to the customer’s language)."
+          >
+            <Textarea
+              {...fieldA11y('fallbackMessage', errors.fallbackMessage?.message)}
+              rows={2}
+              disabled={readOnly}
+              {...form.register('fallbackMessage')}
+            />
+          </FormField>
+        </CardContent>
+      </Card>
+
+      <div className="grid content-start gap-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Business hours</CardTitle>
+            <CardDescription>
+              Messages outside these hours are tracked as after-hours captures.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-2">
+            {WEEKDAYS.map((day) => {
+              const enabled = form.watch(`businessHours.${day}.enabled`);
+              const dayErrors = errors.businessHours?.[day];
+              const message =
+                dayErrors?.close?.message ?? dayErrors?.open?.message ?? dayErrors?.message;
+              return (
+                <div key={day} className="grid gap-1">
+                  <div className="flex flex-wrap items-center gap-3 rounded-md border px-3 py-2">
+                    <Controller
+                      control={form.control}
+                      name={`businessHours.${day}.enabled`}
+                      render={({ field }) => (
+                        <Switch
+                          id={`hours-${day}`}
+                          checked={field.value}
+                          onCheckedChange={field.onChange}
+                          disabled={readOnly}
+                          aria-label={`${DAY_NAMES[day]} open`}
+                        />
+                      )}
+                    />
+                    <Label htmlFor={`hours-${day}`} className="w-24">
+                      {DAY_NAMES[day]}
+                    </Label>
+                    {enabled ? (
+                      <div className="ml-auto flex items-center gap-2">
+                        <Input
+                          type="time"
+                          className="w-28"
+                          aria-label={`${DAY_NAMES[day]} opening time`}
+                          disabled={readOnly}
+                          {...form.register(`businessHours.${day}.open`)}
+                        />
+                        <span aria-hidden="true">–</span>
+                        <Input
+                          type="time"
+                          className="w-28"
+                          aria-label={`${DAY_NAMES[day]} closing time`}
+                          aria-invalid={message !== undefined}
+                          disabled={readOnly}
+                          {...form.register(`businessHours.${day}.close`)}
+                        />
+                      </div>
+                    ) : (
+                      <span className="ml-auto text-sm text-muted-foreground">Closed</span>
+                    )}
+                  </div>
+                  {message !== undefined && (
+                    <p role="alert" className="text-xs font-medium text-destructive">
+                      {DAY_NAMES[day]}: {message}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Model & capabilities</CardTitle>
+            <CardDescription>
+              {formatInteger(monthTokensUsed)} tokens used this month.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField id="llmModel" label="Model">
+                <Controller
+                  control={form.control}
+                  name="llmModel"
+                  render={({ field }) => (
+                    <Select value={field.value} onValueChange={field.onChange} disabled={readOnly}>
+                      <SelectTrigger id="llmModel">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {LLM_MODELS.map((m) => (
+                          <SelectItem key={m} value={m}>
+                            {m}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
+              </FormField>
+              <FormField
+                id="monthlyTokenBudget"
+                label="Monthly token budget"
+                error={errors.monthlyTokenBudget?.message}
+              >
+                <Input
+                  {...fieldA11y('monthlyTokenBudget', errors.monthlyTokenBudget?.message)}
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  step={1000}
+                  disabled={readOnly}
+                  {...form.register('monthlyTokenBudget', { valueAsNumber: true })}
+                />
+              </FormField>
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+              <div className="space-y-0.5">
+                <Label htmlFor="visionEnabled" className="gap-1.5">
+                  <EyeIcon className="size-4" aria-hidden="true" /> Image understanding (Vision)
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  When off, photos get a polite “please describe in text” reply.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Badge variant="outline">Phase 2/4 Adapter Ready</Badge>
+                <Controller
+                  control={form.control}
+                  name="visionEnabled"
+                  render={({ field }) => (
+                    <Switch
+                      id="visionEnabled"
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                      disabled={readOnly}
+                    />
+                  )}
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2 opacity-70">
+              <div className="space-y-0.5">
+                <Label htmlFor="audioEnabled" className="gap-1.5">
+                  <AudioLinesIcon className="size-4" aria-hidden="true" /> Voice messages (Whisper)
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Transcription adapter ships with the WhatsApp channel.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Badge variant="outline">Phase 2/4 Adapter Ready</Badge>
+                <Switch id="audioEnabled" checked={false} disabled aria-describedby="audio-note" />
+                <span id="audio-note" className="sr-only">
+                  Not available yet
+                </span>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {canManage ? (
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              disabled={!isDirty || update.isPending}
+              onClick={() => {
+                form.reset(values);
+              }}
+            >
+              Discard
+            </Button>
+            <Button type="submit" disabled={!isDirty || update.isPending}>
+              {update.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
+              {update.isPending ? 'Saving…' : 'Save changes'}
+            </Button>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Only owners and admins can change AI settings.
+          </p>
+        )}
+      </div>
+    </form>
+  );
+}

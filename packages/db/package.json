@@ -13,7 +13,8 @@
     "prisma:validate": "prisma validate",
     "prisma:status": "prisma migrate status",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "seed:demo": "tsx --env-file-if-exists=../../.env src/seed-demo.ts"
   },
   "dependencies": {
     "@prisma/client": "6.19.3",
@@ -23,6 +24,7 @@
   "devDependencies": {
     "dotenv": "17.4.2",
     "prisma": "6.19.3",
+    "tsx": "4.23.15",
     "vitest": "5.1.2"
   }
 }

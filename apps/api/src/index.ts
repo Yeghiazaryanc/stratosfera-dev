@@ -3,7 +3,10 @@ import { disconnectPrisma, pingDatabase } from '@stratosfera/db';
 import { createApp } from './app';
 import { loadApiEnv } from './config/env';
 import { createLogger, type Logger } from './lib/logger';
+import { createRedisRateLimiter } from './lib/rate-limiter';
 import { closeRedis, createRedisClient, pingRedis } from './lib/redis';
+import { createMediaPreprocessor } from './modules/ai/media-preprocessor';
+import { createLlmProvider } from './modules/ai/provider-factory';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -17,6 +20,12 @@ const app = createApp({
     postgres: pingDatabase,
     redis: () => pingRedis(redis),
   },
+  webOrigin: env.WEB_ORIGIN,
+  accessSecret: new TextEncoder().encode(env.JWT_ACCESS_SECRET),
+  secureCookies: env.NODE_ENV === 'production',
+  rateLimiter: createRedisRateLimiter(redis),
+  llmProvider: createLlmProvider(env, logger),
+  mediaPreprocessor: createMediaPreprocessor(),
 });
 
 const server: Server = app.listen(env.PORT, () => {

@@ -1,17 +1,18 @@
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { Providers } from './providers';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Stratosfera',
+  title: { default: 'Stratosfera', template: '%s · Stratosfera' },
   description: 'AI Administrator for service businesses',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="en">
-      <body className="min-h-dvh bg-neutral-50 font-sans text-neutral-900 antialiased dark:bg-neutral-950 dark:text-neutral-100">
-        {children}
+      <body className="min-h-dvh font-sans antialiased">
+        <Providers>{children}</Providers>
       </body>
     </html>
   );

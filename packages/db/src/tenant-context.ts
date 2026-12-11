@@ -19,11 +19,17 @@ function assertUuid(value: string, label: string): string {
   return parsed.data;
 }
 
+const LABEL_BY_SETTING: Readonly<Record<ContextSetting, string>> = {
+  'app.current_tenant_id': 'tenantId',
+  'app.current_user_id': 'userId',
+};
+
 /**
  * Runs `fn` in a single transaction where `setting` is set with
  * `set_config(..., true)` — transaction-local (equivalent to SET LOCAL), so the
  * value is discarded at COMMIT/ROLLBACK and never leaks to the next user of the
- * pooled connection.
+ * pooled connection. `id` is validated as a UUID here so that no caller —
+ * including direct users of this function — can bypass validation.
  */
 export async function runInDbContext<T>(
   client: PrismaClient,
@@ -31,20 +37,19 @@ export async function runInDbContext<T>(
   id: string,
   fn: TransactionFn<T>,
 ): Promise<T> {
+  const validId = assertUuid(id, LABEL_BY_SETTING[setting]);
   return client.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT set_config(${setting}, ${id}, true)`;
+    await tx.$executeRaw`SELECT set_config(${setting}, ${validId}, true)`;
     return fn(tx);
   });
 }
 
 /** Executes `fn` with RLS scoped to `tenantId`. */
 export async function withTenantContext<T>(tenantId: string, fn: TransactionFn<T>): Promise<T> {
-  const id = assertUuid(tenantId, 'tenantId');
-  return runInDbContext(prisma, 'app.current_tenant_id', id, fn);
+  return runInDbContext(prisma, 'app.current_tenant_id', tenantId, fn);
 }
 
 /** Executes `fn` with `app.current_user_id` set (e.g. listing own memberships at login). */
 export async function withUserContext<T>(userId: string, fn: TransactionFn<T>): Promise<T> {
-  const id = assertUuid(userId, 'userId');
-  return runInDbContext(prisma, 'app.current_user_id', id, fn);
+  return runInDbContext(prisma, 'app.current_user_id', userId, fn);
 }

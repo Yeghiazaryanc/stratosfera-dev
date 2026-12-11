@@ -1,0 +1,83 @@
+import { randomUUID } from 'node:crypto';
+import { EnvValidationError } from '@stratosfera/shared';
+import { Redis } from 'ioredis';
+import { afterAll, describe, expect, it } from 'vitest';
+import { loadApiEnv } from '../config/env';
+import { createRedisRateLimiter } from '../lib/rate-limiter';
+import { signAccessToken, verifyAccessToken } from '../modules/auth/tokens';
+import { TEST_ACCESS_SECRET } from './helpers/test-app';
+
+const BASE_ENV = {
+  DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
+  REDIS_URL: 'redis://localhost:6379',
+};
+
+describe('loadApiEnv', () => {
+  it('rejects a JWT_ACCESS_SECRET shorter than 32 chars without echoing it', () => {
+    const secret = 'x'.repeat(31);
+    let caught: unknown;
+    try {
+      loadApiEnv({ ...BASE_ENV, JWT_ACCESS_SECRET: secret });
+    } catch (err: unknown) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(EnvValidationError);
+    if (!(caught instanceof EnvValidationError)) return;
+    expect(caught.invalidKeys).toContain('JWT_ACCESS_SECRET');
+    expect(caught.message).not.toContain(secret);
+  });
+
+  it('accepts a 32-char secret and treats an empty OPENAI_API_KEY as unset', () => {
+    const env = loadApiEnv({
+      ...BASE_ENV,
+      JWT_ACCESS_SECRET: 'y'.repeat(32),
+      OPENAI_API_KEY: '',
+      LLM_PROVIDER: '',
+    });
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.LLM_PROVIDER).toBeUndefined();
+    expect(env.WEB_ORIGIN).toBe('http://localhost:3000');
+  });
+});
+
+describe('access tokens', () => {
+  const ctx = { userId: randomUUID(), tenantId: randomUUID(), role: 'ADMIN' as const };
+
+  it('round-trips claims and expires after 15 minutes', async () => {
+    const issued = new Date('2026-12-14T08:00:00Z');
+    const token = await signAccessToken(ctx, TEST_ACCESS_SECRET, issued);
+    await expect(verifyAccessToken(token, TEST_ACCESS_SECRET, issued)).resolves.toEqual(ctx);
+    const later = new Date(issued.getTime() + 15 * 60 * 1000 + 1000);
+    await expect(verifyAccessToken(token, TEST_ACCESS_SECRET, later)).resolves.toBeNull();
+  });
+
+  it('rejects tokens signed with another key', async () => {
+    const token = await signAccessToken(ctx, new TextEncoder().encode('z'.repeat(32)), new Date());
+    await expect(verifyAccessToken(token, TEST_ACCESS_SECRET, new Date())).resolves.toBeNull();
+  });
+});
+
+describe('Redis rate limiter (real Redis)', () => {
+  const redisUrl = process.env.REDIS_URL;
+  if (redisUrl === undefined) throw new Error('REDIS_URL must be set for integration tests');
+  const redis = new Redis(redisUrl, { maxRetriesPerRequest: 1 });
+  const prefix = `rl-test-${randomUUID()}`;
+
+  afterAll(async () => {
+    const keys = await redis.keys(`${prefix}:*`);
+    if (keys.length > 0) await redis.del(...keys);
+    await redis.quit();
+  });
+
+  it('counts hits, blocks over the limit and always sets a TTL', async () => {
+    const limiter = createRedisRateLimiter(redis, prefix);
+    const first = await limiter.hit('ip:1.2.3.4', 2, 60);
+    const second = await limiter.hit('ip:1.2.3.4', 2, 60);
+    const third = await limiter.hit('ip:1.2.3.4', 2, 60);
+    expect([first.allowed, second.allowed, third.allowed]).toEqual([true, true, false]);
+    expect(third.retryAfterSec).toBeGreaterThan(0);
+    const ttl = await redis.ttl(`${prefix}:ip:1.2.3.4`);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(60);
+  });
+});

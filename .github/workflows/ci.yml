@@ -50,6 +50,10 @@ jobs:
       DATABASE_URL: postgresql://stratosfera_app:ci_app_password@localhost:5432/stratosfera?schema=public
       DIRECT_URL: postgresql://stratosfera_migrator:ci_migrator_password@localhost:5432/stratosfera?schema=public
       REDIS_URL: redis://localhost:6379
+      JWT_ACCESS_SECRET: ci-only-access-secret-not-used-anywhere-else-0123456789
+      WEB_ORIGIN: http://localhost:3000
+      API_INTERNAL_URL: http://localhost:4000
+      LLM_PROVIDER: mock
 
     steps:
       - uses: actions/checkout@v4
@@ -85,6 +89,11 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Seed demo (idempotency check — runs twice)
+        run: |
+          pnpm --filter @stratosfera/db seed:demo
+          pnpm --filter @stratosfera/db seed:demo
 
       - name: Build
         run: pnpm build

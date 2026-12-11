@@ -1,0 +1,185 @@
+import { type ErrorCode, ErrorResponseSchema, type FieldErrors } from '@stratosfera/shared';
+import type { z } from 'zod';
+
+export type ClientErrorCode = ErrorCode | 'NETWORK_ERROR' | 'INVALID_RESPONSE';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: ClientErrorCode;
+  readonly fieldErrors: FieldErrors | undefined;
+  readonly correlationId: string | undefined;
+
+  constructor(init: {
+    status: number;
+    code: ClientErrorCode;
+    message: string;
+    fieldErrors?: FieldErrors | undefined;
+    correlationId?: string | undefined;
+  }) {
+    super(init.message);
+    this.name = 'ApiError';
+    this.status = init.status;
+    this.code = init.code;
+    this.fieldErrors = init.fieldErrors;
+    this.correlationId = init.correlationId;
+  }
+}
+
+export function isApiError(err: unknown): err is ApiError {
+  return err instanceof ApiError;
+}
+
+/** Paths that must never trigger an automatic refresh (would recurse or mask errors). */
+const NO_REFRESH_PATHS = new Set([
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/login',
+  '/api/v1/auth/register',
+  '/api/v1/auth/logout',
+]);
+
+let sessionExpiredHandler: (() => void) | null = null;
+
+/** Registered once by <Providers>: clears caches and routes to /login. */
+export function setSessionExpiredHandler(handler: (() => void) | null): void {
+  sessionExpiredHandler = handler;
+}
+
+/**
+ * Single-flight refresh: every concurrent 401 awaits the SAME in-flight
+ * request. Without this, parallel queries would each present the same refresh
+ * token and the server's reuse detection would revoke the whole session.
+ */
+let refreshPromise: Promise<boolean> | null = null;
+
+function networkError(): ApiError {
+  return new ApiError({
+    status: 0,
+    code: 'NETWORK_ERROR',
+    message: 'Cannot reach the server. Check your connection and try again.',
+  });
+}
+
+/**
+ * Resolves `true` when the session was rotated, `false` when the server
+ * rejected the refresh (session truly expired). A network failure rejects with
+ * NETWORK_ERROR instead, so callers never mistake "offline" for "logged out".
+ */
+async function performRefresh(): Promise<boolean> {
+  let res: Response;
+  try {
+    res = await fetch('/api/v1/auth/refresh', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'x-correlation-id': crypto.randomUUID() },
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw networkError();
+  }
+  return res.ok;
+}
+
+function refreshSession(): Promise<boolean> {
+  refreshPromise ??= performRefresh().finally(() => {
+    refreshPromise = null;
+  });
+  return refreshPromise;
+}
+
+export interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  signal?: AbortSignal | undefined;
+}
+
+async function send(path: string, options: RequestOptions): Promise<Response> {
+  const headers: Record<string, string> = { 'x-correlation-id': crypto.randomUUID() };
+  if (options.body !== undefined) headers['content-type'] = 'application/json';
+  try {
+    return await fetch(path, {
+      method: options.method ?? 'GET',
+      credentials: 'same-origin',
+      headers,
+      ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
+      ...(options.signal !== undefined && { signal: options.signal }),
+    });
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw networkError();
+  }
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+  const correlationId = res.headers.get('x-correlation-id') ?? undefined;
+  let json: unknown = null;
+  if (res.headers.get('content-type')?.includes('application/json') === true) {
+    json = await res.json().catch((): null => null);
+  }
+  const parsed = ErrorResponseSchema.safeParse(json);
+  if (parsed.success) {
+    return new ApiError({
+      status: res.status,
+      code: parsed.data.error.code,
+      message: parsed.data.error.message,
+      fieldErrors: parsed.data.error.fieldErrors,
+      correlationId: parsed.data.error.correlationId,
+    });
+  }
+  return new ApiError({
+    status: res.status,
+    code: res.status >= 500 ? 'INTERNAL_ERROR' : 'INVALID_RESPONSE',
+    message: `Unexpected server response (${String(res.status)})`,
+    correlationId,
+  });
+}
+
+async function request(path: string, options: RequestOptions): Promise<Response> {
+  let res = await send(path, options);
+  if (res.status === 401 && !NO_REFRESH_PATHS.has(path)) {
+    const refreshed = await refreshSession();
+    if (refreshed) {
+      res = await send(path, options);
+    }
+    if (res.status === 401) {
+      sessionExpiredHandler?.();
+    }
+  }
+  if (!res.ok) throw await toApiError(res);
+  return res;
+}
+
+/** JSON request whose success body is validated against `schema`. */
+export async function apiJson<S extends z.ZodType>(
+  path: string,
+  schema: S,
+  options: RequestOptions = {},
+): Promise<z.output<S>> {
+  const res = await request(path, options);
+  const invalidResponse = () =>
+    new ApiError({
+      status: res.status,
+      code: 'INVALID_RESPONSE',
+      message: 'The server returned an unexpected response.',
+      correlationId: res.headers.get('x-correlation-id') ?? undefined,
+    });
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw invalidResponse();
+  }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) throw invalidResponse();
+  return parsed.data;
+}
+
+/** Request with no response body (204). */
+export async function apiVoid(path: string, options: RequestOptions = {}): Promise<void> {
+  await request(path, options);
+}
+
+export function errorMessage(err: unknown): string {
+  if (isApiError(err)) return err.message;
+  return 'Something went wrong. Please try again.';
+}

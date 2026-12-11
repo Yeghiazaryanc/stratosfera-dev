@@ -1,25 +1,63 @@
-import express, { type Express } from 'express';
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express, { type Express, Router } from 'express';
 import type { Logger } from './lib/logger';
+import { DEFAULT_RATE_LIMITS, type RateLimitConfig, type RateLimiter } from './lib/rate-limiter';
+import { requireAuth } from './middleware/auth';
 import { correlationIdMiddleware } from './middleware/correlation-id';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestLoggerMiddleware } from './middleware/request-logger';
+import { createAiConfigRouter } from './modules/ai-config/ai-config.routes';
+import type { LlmProvider } from './modules/ai/llm-provider';
+import type { MediaPreprocessor } from './modules/ai/media-preprocessor';
+import { createAuthRouter } from './modules/auth/auth.routes';
+import { createAuthService } from './modules/auth/auth.service';
+import { createSandboxRouter } from './modules/sandbox/sandbox.routes';
+import { createSandboxService } from './modules/sandbox/sandbox.service';
+import { createServicesRouter } from './modules/services/services.routes';
+import { createWorkspaceRouter } from './modules/workspace/workspace.routes';
 import { createHealthRouter, type HealthChecks } from './routes/health';
 
 export interface AppDeps {
   logger: Logger;
   checks: HealthChecks;
   readinessTimeoutMs?: number;
+  /** Exact browser origin allowed by CORS (credentials enabled). */
+  webOrigin: string;
+  /** HS256 key for access tokens (≥ 32 bytes). */
+  accessSecret: Uint8Array;
+  /** `Secure` cookie flag — true in production. */
+  secureCookies: boolean;
+  rateLimiter: RateLimiter;
+  rateLimits?: Partial<RateLimitConfig>;
+  llmProvider: LlmProvider;
+  mediaPreprocessor: MediaPreprocessor;
+  now?: () => Date;
 }
 
 /** Express app factory: no I/O, no listen — fully testable with injected deps. */
-export function createApp({ logger, checks, readinessTimeoutMs }: AppDeps): Express {
+export function createApp(deps: AppDeps): Express {
+  const { logger, checks, readinessTimeoutMs } = deps;
+  const now = deps.now ?? (() => new Date());
+  const rateLimits: RateLimitConfig = { ...DEFAULT_RATE_LIMITS, ...deps.rateLimits };
   const app = express();
 
   app.disable('x-powered-by');
+  // The Next.js rewrite proxy runs on loopback; trust its X-Forwarded-For only.
   app.set('trust proxy', 'loopback');
 
   app.use(correlationIdMiddleware);
   app.use(requestLoggerMiddleware(logger));
+  app.use(
+    cors({
+      origin: deps.webOrigin,
+      credentials: true,
+      methods: ['GET', 'POST', 'PATCH', 'DELETE'],
+      allowedHeaders: ['content-type', 'x-correlation-id'],
+      exposedHeaders: ['x-correlation-id', 'retry-after'],
+    }),
+  );
+  app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
 
   app.use(
@@ -32,6 +70,41 @@ export function createApp({ logger, checks, readinessTimeoutMs }: AppDeps): Expr
       },
     }),
   );
+
+  const authenticate = requireAuth({ accessSecret: deps.accessSecret, now });
+  const authService = createAuthService({ accessSecret: deps.accessSecret, now, logger });
+  const sandboxService = createSandboxService({
+    llmProvider: deps.llmProvider,
+    mediaPreprocessor: deps.mediaPreprocessor,
+    logger,
+    now,
+  });
+
+  const v1 = Router();
+  v1.use(
+    '/auth',
+    createAuthRouter({
+      authService,
+      accessSecret: deps.accessSecret,
+      secureCookies: deps.secureCookies,
+      now,
+      rateLimiter: deps.rateLimiter,
+      authRateLimit: rateLimits.auth,
+    }),
+  );
+  v1.use('/workspace', createWorkspaceRouter(authenticate));
+  v1.use('/ai-config', createAiConfigRouter(authenticate, now));
+  v1.use('/services', createServicesRouter(authenticate));
+  v1.use(
+    '/sandbox',
+    createSandboxRouter({
+      authenticate,
+      sandboxService,
+      rateLimiter: deps.rateLimiter,
+      messageRateLimit: rateLimits.sandboxMessages,
+    }),
+  );
+  app.use('/api/v1', v1);
 
   app.use(notFoundHandler);
   app.use(errorHandler(logger));
