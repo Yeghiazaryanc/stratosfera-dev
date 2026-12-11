@@ -24,6 +24,20 @@ import { createServicesRouter } from './modules/services/services.routes';
 import { createTemplatesRouter } from './modules/templates/templates.routes';
 import { createTemplatesService } from './modules/templates/templates.service';
 import { createWorkspaceRouter } from './modules/workspace/workspace.routes';
+import type { TokenCipher } from './lib/token-crypto';
+import { createAvailabilityService } from './modules/bookings/availability.service';
+import { createBookingService } from './modules/bookings/booking.service';
+import { createBookingsRouter } from './modules/bookings/bookings.routes';
+import type { ReminderScheduler } from './modules/bookings/reminder-queue';
+import { createBookingResourcesRouter } from './modules/bookings/resources.routes';
+import { createCalendarConnectionService } from './modules/calendar/calendar-connection.service';
+import type { CalendarProvider } from './modules/calendar/calendar-provider';
+import { createCalendarRouter } from './modules/calendar/calendar.routes';
+import {
+  type OAuthStateStore,
+  createOAuthStateSigner,
+  deriveOAuthStateKey,
+} from './modules/calendar/oauth-state';
 import { createHealthRouter, type HealthChecks } from './routes/health';
 
 export interface AppDeps {
@@ -43,6 +57,11 @@ export interface AppDeps {
   embeddingProvider: EmbeddingProvider;
   objectStorage: ObjectStorage;
   indexingQueue: IndexingQueue;
+  calendarProvider: CalendarProvider;
+  /** AES-256-GCM cipher for OAuth tokens at rest. */
+  tokenCipher: TokenCipher;
+  oauthStateStore: OAuthStateStore;
+  reminderScheduler: ReminderScheduler;
   now?: () => Date;
 }
 
@@ -84,18 +103,36 @@ export function createApp(deps: AppDeps): Express {
 
   const authenticate = requireAuth({ accessSecret: deps.accessSecret, now });
   const authService = createAuthService({ accessSecret: deps.accessSecret, now, logger });
-  const sandboxService = createSandboxService({
-    llmProvider: deps.llmProvider,
-    mediaPreprocessor: deps.mediaPreprocessor,
-    embeddingProvider: deps.embeddingProvider,
-    logger,
-    now,
-  });
   const knowledgeService = createKnowledgeService({
     storage: deps.objectStorage,
     embeddingProvider: deps.embeddingProvider,
     indexingQueue: deps.indexingQueue,
     logger,
+  });
+
+  const calendarService = createCalendarConnectionService({
+    provider: deps.calendarProvider,
+    cipher: deps.tokenCipher,
+    logger,
+    now,
+  });
+  const availabilityService = createAvailabilityService({ calendarService, logger, now });
+  const bookingService = createBookingService({
+    calendarService,
+    calendarProvider: deps.calendarProvider,
+    reminders: deps.reminderScheduler,
+    logger,
+    now,
+  });
+
+  const sandboxService = createSandboxService({
+    llmProvider: deps.llmProvider,
+    mediaPreprocessor: deps.mediaPreprocessor,
+    embeddingProvider: deps.embeddingProvider,
+    bookingService,
+    availabilityService,
+    logger,
+    now,
   });
 
   const templatesService = createTemplatesService({
@@ -140,6 +177,20 @@ export function createApp(deps: AppDeps): Express {
   );
   v1.use('/dashboard', createDashboardRouter(authenticate, now));
   v1.use('/templates', createTemplatesRouter({ authenticate, templatesService }));
+  v1.use('/booking-resources', createBookingResourcesRouter(authenticate));
+  v1.use('/bookings', createBookingsRouter({ authenticate, bookingService, availabilityService }));
+  v1.use(
+    '/integrations/google',
+    createCalendarRouter({
+      authenticate,
+      provider: deps.calendarProvider,
+      connectionService: calendarService,
+      stateSigner: createOAuthStateSigner(deriveOAuthStateKey(deps.accessSecret)),
+      stateStore: deps.oauthStateStore,
+      webOrigin: deps.webOrigin,
+      logger,
+    }),
+  );
   app.use('/api/v1', v1);
 
   app.use(notFoundHandler);

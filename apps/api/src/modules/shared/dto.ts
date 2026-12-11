@@ -41,6 +41,12 @@ export function toAiConfigDto(row: AiConfigRow): AiConfig {
     temperature: row.temperature,
     maxTokensPerReply: row.maxTokensPerReply,
     monthlyTokenBudget: row.monthlyTokenBudget,
+    bookingMode: row.bookingMode,
+    bookingBufferMinutes: row.bookingBufferMinutes,
+    checkInTime: row.checkInTime,
+    checkOutTime: row.checkOutTime,
+    businessAddress: row.businessAddress,
+    googleMapsUrl: row.googleMapsUrl,
     updatedAt: row.updatedAt.toISOString(),
   });
 }

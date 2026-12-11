@@ -47,6 +47,16 @@ export function createAiConfigRouter(authenticate: RequestHandler, now: () => Da
           ...(p.temperature !== undefined && { temperature: p.temperature }),
           ...(p.maxTokensPerReply !== undefined && { maxTokensPerReply: p.maxTokensPerReply }),
           ...(p.monthlyTokenBudget !== undefined && { monthlyTokenBudget: p.monthlyTokenBudget }),
+          ...(p.bookingMode !== undefined && { bookingMode: p.bookingMode }),
+          ...(p.bookingBufferMinutes !== undefined && {
+            bookingBufferMinutes: p.bookingBufferMinutes,
+          }),
+          ...(p.checkInTime !== undefined && { checkInTime: p.checkInTime }),
+          ...(p.checkOutTime !== undefined && { checkOutTime: p.checkOutTime }),
+          ...(p.businessAddress !== undefined && {
+            businessAddress: p.businessAddress === '' ? null : p.businessAddress,
+          }),
+          ...(p.googleMapsUrl !== undefined && { googleMapsUrl: p.googleMapsUrl }),
         },
       });
       await writeAudit(tx, {

@@ -25,6 +25,7 @@ enum ChannelType {
   INSTAGRAM
   GOOGLE_CALENDAR
   SANDBOX
+  MANUAL
 }
 
 enum ConnectionStatus {
@@ -32,6 +33,7 @@ enum ConnectionStatus {
   CONNECTED
   TOKEN_EXPIRED
   ERROR
+  REVOKED
 }
 
 enum KnowledgeSourceType {
@@ -90,6 +92,19 @@ enum BookingStatus {
   NO_SHOW
 }
 
+enum BookingMode {
+  HOURLY
+  TABLE
+  MULTI_DAY
+}
+
+enum ResourceKind {
+  SPECIALIST
+  TABLE
+  ROOM
+  COURT
+}
+
 enum BookingActor {
   AI
   HUMAN
@@ -133,6 +148,7 @@ model Tenant {
   messages           Message[]
   services           Service[]
   bookings           Booking[]
+  bookingResources   BookingResource[]
   aiUsageLogs        AiUsageLog[]
   webhookEvents      WebhookEvent[]
   auditLogs          AuditLog[]
@@ -220,22 +236,29 @@ model ChannelConnection {
 }
 
 model AiConfig {
-  id                   String   @id @default(uuid()) @db.Uuid
-  tenantId             String   @unique @map("tenant_id") @db.Uuid
-  personaName          String   @default("AI Assistant") @map("persona_name")
-  toneOfVoice          String   @default("friendly_professional") @map("tone_of_voice")
-  systemPromptOverride String?  @map("system_prompt_override")
-  supportedLanguages   String[] @default(["hy", "ru", "en"]) @map("supported_languages")
+  id                   String      @id @default(uuid()) @db.Uuid
+  tenantId             String      @unique @map("tenant_id") @db.Uuid
+  personaName          String      @default("AI Assistant") @map("persona_name")
+  toneOfVoice          String      @default("friendly_professional") @map("tone_of_voice")
+  systemPromptOverride String?     @map("system_prompt_override")
+  supportedLanguages   String[]    @default(["hy", "ru", "en"]) @map("supported_languages")
   // JSON schedule by weekday for After-Hours analytics & booking window
-  businessHours        Json     @default("{}") @map("business_hours")
-  handoffRules         Json     @default("{}") @map("handoff_rules")
-  fallbackMessage      String?  @map("fallback_message")
-  visionEnabled        Boolean  @default(false) @map("vision_enabled")
-  llmModel             String   @default("gpt-4o-mini") @map("llm_model")
-  temperature          Float    @default(0.3)
-  maxTokensPerReply    Int      @default(500) @map("max_tokens_per_reply")
-  monthlyTokenBudget   Int      @default(2000000) @map("monthly_token_budget")
-  updatedAt            DateTime @updatedAt @map("updated_at")
+  businessHours        Json        @default("{}") @map("business_hours")
+  handoffRules         Json        @default("{}") @map("handoff_rules")
+  fallbackMessage      String?     @map("fallback_message")
+  visionEnabled        Boolean     @default(false) @map("vision_enabled")
+  llmModel             String      @default("gpt-4o-mini") @map("llm_model")
+  temperature          Float       @default(0.3)
+  maxTokensPerReply    Int         @default(500) @map("max_tokens_per_reply")
+  monthlyTokenBudget   Int         @default(2000000) @map("monthly_token_budget")
+  // Booking engine settings (Sprint 2A)
+  bookingMode          BookingMode @default(HOURLY) @map("booking_mode")
+  bookingBufferMinutes Int         @default(0) @map("booking_buffer_minutes")
+  checkInTime          String      @default("14:00") @map("check_in_time")
+  checkOutTime         String      @default("12:00") @map("check_out_time")
+  businessAddress      String?     @map("business_address")
+  googleMapsUrl        String?     @map("google_maps_url")
+  updatedAt            DateTime    @updatedAt @map("updated_at")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
@@ -391,34 +414,63 @@ model Service {
   @@map("services")
 }
 
+model BookingResource {
+  id               String       @id @default(uuid()) @db.Uuid
+  tenantId         String       @map("tenant_id") @db.Uuid
+  name             String
+  kind             ResourceKind @default(SPECIALIST)
+  capacity         Int          @default(1)
+  googleCalendarId String?      @map("google_calendar_id")
+  isActive         Boolean      @default(true) @map("is_active")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+
+  @@index([tenantId, isActive])
+  @@map("booking_resources")
+}
+
 model Booking {
   id                      String        @id @default(uuid()) @db.Uuid
   tenantId                String        @map("tenant_id") @db.Uuid
   conversationId          String?       @map("conversation_id") @db.Uuid
   contactId               String        @map("contact_id") @db.Uuid
   serviceId               String?       @map("service_id") @db.Uuid
-  calendarResourceId      String        @default("primary") @map("calendar_resource_id")
+  resourceId              String        @map("resource_id") @db.Uuid
+  bookingMode             BookingMode   @default(HOURLY) @map("booking_mode")
   status                  BookingStatus @default(PENDING)
   startAt                 DateTime      @map("start_at") @db.Timestamptz(3)
   endAt                   DateTime      @map("end_at") @db.Timestamptz(3)
+  partySize               Int?          @map("party_size")
+  adultsCount             Int?          @map("adults_count")
+  childrenCount           Int?          @map("children_count")
   estimatedValueMinor     Int           @default(0) @map("estimated_value_minor")
   currency                String        @default("AMD")
   isAfterHoursBooking     Boolean       @default(false) @map("is_after_hours_booking")
   bookedBy                BookingActor  @default(AI) @map("booked_by")
   externalCalendarEventId String?       @map("external_calendar_event_id")
+  // 'NOT_CONNECTED' | 'SYNCED' | 'PENDING_SYNC' | 'FAILED' (CHECK constraint in migration 0003)
+  calendarSyncStatus      String        @default("NOT_CONNECTED") @map("calendar_sync_status")
   idempotencyKey          String        @map("idempotency_key")
+  notes                   String?
   createdAt               DateTime      @default(now()) @map("created_at")
   updatedAt               DateTime      @updatedAt @map("updated_at")
 
-  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
-  contact      Contact       @relation(fields: [contactId], references: [id], onDelete: Cascade)
-  service      Service?      @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  tenant       Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation?   @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  contact      Contact         @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  service      Service?        @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  resource     BookingResource @relation(fields: [resourceId], references: [id], onDelete: Restrict)
 
   @@unique([tenantId, idempotencyKey])
   // ROI & After-Hours Dashboard queries
   @@index([tenantId, status, isAfterHoursBooking, createdAt])
   @@index([tenantId, startAt, endAt])
+  // Upcoming / availability queries
+  @@index([tenantId, status, startAt])
+  @@index([tenantId, resourceId])
   @@map("bookings")
 }
 

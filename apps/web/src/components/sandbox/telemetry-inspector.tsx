@@ -1,5 +1,10 @@
-import type { DetectedLanguage, KnowledgeCitation, Telemetry } from '@stratosfera/shared';
-import { ActivityIcon, BookOpenIcon, MoonIcon, SunIcon } from 'lucide-react';
+import type {
+  BookingActionTelemetry,
+  DetectedLanguage,
+  KnowledgeCitation,
+  Telemetry,
+} from '@stratosfera/shared';
+import { ActivityIcon, BookOpenIcon, CalendarCheckIcon, MoonIcon, SunIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -98,6 +103,41 @@ export function TelemetryInspector({
   );
 }
 
+function BookingActionSummary({ action }: { action: BookingActionTelemetry }) {
+  const { t, intl } = useI18n();
+  const when =
+    action.startAt === undefined
+      ? null
+      : new Intl.DateTimeFormat(intl, { dateStyle: 'medium', timeStyle: 'short' }).format(
+          new Date(action.startAt),
+        );
+  return (
+    <section
+      aria-label={t.sandbox.telemetryBooking}
+      className="min-w-0 space-y-1.5 rounded-lg border p-3 text-sm"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <CalendarCheckIcon className="size-4 text-primary" aria-hidden="true" />
+        <span className="font-semibold">{t.sandbox.telemetryBooking}</span>
+        <Badge variant={action.action === 'conflict' ? 'warning' : 'success'}>
+          {t.sandbox.bookingActions[action.action]}
+        </Badge>
+      </div>
+      {(action.serviceName !== undefined || action.resourceName !== undefined) && (
+        <p className="break-words">
+          {[action.serviceName, action.resourceName].filter((v) => v !== undefined).join(' · ')}
+        </p>
+      )}
+      {when !== null && <p className="text-muted-foreground tabular-nums">{when}</p>}
+      {action.calendarSynced !== undefined && (
+        <p className="text-xs text-muted-foreground">
+          {action.calendarSynced ? t.sandbox.calendarSynced : t.sandbox.calendarNotSynced}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function TelemetryDetails({ telemetry: t }: { telemetry: Telemetry }) {
   const budgetPct =
     t.monthlyTokenBudget > 0
@@ -106,6 +146,7 @@ function TelemetryDetails({ telemetry: t }: { telemetry: Telemetry }) {
   return (
     <div className="space-y-4">
       <KnowledgeCitations citations={t.citations} />
+      {t.bookingAction !== undefined && <BookingActionSummary action={t.bookingAction} />}
       <div className="flex flex-wrap gap-1.5">
         <Badge variant={t.provider === 'openai' ? 'default' : 'secondary'}>
           {t.provider === 'none'

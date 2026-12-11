@@ -49,7 +49,8 @@ export const DEFAULT_BUSINESS_HOURS: BusinessHours = {
   sun: CLOSED_DAY,
 };
 
-function toMinutes(hhmm: string): number {
+/** Minutes since midnight of a validated `HH:mm` string. */
+export function toMinutes(hhmm: string): number {
   const [h = '0', m = '0'] = hhmm.split(':');
   return Number.parseInt(h, 10) * 60 + Number.parseInt(m, 10);
 }

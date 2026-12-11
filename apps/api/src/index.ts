@@ -9,6 +9,10 @@ import { createObjectStorage } from './lib/storage/factory';
 import { createMediaPreprocessor } from './modules/ai/media-preprocessor';
 import { createEmbeddingProvider, createLlmProvider } from './modules/ai/provider-factory';
 import { createIndexingQueue } from './modules/knowledge/indexing-queue';
+import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto';
+import { createReminderScheduler } from './modules/bookings/reminder-queue';
+import { createRedisOAuthStateStore } from './modules/calendar/oauth-state';
+import { createCalendarProvider } from './modules/calendar/provider-factory';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -18,6 +22,12 @@ const redis = createRedisClient(env.REDIS_URL, logger);
 const queueConnection = createBullConnection(env.REDIS_URL, 'producer', logger);
 const accessSecret = new TextEncoder().encode(env.JWT_ACCESS_SECRET);
 const indexingQueue = createIndexingQueue({
+  connection: queueConnection,
+  prefix: env.BULLMQ_PREFIX,
+  logger,
+});
+
+const reminderScheduler = createReminderScheduler({
   connection: queueConnection,
   prefix: env.BULLMQ_PREFIX,
   logger,
@@ -38,6 +48,10 @@ const app = createApp({
   embeddingProvider: createEmbeddingProvider(env, logger),
   objectStorage: createObjectStorage(env, logger, { uploadSecret: accessSecret }),
   indexingQueue,
+  calendarProvider: createCalendarProvider(env, logger),
+  tokenCipher: createTokenCipher(resolveTokenMasterSecret(env)),
+  oauthStateStore: createRedisOAuthStateStore(redis),
+  reminderScheduler,
 });
 
 const server: Server = app.listen(env.PORT, () => {
@@ -83,7 +97,9 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
   // 2. Release DB pool and Redis regardless of step 1's outcome.
   const cleanup = await Promise.allSettled([
     disconnectPrisma(),
-    indexingQueue.close().then(() => closeRedis(queueConnection)),
+    Promise.all([indexingQueue.close(), reminderScheduler.close()]).then(() =>
+      closeRedis(queueConnection),
+    ),
     closeRedis(redis),
   ]);
   for (const result of cleanup) {

@@ -18,6 +18,7 @@ import {
   refreshTokenExpiry,
   signAccessToken,
 } from './tokens';
+import { ensureDefaultResource } from '../bookings/resources.service';
 
 export interface RequestMeta {
   correlationId: string;
@@ -181,7 +182,8 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
   ): Promise<AuthContext> {
     const tenantId = randomUUID();
     const slug = `${slugify(input.workspaceName)}-${slugSuffix()}`;
-    // Single transaction: user + tenant + owner membership + AI config + audit
+    // Single transaction: user + tenant + owner membership + AI config + default
+    // booking resource + audit
     // either all commit or none do (no orphaned users on failure).
     return withTenantContext(tenantId, async (tx) => {
       const user = await tx.user.create({
@@ -191,6 +193,7 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
       await tx.tenant.create({ data: { id: tenantId, name: input.workspaceName, slug } });
       await tx.tenantMember.create({ data: { tenantId, userId: user.id, role: 'OWNER' } });
       await tx.aiConfig.create({ data: defaultAiConfigData(tenantId) });
+      await ensureDefaultResource(tx, tenantId);
       await writeAudit(tx, {
         tenantId,
         actorUserId: user.id,

@@ -82,6 +82,7 @@ export function useSendSandboxMessage(conversationId: string | null) {
       ]);
       void queryClient.invalidateQueries({ queryKey: queryKeys.aiConfig });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboardSummary });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bookings });
     },
     onError: () => {
       // The customer message (and a SYSTEM note on provider failure) may have been persisted.

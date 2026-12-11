@@ -9,5 +9,11 @@ export const queryKeys = {
   knowledgeSource: (id: string) => ['knowledge', 'source', id] as const,
   dashboardSummary: ['dashboard', 'summary'] as const,
   templates: (locale: string) => ['templates', locale] as const,
+  bookings: ['bookings'] as const,
+  bookingList: (filter: string) => ['bookings', 'list', filter] as const,
+  availability: (query: string) => ['bookings', 'availability', query] as const,
+  bookingResources: ['booking-resources'] as const,
+  calendarStatus: ['calendar', 'status'] as const,
+  calendarList: ['calendar', 'calendars'] as const,
   publicSession: ['public-session'] as const,
 };

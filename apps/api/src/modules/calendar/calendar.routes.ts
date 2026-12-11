@@ -1,0 +1,127 @@
+import {
+  type ConnectUrlResponse,
+  MANAGER_ROLES,
+  OAuthCallbackQuerySchema,
+  SelectCalendarRequestSchema,
+} from '@stratosfera/shared';
+import { type RequestHandler, type Response, Router } from 'express';
+import type { Logger } from '../../lib/logger';
+import { requireRole } from '../../middleware/auth';
+import { getAuth } from '../auth/auth-context';
+import type { CalendarConnectionService } from './calendar-connection.service';
+import type { CalendarProvider, ProviderCalendar } from './calendar-provider';
+import {
+  OAUTH_STATE_TTL_SECONDS,
+  type OAuthStateSigner,
+  type OAuthStateStore,
+} from './oauth-state';
+
+export interface CalendarRouterDeps {
+  authenticate: RequestHandler;
+  provider: CalendarProvider;
+  connectionService: CalendarConnectionService;
+  stateSigner: OAuthStateSigner;
+  stateStore: OAuthStateStore;
+  webOrigin: string;
+  logger: Logger;
+}
+
+/** `/api/v1/integrations/google` — Google Calendar OAuth + calendar selection. */
+export function createCalendarRouter(deps: CalendarRouterDeps): Router {
+  const { authenticate, provider, connectionService, stateSigner, stateStore, logger } = deps;
+  const router = Router();
+  const managersOnly = requireRole(...MANAGER_ROLES);
+  const bookingsUrl = (result: 'connected' | 'error') =>
+    `${deps.webOrigin.replace(/\/+$/, '')}/bookings?calendar=${result}`;
+
+  function failRedirect(res: Response, reason: string, correlationId: string): void {
+    logger.warn({ reason, correlationId }, 'google calendar oauth callback rejected');
+    res.redirect(302, bookingsUrl('error'));
+  }
+
+  /**
+   * Browser redirect target. Authenticated by the signed, single-use state
+   * (bound to tenant + user in Redis), not by the session cookie.
+   */
+  router.get('/callback', async (req, res) => {
+    const parsed = OAuthCallbackQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      failRedirect(res, 'invalid_query', req.correlationId);
+      return;
+    }
+    const nonce = stateSigner.verify(parsed.data.state);
+    if (nonce === null) {
+      failRedirect(res, 'bad_signature', req.correlationId);
+      return;
+    }
+    // GETDEL: consumed before anything else, so a replay can never succeed.
+    const binding = await stateStore.consume(nonce);
+    if (binding === null) {
+      failRedirect(res, 'state_missing_or_used', req.correlationId);
+      return;
+    }
+    if (parsed.data.error !== undefined || parsed.data.code === undefined) {
+      failRedirect(res, 'consent_denied', req.correlationId);
+      return;
+    }
+
+    // External HTTP strictly outside any DB transaction.
+    const tokens = await provider.exchangeCode(parsed.data.code).catch((err: unknown) => {
+      logger.warn({ err, correlationId: req.correlationId }, 'google code exchange failed');
+      return null;
+    });
+    if (tokens === null) {
+      failRedirect(res, 'exchange_failed', req.correlationId);
+      return;
+    }
+    let calendars: ProviderCalendar[] | null = null;
+    try {
+      calendars = await provider.listCalendars(tokens.accessToken);
+    } catch (err: unknown) {
+      // Non-fatal: the connection works without the count; it is refreshed later.
+      logger.warn({ err, correlationId: req.correlationId }, 'google calendar list failed');
+    }
+    await connectionService.saveConnection(binding, tokens, calendars, req.correlationId);
+    res.redirect(302, bookingsUrl('connected'));
+  });
+
+  router.use(authenticate);
+
+  router.get('/status', async (req, res) => {
+    const { tenantId } = getAuth(req);
+    res.json(await connectionService.getStatus(tenantId));
+  });
+
+  router.post('/connect-url', managersOnly, async (req, res) => {
+    const auth = getAuth(req);
+    const { nonce, state } = stateSigner.create();
+    const saved = await stateStore.save(
+      nonce,
+      { tenantId: auth.tenantId, userId: auth.userId },
+      OAUTH_STATE_TTL_SECONDS,
+    );
+    if (!saved) throw new Error('OAuth nonce collision');
+    const body: ConnectUrlResponse = { url: provider.buildAuthorizationUrl(state) };
+    res.json(body);
+  });
+
+  router.get('/calendars', managersOnly, async (req, res) => {
+    const { tenantId } = getAuth(req);
+    res.json(await connectionService.listCalendars(tenantId));
+  });
+
+  router.patch('/calendar', managersOnly, async (req, res) => {
+    const auth = getAuth(req);
+    const { calendarId } = SelectCalendarRequestSchema.parse(req.body);
+    await connectionService.selectCalendar(auth, calendarId, req.correlationId);
+    res.json(await connectionService.getStatus(auth.tenantId));
+  });
+
+  router.delete('/', managersOnly, async (req, res) => {
+    const auth = getAuth(req);
+    await connectionService.disconnect(auth, req.correlationId);
+    res.json(await connectionService.getStatus(auth.tenantId));
+  });
+
+  return router;
+}

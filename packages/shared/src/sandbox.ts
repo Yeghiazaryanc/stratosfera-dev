@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BookingActionTelemetrySchema } from './bookings';
 import { LanguageCodeSchema } from './common';
 import { KnowledgeCitationSchema } from './knowledge';
 import { cursorPageSchema } from './pagination';
@@ -70,6 +71,8 @@ export const TelemetrySchema = z.object({
   correlationId: z.string(),
   /** Knowledge-base chunks injected into the prompt (empty when none matched). */
   citations: z.array(KnowledgeCitationSchema).default([]),
+  /** Last booking tool action of this turn (absent when no booking tool ran). */
+  bookingAction: BookingActionTelemetrySchema.optional(),
 });
 export type Telemetry = z.infer<typeof TelemetrySchema>;
 

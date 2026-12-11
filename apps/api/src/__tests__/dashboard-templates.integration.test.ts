@@ -47,7 +47,7 @@ async function activeServiceNames(tenantId: string): Promise<string[]> {
   return rows.map((r) => r.name);
 }
 
-/** Inserts a CONFIRMED booking (Phase 3 will create these via Google Calendar). */
+/** Inserts a CONFIRMED booking directly (own resource per row, so times never collide). */
 async function insertBooking(
   tenantId: string,
   opts: { serviceId?: string; afterHours: boolean; valueMinor: number; dayOffset: number },
@@ -56,11 +56,15 @@ async function insertBooking(
     const contact = await tx.contact.create({
       data: { tenantId, channelType: 'SANDBOX', externalUserId: randomUUID() },
     });
+    const resource = await tx.bookingResource.create({
+      data: { tenantId, name: `Chair ${randomUUID()}` },
+    });
     const startAt = new Date(Date.now() + (opts.dayOffset + 1) * 3_600_000);
     await tx.booking.create({
       data: {
         tenantId,
         contactId: contact.id,
+        resourceId: resource.id,
         serviceId: opts.serviceId ?? null,
         status: 'CONFIRMED',
         startAt,

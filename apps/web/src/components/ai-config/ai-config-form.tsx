@@ -3,13 +3,18 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   type AiConfig,
+  BOOKING_BUFFER_MAX_MINUTES,
+  BOOKING_MODES,
+  BookingModeSchema,
   DayHoursSchema,
+  HttpUrlSchema,
   LANGUAGE_CODES,
   LANGUAGE_LABELS,
   LLM_MODELS,
   LanguageCodeSchema,
   LlmModelSchema,
   TONES_OF_VOICE,
+  TimeOfDaySchema,
   ToneOfVoiceSchema,
   WEEKDAYS,
   type Weekday,
@@ -41,6 +46,23 @@ import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 
 const AiConfigFormSchema = z.object({
+  bookingMode: BookingModeSchema,
+  bookingBufferMinutes: z
+    .number({ error: 'Enter minutes' })
+    .int({ error: 'Whole minutes only' })
+    .min(0)
+    .max(BOOKING_BUFFER_MAX_MINUTES, {
+      error: `Maximum ${String(BOOKING_BUFFER_MAX_MINUTES)} minutes`,
+    }),
+  checkInTime: TimeOfDaySchema,
+  checkOutTime: TimeOfDaySchema,
+  businessAddress: z.string().trim().max(300),
+  googleMapsUrl: z
+    .string()
+    .trim()
+    .refine((v) => v === '' || HttpUrlSchema.safeParse(v).success, {
+      error: 'Enter a valid http(s) link',
+    }),
   personaName: z.string().trim().min(1, { error: 'Give your assistant a name' }).max(60),
   toneOfVoice: ToneOfVoiceSchema,
   supportedLanguages: z.array(LanguageCodeSchema).min(1, { error: 'Select at least one language' }),
@@ -73,6 +95,12 @@ function toFormValues(config: AiConfig): AiConfigFormValues {
     llmModel: llmModel.success ? llmModel.data : 'gpt-4o-mini',
     monthlyTokenBudget: config.monthlyTokenBudget,
     businessHours: config.businessHours,
+    bookingMode: config.bookingMode,
+    bookingBufferMinutes: config.bookingBufferMinutes,
+    checkInTime: config.checkInTime,
+    checkOutTime: config.checkOutTime,
+    businessAddress: config.businessAddress ?? '',
+    googleMapsUrl: config.googleMapsUrl ?? '',
   };
 }
 
@@ -95,6 +123,7 @@ export function AiConfigForm({
   });
   const { errors, isDirty } = form.formState;
   const readOnly = !canManage || update.isPending;
+  const bookingMode = form.watch('bookingMode');
 
   const onSubmit = (values: AiConfigFormValues) => {
     update.mutate(
@@ -103,6 +132,8 @@ export function AiConfigForm({
         systemPromptOverride:
           values.systemPromptOverride.trim() === '' ? null : values.systemPromptOverride,
         fallbackMessage: values.fallbackMessage.trim() === '' ? null : values.fallbackMessage,
+        businessAddress: values.businessAddress === '' ? null : values.businessAddress,
+        googleMapsUrl: values.googleMapsUrl === '' ? null : values.googleMapsUrl,
       },
       {
         onSuccess: () => {
@@ -297,6 +328,113 @@ export function AiConfigForm({
                 </div>
               );
             })}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>{t.aiConfig.bookingTitle}</CardTitle>
+            <CardDescription>{t.aiConfig.bookingDescription}</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormField id="bookingMode" label={t.aiConfig.bookingMode}>
+                <Controller
+                  control={form.control}
+                  name="bookingMode"
+                  render={({ field }) => (
+                    <Select value={field.value} onValueChange={field.onChange} disabled={readOnly}>
+                      <SelectTrigger id="bookingMode">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {BOOKING_MODES.map((m) => (
+                          <SelectItem key={m} value={m}>
+                            {t.aiConfig.bookingModes[m]}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
+              </FormField>
+              {bookingMode === 'MULTI_DAY' ? (
+                <div className="grid grid-cols-2 gap-4">
+                  <FormField
+                    id="checkInTime"
+                    label={t.aiConfig.checkInTime}
+                    error={errors.checkInTime?.message}
+                  >
+                    <Input
+                      {...fieldA11y('checkInTime', errors.checkInTime?.message)}
+                      type="time"
+                      disabled={readOnly}
+                      {...form.register('checkInTime')}
+                    />
+                  </FormField>
+                  <FormField
+                    id="checkOutTime"
+                    label={t.aiConfig.checkOutTime}
+                    error={errors.checkOutTime?.message}
+                  >
+                    <Input
+                      {...fieldA11y('checkOutTime', errors.checkOutTime?.message)}
+                      type="time"
+                      disabled={readOnly}
+                      {...form.register('checkOutTime')}
+                    />
+                  </FormField>
+                </div>
+              ) : (
+                <FormField
+                  id="bookingBufferMinutes"
+                  label={t.aiConfig.bufferMinutes}
+                  error={errors.bookingBufferMinutes?.message}
+                  description={t.aiConfig.bufferHint}
+                >
+                  <Input
+                    {...fieldA11y('bookingBufferMinutes', errors.bookingBufferMinutes?.message)}
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={BOOKING_BUFFER_MAX_MINUTES}
+                    step={5}
+                    disabled={readOnly}
+                    {...form.register('bookingBufferMinutes', { valueAsNumber: true })}
+                  />
+                </FormField>
+              )}
+            </div>
+            <FormField
+              id="businessAddress"
+              label={t.aiConfig.businessAddress}
+              error={errors.businessAddress?.message}
+              description={t.aiConfig.businessAddressHint}
+            >
+              <Input
+                {...fieldA11y('businessAddress', errors.businessAddress?.message)}
+                disabled={readOnly}
+                {...form.register('businessAddress')}
+              />
+            </FormField>
+            <FormField
+              id="googleMapsUrl"
+              label={t.aiConfig.googleMapsUrl}
+              error={errors.googleMapsUrl === undefined ? undefined : t.aiConfig.invalidMapsUrl}
+              description={t.aiConfig.googleMapsUrlHint}
+            >
+              <Input
+                {...fieldA11y(
+                  'googleMapsUrl',
+                  errors.googleMapsUrl === undefined ? undefined : t.aiConfig.invalidMapsUrl,
+                )}
+                type="url"
+                inputMode="url"
+                placeholder="https://maps.google.com/?q=…"
+                disabled={readOnly}
+                {...form.register('googleMapsUrl')}
+              />
+            </FormField>
           </CardContent>
         </Card>
 
