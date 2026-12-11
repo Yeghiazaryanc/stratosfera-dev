@@ -18,13 +18,14 @@ B2B Multi-Tenant AI Administrator for service businesses:
 - **Booking Consistency:** Postgres GiST exclusion constraint (`excl_bookings_no_overlap`) prevents concurrent slot collisions before creating Google Calendar events.
 - **Auth:** HttpOnly/Secure/SameSite cookies + JWT access token (short TTL) + Refresh Token Rotation with reuse detection (`familyId`).
 
-## 3. Open Assumptions (Pending Client Confirmation)
-- **Languages:** Assumed HY + RU + EN support (`vector(1536)` + `pg_trgm` hybrid search). Waiting on Karen's confirmation.
-- **Vision / Media:** `Message` schema supports `IMAGE | AUDIO | DOCUMENT` and `mediaMetadata`, with `AiConfig.visionEnabled = false` by default. Waiting on Karen's confirmation.
+## 3. Language & Media Decisions
+- **Languages (decided, Phase 1):** HY + RU + EN. Armenian is understood in both Armenian script and Latin transliteration (e.g. "barev, vaxy tex ka?", "gner@ inchqan en?"); the AI always replies in the customer's language, and translit customers get clean Armenian script (unless `AiConfig.systemPromptOverride` says otherwise). Detection heuristic lives in `apps/api/src/modules/ai/language.ts`; prompt rules in `prompt-builder.ts`. RAG keeps `vector(1536)` + `pg_trgm` hybrid search for Phase 2.
+- **Vision / Audio (decided, Phase 1):** pluggable `MediaPreprocessor` with per-kind `MediaAdapter`s (`IMAGE | AUDIO | DOCUMENT`). With `AiConfig.visionEnabled = false` (default) or no adapter registered, media gets a polite configurable fallback and the LLM is not called. Vision (Phase 2) and Whisper (Phase 4) adapters plug in with zero core rewrites.
+- **LLM:** pluggable `LlmProvider` — `OpenAiLlmProvider` (native fetch, 20s timeout, USD-micros pricing) or deterministic `MockLlmProvider` when `OPENAI_API_KEY` is unset / `LLM_PROVIDER=mock`.
 
 ## 4. Delivery Roadmap & Status
 - [x] **Phase 0:** Monorepo, Docker (PG+pgvector, Redis), Prisma Schema + RLS + Isolation Test, API/Web skeletons, Quality Gate & CI. _(verified green 2026-12-11; `Booking.startAt/endAt` are `timestamptz(3)` so `excl_bookings_no_overlap` can index `tstzrange`; `stratosfera_migrator` is `BYPASSRLS` so `resolve_channel_tenant` works under FORCE RLS)_
-- [ ] **Phase 1:** Auth (JWT + Refresh Rotation), Multi-Tenant Workspace RBAC, AI Tone & Services CRUD, Live Test Chat Sandbox.
+- [x] **Phase 1:** Auth (JWT + Refresh Rotation), Multi-Tenant Workspace RBAC, AI Tone & Services CRUD, Live Test Chat Sandbox. _(verified green 2026-12-11; refresh rotation row-locked with `SELECT … FOR UPDATE` + web single-flight refresh; sandbox send runs in 3 phases with no TX held across the LLM call; demo seed `pnpm --filter @stratosfera/db seed:demo` → `demo@stratosfera.io` / `DemoPass123!`)_
 - [ ] **Phase 2:** Knowledge Base upload (R2/S3 presigned URLs), chunking worker, pgvector hybrid retrieval.
 - [ ] **Phase 3:** Google Calendar OAuth (encrypted tokens), availability engine, atomic booking tool-calling.
 - [ ] **Phase 4:** Meta Webhooks (WhatsApp + Instagram), BullMQ debounce pipeline, Inbox SSE/WebSocket + Human Takeover.

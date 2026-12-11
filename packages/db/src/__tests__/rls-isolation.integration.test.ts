@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { disconnectPrisma, prisma } from '../client';
-import { withTenantContext } from '../tenant-context';
+import { runInDbContext, withTenantContext } from '../tenant-context';
 
 /**
  * Runs against DATABASE_URL (stratosfera_app: NOSUPERUSER, NOBYPASSRLS).
@@ -214,5 +214,12 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
       }),
     );
     expect(adjacent.tenantId).toBe(tenantA.id);
+  });
+
+  it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {
+    const attempt = runInDbContext(prisma, 'app.current_tenant_id', "x' OR '1'='1", (tx) =>
+      tx.contact.count(),
+    );
+    await expect(attempt).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   });
 });

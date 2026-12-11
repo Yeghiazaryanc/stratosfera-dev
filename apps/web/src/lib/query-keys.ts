@@ -1,0 +1,8 @@
+export const queryKeys = {
+  me: ['me'] as const,
+  workspace: ['workspace'] as const,
+  aiConfig: ['ai-config'] as const,
+  services: ['services'] as const,
+  sandboxConversations: ['sandbox', 'conversations'] as const,
+  sandboxMessages: (id: string) => ['sandbox', 'messages', id] as const,
+};

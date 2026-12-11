@@ -1,0 +1,136 @@
+import { randomUUID } from 'node:crypto';
+import { disconnectPrisma, prisma, withTenantContext } from '@stratosfera/db';
+import { AUTH_COOKIE, type MemberRole, MeResponseSchema } from '@stratosfera/shared';
+import { hashPassword } from '@stratosfera/shared/server';
+import type { Express } from 'express';
+import request from 'supertest';
+import { type AppDeps, createApp } from '../../app';
+import { createLogger } from '../../lib/logger';
+import type { RateLimiter } from '../../lib/rate-limiter';
+import { createMediaPreprocessor } from '../../modules/ai/media-preprocessor';
+import { MockLlmProvider } from '../../modules/ai/mock-provider';
+
+export const TEST_ACCESS_SECRET = new TextEncoder().encode(
+  'test-secret-test-secret-test-secret-0123',
+);
+export const TEST_PASSWORD = 'Sup3rSecret!pass';
+
+/** In-process fixed-window limiter (same contract as the Redis one). */
+export function createMemoryRateLimiter(): RateLimiter {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return {
+    hit(key, limit, windowSec) {
+      const nowMs = Date.now();
+      const bucket = buckets.get(key);
+      const current =
+        bucket === undefined || bucket.resetAt <= nowMs
+          ? { count: 0, resetAt: nowMs + windowSec * 1000 }
+          : bucket;
+      current.count += 1;
+      buckets.set(key, current);
+      return Promise.resolve({
+        allowed: current.count <= limit,
+        count: current.count,
+        retryAfterSec: Math.ceil((current.resetAt - nowMs) / 1000),
+      });
+    },
+  };
+}
+
+export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
+  return createApp({
+    logger: createLogger({ level: 'silent' }),
+    checks: { postgres: () => Promise.resolve(), redis: () => Promise.resolve() },
+    webOrigin: 'http://localhost:3000',
+    accessSecret: TEST_ACCESS_SECRET,
+    secureCookies: false,
+    rateLimiter: createMemoryRateLimiter(),
+    rateLimits: {
+      auth: { limit: 1_000, windowSec: 900 },
+      sandboxMessages: { limit: 1_000, windowSec: 300 },
+    },
+    llmProvider: new MockLlmProvider(),
+    mediaPreprocessor: createMediaPreprocessor(),
+    ...overrides,
+  });
+}
+
+/** Tracks everything a suite creates so it can be removed afterwards. */
+export class TestFixtures {
+  private readonly tenantIds = new Set<string>();
+  private readonly emails = new Set<string>();
+
+  uniqueEmail(label: string): string {
+    const email = `${label}-${randomUUID()}@test.stratosfera.dev`;
+    this.emails.add(email);
+    return email;
+  }
+
+  trackTenant(id: string): void {
+    this.tenantIds.add(id);
+  }
+
+  /** Registers a workspace through the API; returns a cookie-carrying agent. */
+  async registerOwner(app: Express, label: string) {
+    const agent = request.agent(app);
+    const email = this.uniqueEmail(label);
+    const res = await agent.post('/api/v1/auth/register').send({
+      workspaceName: `Test ${label}`,
+      fullName: `Owner ${label}`,
+      email,
+      password: TEST_PASSWORD,
+    });
+    if (res.status !== 201) {
+      throw new Error(`register failed: ${String(res.status)} ${JSON.stringify(res.body)}`);
+    }
+    const me = MeResponseSchema.parse(res.body);
+    this.trackTenant(me.tenant.id);
+    return { agent, me, email, res };
+  }
+
+  /** Adds a member with `role` to an existing tenant and logs them in. */
+  async addMemberAndLogin(app: Express, tenantId: string, role: MemberRole, label: string) {
+    const email = this.uniqueEmail(label);
+    const passwordHash = await hashPassword(TEST_PASSWORD);
+    await withTenantContext(tenantId, async (tx) => {
+      const user = await tx.user.create({
+        data: { email, passwordHash, fullName: `${role} ${label}` },
+      });
+      await tx.tenantMember.create({ data: { tenantId, userId: user.id, role } });
+    });
+    const agent = request.agent(app);
+    const res = await agent.post('/api/v1/auth/login').send({ email, password: TEST_PASSWORD });
+    if (res.status !== 200) {
+      throw new Error(`login failed: ${String(res.status)} ${JSON.stringify(res.body)}`);
+    }
+    return { agent, me: MeResponseSchema.parse(res.body) };
+  }
+
+  async cleanup(): Promise<void> {
+    for (const id of this.tenantIds) {
+      await withTenantContext(id, (tx) => tx.tenant.deleteMany({ where: { id } }));
+    }
+    // users / refresh_tokens are global tables (no RLS); refresh tokens cascade.
+    await prisma.user.deleteMany({ where: { email: { in: [...this.emails] } } });
+    await disconnectPrisma();
+  }
+}
+
+/** Extracts a cookie value from a response's Set-Cookie headers. */
+export function getSetCookie(res: request.Response, name: string): string | undefined {
+  const raw: unknown = res.headers['set-cookie'];
+  const headers = Array.isArray(raw) ? raw.filter((h): h is string => typeof h === 'string') : [];
+  for (const header of headers) {
+    const [pair] = header.split(';');
+    if (pair?.startsWith(`${name}=`)) return decodeURIComponent(pair.slice(name.length + 1));
+  }
+  return undefined;
+}
+
+export function getSetCookieHeader(res: request.Response, name: string): string | undefined {
+  const raw: unknown = res.headers['set-cookie'];
+  const headers = Array.isArray(raw) ? raw.filter((h): h is string => typeof h === 'string') : [];
+  return headers.find((h) => h.startsWith(`${name}=`));
+}
+
+export { AUTH_COOKIE };

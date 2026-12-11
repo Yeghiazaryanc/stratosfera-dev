@@ -1,0 +1,72 @@
+import { AppError } from '@stratosfera/shared';
+import type { Redis } from 'ioredis';
+
+export interface RateLimitResult {
+  allowed: boolean;
+  count: number;
+  retryAfterSec: number;
+}
+
+export interface RateLimiter {
+  /** Records one hit for `key` in a fixed window of `windowSec` seconds. */
+  hit(key: string, limit: number, windowSec: number): Promise<RateLimitResult>;
+}
+
+export interface RateLimitRule {
+  limit: number;
+  windowSec: number;
+}
+
+export interface RateLimitConfig {
+  /** POST /auth/login + /auth/register, per client IP. */
+  auth: RateLimitRule;
+  /** POST /sandbox/conversations/:id/messages, per tenant. */
+  sandboxMessages: RateLimitRule;
+}
+
+export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
+  auth: { limit: 10, windowSec: 15 * 60 },
+  sandboxMessages: { limit: 30, windowSec: 5 * 60 },
+};
+
+/**
+ * Fixed-window limiter on Redis. INCR + `EXPIRE ... NX` run atomically in one
+ * MULTI, so every key always carries a TTL (never an orphaned counter).
+ * Fails closed: if Redis is unavailable the request is rejected with 503.
+ */
+export function createRedisRateLimiter(redis: Redis, keyPrefix = 'rl'): RateLimiter {
+  return {
+    async hit(key, limit, windowSec) {
+      const fullKey = `${keyPrefix}:${key}`;
+      let results: [Error | null, unknown][] | null;
+      try {
+        results = await redis
+          .multi()
+          .incr(fullKey)
+          .expire(fullKey, windowSec, 'NX')
+          .ttl(fullKey)
+          .exec();
+      } catch (err: unknown) {
+        throw new AppError('SERVICE_UNAVAILABLE', 'Service temporarily unavailable', {
+          cause: err,
+        });
+      }
+      if (results === null) {
+        throw new AppError('SERVICE_UNAVAILABLE', 'Service temporarily unavailable');
+      }
+      const failed = results.find(([err]) => err !== null);
+      if (failed?.[0]) {
+        throw new AppError('SERVICE_UNAVAILABLE', 'Service temporarily unavailable', {
+          cause: failed[0],
+        });
+      }
+      const count = Number(results[0]?.[1]);
+      const ttl = Number(results[2]?.[1]);
+      return {
+        allowed: count <= limit,
+        count,
+        retryAfterSec: ttl > 0 ? ttl : windowSec,
+      };
+    },
+  };
+}

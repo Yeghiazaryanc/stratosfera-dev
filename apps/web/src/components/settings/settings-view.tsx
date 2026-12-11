@@ -1,0 +1,215 @@
+'use client';
+
+import { zodResolver } from '@hookform/resolvers/zod';
+import {
+  COMMON_TIMEZONES,
+  LANGUAGE_CODES,
+  LANGUAGE_LABELS,
+  LanguageCodeSchema,
+  SUPPORTED_CURRENCIES,
+  SupportedCurrencySchema,
+  TimezoneSchema,
+  type Workspace,
+} from '@stratosfera/shared';
+import { Loader2Icon } from 'lucide-react';
+import { useMemo } from 'react';
+import { Controller, useForm } from 'react-hook-form';
+import { toast } from 'sonner';
+import { z } from 'zod';
+import { ErrorState, PageHeader } from '@/components/async-states';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { FormField, fieldA11y } from '@/components/ui/form-field';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { useCanManage } from '@/hooks/use-session';
+import { useUpdateWorkspace, useWorkspace } from '@/hooks/use-workspace';
+import { errorMessage } from '@/lib/api-client';
+
+const SettingsFormSchema = z.object({
+  name: z.string().trim().min(2, { error: 'Name is too short' }).max(80),
+  timezone: TimezoneSchema,
+  currency: SupportedCurrencySchema,
+  defaultLanguage: LanguageCodeSchema,
+});
+type SettingsFormValues = z.infer<typeof SettingsFormSchema>;
+
+function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManage: boolean }) {
+  const update = useUpdateWorkspace();
+  const values = useMemo<SettingsFormValues>(
+    () => ({
+      name: workspace.name,
+      timezone: workspace.timezone,
+      currency: workspace.currency,
+      defaultLanguage: workspace.defaultLanguage,
+    }),
+    [workspace],
+  );
+  const form = useForm<SettingsFormValues>({ resolver: zodResolver(SettingsFormSchema), values });
+  const { errors, isDirty } = form.formState;
+  const readOnly = !canManage || update.isPending;
+  const timezones: readonly string[] = COMMON_TIMEZONES.some((tz) => tz === workspace.timezone)
+    ? COMMON_TIMEZONES
+    : [workspace.timezone, ...COMMON_TIMEZONES];
+
+  const onSubmit = (v: SettingsFormValues) => {
+    update.mutate(v, {
+      onSuccess: () => toast.success('Workspace settings saved'),
+      onError: (err) => toast.error('Could not save', { description: errorMessage(err) }),
+    });
+  };
+
+  return (
+    <Card className="max-w-2xl">
+      <CardHeader>
+        <CardTitle>Workspace</CardTitle>
+        <CardDescription>
+          Address: <span className="font-mono">{workspace.slug}</span>
+        </CardDescription>
+      </CardHeader>
+      <form
+        noValidate
+        onSubmit={(e) => {
+          void form.handleSubmit(onSubmit)(e);
+        }}
+      >
+        <CardContent className="grid gap-4">
+          <FormField id="ws-name" label="Business name" error={errors.name?.message}>
+            <Input
+              {...fieldA11y('ws-name', errors.name?.message)}
+              disabled={readOnly}
+              {...form.register('name')}
+            />
+          </FormField>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <FormField id="ws-timezone" label="Timezone" error={errors.timezone?.message}>
+              <Controller
+                control={form.control}
+                name="timezone"
+                render={({ field }) => (
+                  <Select value={field.value} onValueChange={field.onChange} disabled={readOnly}>
+                    <SelectTrigger id="ws-timezone">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {timezones.map((tz) => (
+                        <SelectItem key={tz} value={tz}>
+                          {tz}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </FormField>
+            <FormField id="ws-currency" label="Currency" error={errors.currency?.message}>
+              <Controller
+                control={form.control}
+                name="currency"
+                render={({ field }) => (
+                  <Select value={field.value} onValueChange={field.onChange} disabled={readOnly}>
+                    <SelectTrigger id="ws-currency">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {SUPPORTED_CURRENCIES.map((c) => (
+                        <SelectItem key={c} value={c}>
+                          {c}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </FormField>
+            <FormField
+              id="ws-language"
+              label="Default language"
+              error={errors.defaultLanguage?.message}
+            >
+              <Controller
+                control={form.control}
+                name="defaultLanguage"
+                render={({ field }) => (
+                  <Select value={field.value} onValueChange={field.onChange} disabled={readOnly}>
+                    <SelectTrigger id="ws-language">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {LANGUAGE_CODES.map((l) => (
+                        <SelectItem key={l} value={l}>
+                          {LANGUAGE_LABELS[l]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </FormField>
+          </div>
+        </CardContent>
+        <CardFooter className="mt-6 justify-end gap-2">
+          {canManage ? (
+            <>
+              <Button
+                variant="outline"
+                disabled={!isDirty || update.isPending}
+                onClick={() => {
+                  form.reset(values);
+                }}
+              >
+                Discard
+              </Button>
+              <Button type="submit" disabled={!isDirty || update.isPending}>
+                {update.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
+                {update.isPending ? 'Saving…' : 'Save changes'}
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Only owners and admins can change workspace settings.
+            </p>
+          )}
+        </CardFooter>
+      </form>
+    </Card>
+  );
+}
+
+export function SettingsView() {
+  const workspace = useWorkspace();
+  const canManage = useCanManage();
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Workspace Settings"
+        description="Business details used across the AI, pricing and analytics."
+      />
+      {workspace.isPending ? (
+        <Skeleton className="h-72 max-w-2xl rounded-xl" aria-busy="true" />
+      ) : workspace.isError ? (
+        <ErrorState
+          error={workspace.error}
+          onRetry={() => void workspace.refetch()}
+          retrying={workspace.isFetching}
+        />
+      ) : (
+        <SettingsForm workspace={workspace.data} canManage={canManage} />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,95 @@
+import type { AiConfigRow, MessageRow, Prisma, ServiceRow, TenantRow } from '@stratosfera/db';
+import {
+  type AiConfig,
+  AiConfigSchema,
+  DEFAULT_BUSINESS_HOURS,
+  type MessageDto,
+  MessageSchema,
+  type ServiceDto,
+  ServiceSchema,
+  type Workspace,
+  WorkspaceSchema,
+} from '@stratosfera/shared';
+
+/**
+ * Row → DTO mappers. DB columns typed as plain strings (currency, tone,
+ * languages) are validated against the shared contract here, so a corrupt row
+ * surfaces as a logged 500 instead of leaking malformed data to clients.
+ */
+export function toWorkspaceDto(tenant: TenantRow): Workspace {
+  return WorkspaceSchema.parse({
+    id: tenant.id,
+    name: tenant.name,
+    slug: tenant.slug,
+    timezone: tenant.timezone,
+    currency: tenant.currency,
+    defaultLanguage: tenant.defaultLanguage,
+    status: tenant.status,
+  });
+}
+
+export function toAiConfigDto(row: AiConfigRow): AiConfig {
+  return AiConfigSchema.parse({
+    personaName: row.personaName,
+    toneOfVoice: row.toneOfVoice,
+    systemPromptOverride: row.systemPromptOverride,
+    supportedLanguages: row.supportedLanguages,
+    businessHours: row.businessHours,
+    fallbackMessage: row.fallbackMessage,
+    visionEnabled: row.visionEnabled,
+    llmModel: row.llmModel,
+    temperature: row.temperature,
+    maxTokensPerReply: row.maxTokensPerReply,
+    monthlyTokenBudget: row.monthlyTokenBudget,
+    updatedAt: row.updatedAt.toISOString(),
+  });
+}
+
+export function toServiceDto(row: ServiceRow): ServiceDto {
+  return ServiceSchema.parse({
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    durationMinutes: row.durationMinutes,
+    priceMinor: row.priceMinor,
+    currency: row.currency,
+    isActive: row.isActive,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  });
+}
+
+export function toMessageDto(row: MessageRow): MessageDto {
+  return MessageSchema.parse({
+    id: row.id,
+    conversationId: row.conversationId,
+    senderType: row.senderType,
+    contentType: row.contentType,
+    body: row.body,
+    isAfterHours: row.isAfterHours,
+    correlationId: row.correlationId,
+    createdAt: row.createdAt.toISOString(),
+  });
+}
+
+/** Default AI configuration for a new workspace. */
+export function defaultAiConfigData(tenantId: string): Prisma.AiConfigUncheckedCreateInput {
+  return {
+    tenantId,
+    supportedLanguages: ['hy', 'ru', 'en'],
+    visionEnabled: false,
+    businessHours: DEFAULT_BUSINESS_HOURS,
+  };
+}
+
+/** Loads the tenant's AI config, creating the default row if it is missing. */
+export async function ensureAiConfig(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+): Promise<AiConfigRow> {
+  return tx.aiConfig.upsert({
+    where: { tenantId },
+    create: defaultAiConfigData(tenantId),
+    update: {},
+  });
+}
