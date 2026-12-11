@@ -108,7 +108,7 @@ export function ServicesView() {
         description="Your catalog is the single source of truth for every price and duration the AI quotes."
         actions={
           canManage ? (
-            <Button onClick={openCreate}>
+            <Button className="w-full sm:w-auto" onClick={openCreate}>
               <PlusIcon aria-hidden="true" /> Add service
             </Button>
           ) : undefined
