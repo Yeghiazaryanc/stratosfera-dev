@@ -46,6 +46,7 @@ function input(
       businessHours: HOURS,
       isAfterHours: false,
       fallbackMessage: null,
+      knowledgeChunks: [],
       ...overrides,
     },
   };
@@ -115,6 +116,7 @@ describe('buildSystemPrompt', () => {
     businessHours: HOURS,
     isAfterHours: false,
     services: SERVICES,
+    knowledgeChunks: [],
   } as const;
 
   it('includes translit/language rules, the exact catalog and no-hallucination rules', () => {

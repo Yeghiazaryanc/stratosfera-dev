@@ -7,8 +7,14 @@
  * through withTenantContext, so RLS is exercised, never bypassed. Fixed UUIDs
  * make every row upsertable; re-running resets the demo data to this state.
  */
-import type { Prisma } from '@prisma/client';
-import { type BusinessHours, BusinessHoursSchema } from '@stratosfera/shared';
+import { createHash } from 'node:crypto';
+import { Prisma } from '@prisma/client';
+import {
+  type BusinessHours,
+  BusinessHoursSchema,
+  hashEmbedding,
+  toPgVectorLiteral,
+} from '@stratosfera/shared';
 import { hashPassword } from '@stratosfera/shared/server';
 import { disconnectPrisma } from './client';
 import { withTenantContext } from './tenant-context';
@@ -98,6 +104,114 @@ const AI_CONFIG = {
   systemPromptOverride: null,
 } satisfies Omit<Prisma.AiConfigUncheckedCreateInput, 'tenantId'>;
 
+interface DemoKnowledgeSource {
+  id: string;
+  title: string;
+  /** Pre-split Q&A chunks (HY / RU / EN), embedded with the deterministic mock embedder. */
+  chunks: readonly string[];
+}
+
+/**
+ * READY out of the box: chunks + mock embeddings are written directly, so RAG
+ * works in the sandbox without a worker or an OpenAI key. (With OPENAI_API_KEY
+ * set, add your own sources through the UI — they are embedded by OpenAI.)
+ */
+const DEMO_KNOWLEDGE: readonly DemoKnowledgeSource[] = [
+  {
+    id: '6f1d2b7e-0101-4c3e-9d8a-a0b1c2d3e4f5',
+    title: 'Աշխատանքային կանոններ և կայանատեղի / Studio Policies & Parking',
+    chunks: [
+      [
+        'Կայանատեղի / Parking / Парковка',
+        'Հ: Կայանատեղի ունե՞ք։',
+        'Պ: Այո, անվճար կայանատեղի կա ստուդիայի բակում՝ Աբովյան 12 հասցեում, մինչև 2 ժամ։',
+        'Q: Do you have parking?',
+        'A: Yes — free parking is available in the courtyard behind the studio at 12 Abovyan St. for up to 2 hours.',
+        'В: Есть ли парковка?',
+        'О: Да, бесплатная парковка во дворе студии (ул. Абовяна 12), до 2 часов.',
+      ].join('\n'),
+      [
+        'Ուշացում և չեղարկում / Late arrival & cancellation / Опоздание и отмена',
+        'Հ: Ի՞նչ անել, եթե ուշանում եմ։',
+        'Պ: Խնդրում ենք զգուշացնել։ 15 րոպեից ավելի ուշացման դեպքում այցը կարող է տեղափոխվել։ Չեղարկեք առնվազն 24 ժամ առաջ։',
+        'Q: What if I am late or need to cancel?',
+        'A: Please let us know. If you are more than 15 minutes late we may need to reschedule. Cancel at least 24 hours in advance.',
+        'В: Что если я опаздываю или хочу отменить запись?',
+        'О: Предупредите нас. При опоздании более 15 минут визит может быть перенесён. Отменяйте запись минимум за 24 часа.',
+      ].join('\n'),
+      [
+        'Վճարում / Payment / Оплата',
+        'Հ: Ինչպե՞ս կարող եմ վճարել։',
+        'Պ: Ընդունում ենք կանխիկ, բանկային քարտեր և Idram։',
+        'Q: How can I pay?',
+        'A: We accept cash, bank cards and Idram.',
+        'В: Как можно оплатить?',
+        'О: Принимаем наличные, банковские карты и Idram.',
+      ].join('\n'),
+    ],
+  },
+  {
+    id: '6f1d2b7e-0102-4c3e-9d8a-a0b1c2d3e4f5',
+    title: 'Մազերի ներկման նախապատրաստում / Coloring FAQ',
+    chunks: [
+      [
+        'Ներկումից առաջ / Before coloring / Перед окрашиванием',
+        'Հ: Պե՞տք է լվանալ մազերը ներկումից առաջ։',
+        'Պ: Ոչ, խորհուրդ ենք տալիս գալ 1–2 օր չլվացված մազերով, որպեսզի գլխամաշկը պաշտպանված լինի։',
+        'Q: Should I wash my hair before coloring?',
+        'A: No — please come with hair unwashed for 1–2 days; natural oils protect your scalp.',
+        'В: Нужно ли мыть голову перед окрашиванием?',
+        'О: Нет, приходите с волосами, немытыми 1–2 дня, — это защищает кожу головы.',
+      ].join('\n'),
+      [
+        'Ալերգիայի թեստ / Allergy patch test / Тест на аллергию',
+        'Հ: Պե՞տք է ալերգիայի թեստ։',
+        'Պ: Առաջին ներկման դեպքում անվճար թեստ ենք անում 48 ժամ առաջ։',
+        'Q: Do I need an allergy patch test?',
+        'A: For your first coloring we do a free patch test 48 hours before the appointment.',
+        'В: Нужен ли тест на аллергию?',
+        'О: Перед первым окрашиванием мы бесплатно делаем тест за 48 часов.',
+      ].join('\n'),
+      [
+        'Խնամք ներկումից հետո / Aftercare / Уход после окрашивания',
+        'Պ: Մի լվացեք մազերը 48 ժամ և օգտագործեք առանց սուլֆատի շամպուն։',
+        'A: Avoid washing your hair for 48 hours and use a sulfate-free shampoo to keep the color vibrant.',
+        'О: Не мойте голову 48 часов и используйте шампунь без сульфатов.',
+      ].join('\n'),
+    ],
+  },
+];
+
+async function seedKnowledge(tx: Prisma.TransactionClient): Promise<number> {
+  let total = 0;
+  for (const source of DEMO_KNOWLEDGE) {
+    const contentHash = createHash('sha256').update(source.chunks.join('\n\n')).digest('hex');
+    const data = {
+      title: source.title,
+      type: 'FAQ',
+      status: 'READY',
+      storageKey: null,
+      contentHash,
+      errorMessage: null,
+    } as const;
+    await tx.knowledgeSource.upsert({
+      where: { id: source.id },
+      create: { id: source.id, tenantId: DEMO_TENANT_ID, ...data },
+      update: data,
+    });
+    await tx.knowledgeChunk.deleteMany({ where: { sourceId: source.id } });
+    const rows = source.chunks.map(
+      (content, index) =>
+        Prisma.sql`(gen_random_uuid(), ${DEMO_TENANT_ID}::uuid, ${source.id}::uuid, ${index}, ${content}, ${Math.ceil(content.length / 4)}, ${toPgVectorLiteral(hashEmbedding(content))}::vector(1536))`,
+    );
+    await tx.$executeRaw`
+      INSERT INTO knowledge_chunks (id, tenant_id, source_id, chunk_index, content, token_count, embedding)
+      VALUES ${Prisma.join(rows)}`;
+    total += rows.length;
+  }
+  return total;
+}
+
 function log(line: string): void {
   process.stdout.write(`[seed:demo] ${line}\n`);
 }
@@ -155,6 +269,8 @@ export async function seedDemo(): Promise<void> {
       });
     }
 
+    const chunkCount = await seedKnowledge(tx);
+
     await tx.auditLog.create({
       data: {
         tenantId: DEMO_TENANT_ID,
@@ -162,13 +278,17 @@ export async function seedDemo(): Promise<void> {
         action: 'demo.seeded',
         resourceType: 'tenant',
         resourceId: DEMO_TENANT_ID,
-        metadata: { services: DEMO_SERVICES.length },
+        metadata: {
+          services: DEMO_SERVICES.length,
+          knowledgeSources: DEMO_KNOWLEDGE.length,
+          knowledgeChunks: chunkCount,
+        },
       },
     });
   });
 
   log(
-    `Aura Beauty Studio ready (tenant ${DEMO_TENANT_ID}, ${String(DEMO_SERVICES.length)} services)`,
+    `Aura Beauty Studio ready (tenant ${DEMO_TENANT_ID}, ${String(DEMO_SERVICES.length)} services, ${String(DEMO_KNOWLEDGE.length)} READY knowledge sources)`,
   );
   log(`Login: ${DEMO_OWNER_EMAIL} / ${DEMO_OWNER_PASSWORD}`);
 }

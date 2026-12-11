@@ -1,6 +1,9 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
+/* Class-based dark mode (next-themes sets `.dark` on <html>). */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans Armenian', sans-serif;
@@ -11,79 +14,150 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-subtle-foreground: var(--subtle-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-overlay: var(--overlay);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  /* Status pills */
+  --color-success-soft: var(--success-soft);
+  --color-success-soft-foreground: var(--success-soft-foreground);
+  --color-warning-soft: var(--warning-soft);
+  --color-warning-soft-foreground: var(--warning-soft-foreground);
+  --color-info-soft: var(--info-soft);
+  --color-info-soft-foreground: var(--info-soft-foreground);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-soft-foreground: var(--danger-soft-foreground);
+  /* Chat bubbles */
+  --color-bubble-ai: var(--bubble-ai);
+  --color-bubble-ai-foreground: var(--bubble-ai-foreground);
+  --color-bubble-ai-border: var(--bubble-ai-border);
+  --color-bubble-customer: var(--bubble-customer);
+  --color-bubble-customer-foreground: var(--bubble-customer-foreground);
+  /* Shell */
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 }
 
+/* ---- Light (default): Stratosfera Emerald / Teal ---- */
 :root {
   color-scheme: light;
   --radius: 0.625rem;
-  --background: oklch(0.985 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.488 0.217 264.4);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.52 0 0);
-  --accent: oklch(0.96 0.02 264);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.6 0.15 264);
-  --success: oklch(0.62 0.15 155);
-  --warning: oklch(0.75 0.16 70);
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #0d9488;
+  --primary-hover: #0f766e;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f172a;
+  --muted: #f1f5f9;
+  --muted-foreground: #64748b;
+  --subtle-foreground: #475569;
+  --accent: #f0fdfa;
+  --accent-foreground: #0f766e;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e2e8f0;
+  --input: #cbd5e1;
+  --ring: #0d9488;
+  --overlay: rgb(15 23 42 / 0.45);
+  --success: #10b981;
+  --warning: #d97706;
+  --success-soft: #ecfdf5;
+  --success-soft-foreground: #047857;
+  --warning-soft: #fffbeb;
+  --warning-soft-foreground: #b45309;
+  --info-soft: #eff6ff;
+  --info-soft-foreground: #1d4ed8;
+  --danger-soft: #fef2f2;
+  --danger-soft-foreground: #b91c1c;
+  --bubble-ai: #ecfdf5;
+  --bubble-ai-foreground: #0f172a;
+  --bubble-ai-border: #a7f3d0;
+  --bubble-customer: #f1f5f9;
+  --bubble-customer-foreground: #0f172a;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #475569;
+  --sidebar-accent: #f0fdfa;
+  --sidebar-accent-foreground: #0f766e;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.19 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.62 0.19 264);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.28 0.04 264);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 12%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0.15 264);
-  }
+/* ---- Dark ---- */
+.dark {
+  color-scheme: dark;
+  --background: #0b1120;
+  --foreground: #f8fafc;
+  --card: #111827;
+  --card-foreground: #f8fafc;
+  --popover: #162033;
+  --popover-foreground: #f8fafc;
+  --primary: #14b8a6;
+  --primary-hover: #2dd4bf;
+  --primary-foreground: #042f2e;
+  --secondary: #1e293b;
+  --secondary-foreground: #f8fafc;
+  --muted: #1e293b;
+  --muted-foreground: #94a3b8;
+  --subtle-foreground: #cbd5e1;
+  --accent: rgb(19 78 74 / 0.45);
+  --accent-foreground: #5eead4;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --border: #1e293b;
+  --input: #334155;
+  --ring: #14b8a6;
+  --overlay: rgb(2 6 23 / 0.7);
+  --success: #10b981;
+  --warning: #f59e0b;
+  --success-soft: rgb(6 78 59 / 0.4);
+  --success-soft-foreground: #6ee7b7;
+  --warning-soft: rgb(120 53 15 / 0.4);
+  --warning-soft-foreground: #fcd34d;
+  --info-soft: rgb(30 58 138 / 0.4);
+  --info-soft-foreground: #93c5fd;
+  --danger-soft: rgb(127 29 29 / 0.4);
+  --danger-soft-foreground: #fca5a5;
+  --bubble-ai: rgb(6 78 59 / 0.4);
+  --bubble-ai-foreground: #ecfdf5;
+  --bubble-ai-border: #065f46;
+  --bubble-customer: #1e293b;
+  --bubble-customer-foreground: #f8fafc;
+  --sidebar: #111827;
+  --sidebar-foreground: #cbd5e1;
+  --sidebar-accent: rgb(19 78 74 / 0.45);
+  --sidebar-accent-foreground: #5eead4;
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
   body {
-    @apply bg-background text-foreground;
+    @apply overflow-x-hidden bg-background text-foreground;
   }
 }

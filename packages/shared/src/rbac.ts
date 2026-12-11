@@ -7,7 +7,7 @@ export type MemberRole = z.infer<typeof MemberRoleSchema>;
 export const ALL_ROLES: readonly MemberRole[] = MEMBER_ROLES;
 export const MANAGER_ROLES: readonly MemberRole[] = ['OWNER', 'ADMIN'];
 
-/** Phase 1 permission matrix. */
+/** Permission matrix (Phase 1 + Phase 2 knowledge base). */
 export const PERMISSIONS = {
   'workspace:read': ALL_ROLES,
   'workspace:write': MANAGER_ROLES,
@@ -16,6 +16,8 @@ export const PERMISSIONS = {
   'services:read': ALL_ROLES,
   'services:write': MANAGER_ROLES,
   'sandbox:use': ALL_ROLES,
+  'knowledge:read': ALL_ROLES,
+  'knowledge:write': MANAGER_ROLES,
   'team:manage': MANAGER_ROLES,
 } as const satisfies Readonly<Record<string, readonly MemberRole[]>>;
 

@@ -19,6 +19,13 @@ export interface CatalogService {
   currency: SupportedCurrency;
 }
 
+/** A retrieved knowledge-base chunk (untrusted business reference data). */
+export interface KnowledgeSnippet {
+  sourceTitle: string;
+  content: string;
+  score: number;
+}
+
 /** Structured tenant context (used by deterministic providers; real LLMs read the system prompt). */
 export interface LlmTenantContext {
   businessName: string;
@@ -29,6 +36,8 @@ export interface LlmTenantContext {
   businessHours: BusinessHours;
   isAfterHours: boolean;
   fallbackMessage: string | null;
+  /** Hybrid-RAG hits, best first (empty when the KB has nothing relevant). */
+  knowledgeChunks: readonly KnowledgeSnippet[];
 }
 
 export interface LlmGenerateInput {

@@ -22,11 +22,14 @@ export interface RateLimitConfig {
   auth: RateLimitRule;
   /** POST /sandbox/conversations/:id/messages, per tenant. */
   sandboxMessages: RateLimitRule;
+  /** POST /knowledge/search, per tenant. */
+  knowledgeSearch: RateLimitRule;
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   auth: { limit: 10, windowSec: 15 * 60 },
   sandboxMessages: { limit: 30, windowSec: 5 * 60 },
+  knowledgeSearch: { limit: 60, windowSec: 5 * 60 },
 };
 
 /**

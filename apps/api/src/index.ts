@@ -4,15 +4,24 @@ import { createApp } from './app';
 import { loadApiEnv } from './config/env';
 import { createLogger, type Logger } from './lib/logger';
 import { createRedisRateLimiter } from './lib/rate-limiter';
-import { closeRedis, createRedisClient, pingRedis } from './lib/redis';
+import { closeRedis, createBullConnection, createRedisClient, pingRedis } from './lib/redis';
+import { createObjectStorage } from './lib/storage/factory';
 import { createMediaPreprocessor } from './modules/ai/media-preprocessor';
-import { createLlmProvider } from './modules/ai/provider-factory';
+import { createEmbeddingProvider, createLlmProvider } from './modules/ai/provider-factory';
+import { createIndexingQueue } from './modules/knowledge/indexing-queue';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const env = loadApiEnv();
 const logger = createLogger({ level: env.LOG_LEVEL });
 const redis = createRedisClient(env.REDIS_URL, logger);
+const queueConnection = createBullConnection(env.REDIS_URL, 'producer', logger);
+const accessSecret = new TextEncoder().encode(env.JWT_ACCESS_SECRET);
+const indexingQueue = createIndexingQueue({
+  connection: queueConnection,
+  prefix: env.BULLMQ_PREFIX,
+  logger,
+});
 
 const app = createApp({
   logger,
@@ -21,11 +30,14 @@ const app = createApp({
     redis: () => pingRedis(redis),
   },
   webOrigin: env.WEB_ORIGIN,
-  accessSecret: new TextEncoder().encode(env.JWT_ACCESS_SECRET),
+  accessSecret,
   secureCookies: env.NODE_ENV === 'production',
   rateLimiter: createRedisRateLimiter(redis),
   llmProvider: createLlmProvider(env, logger),
   mediaPreprocessor: createMediaPreprocessor(),
+  embeddingProvider: createEmbeddingProvider(env, logger),
+  objectStorage: createObjectStorage(env, logger, { uploadSecret: accessSecret }),
+  indexingQueue,
 });
 
 const server: Server = app.listen(env.PORT, () => {
@@ -69,7 +81,11 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
     failures.push(err);
   }
   // 2. Release DB pool and Redis regardless of step 1's outcome.
-  const cleanup = await Promise.allSettled([disconnectPrisma(), closeRedis(redis)]);
+  const cleanup = await Promise.allSettled([
+    disconnectPrisma(),
+    indexingQueue.close().then(() => closeRedis(queueConnection)),
+    closeRedis(redis),
+  ]);
   for (const result of cleanup) {
     if (result.status === 'rejected') failures.push(result.reason);
   }

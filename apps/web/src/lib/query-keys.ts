@@ -5,4 +5,6 @@ export const queryKeys = {
   services: ['services'] as const,
   sandboxConversations: ['sandbox', 'conversations'] as const,
   sandboxMessages: (id: string) => ['sandbox', 'messages', id] as const,
+  knowledgeSources: ['knowledge', 'sources'] as const,
+  knowledgeSource: (id: string) => ['knowledge', 'source', id] as const,
 };

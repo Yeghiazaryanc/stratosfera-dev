@@ -3,6 +3,13 @@ import { pinoHttp } from 'pino-http';
 import type { Logger } from '../lib/logger';
 import { CORRELATION_ID_HEADER } from './correlation-id';
 
+const UPLOAD_TOKEN_PATH = /(\/knowledge\/uploads\/)[^/?#]+/;
+
+/** Signed upload tokens are bearer credentials: never log them. */
+export function redactUrl(url: string): string {
+  return url.replace(UPLOAD_TOKEN_PATH, '$1[REDACTED]');
+}
+
 export function requestLoggerMiddleware(logger: Logger): RequestHandler {
   return pinoHttp({
     logger,
@@ -17,6 +24,12 @@ export function requestLoggerMiddleware(logger: Logger): RequestHandler {
       return id;
     },
     customProps: (req) => ({ correlationId: req.id }),
+    serializers: {
+      req: (req: { url?: unknown }) => {
+        if (typeof req.url === 'string') req.url = redactUrl(req.url);
+        return req;
+      },
+    },
     customLogLevel: (_req, res, err) => {
       if (err !== undefined || res.statusCode >= 500) return 'error';
       if (res.statusCode >= 400) return 'warn';

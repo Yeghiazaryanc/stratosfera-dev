@@ -1,8 +1,9 @@
-import { type LanguageCode, formatMinorCurrency } from '@stratosfera/shared';
+import { type LanguageCode, formatMinorCurrency, tokenizeForEmbedding } from '@stratosfera/shared';
 import { formatBusinessHours } from './format';
 import { detectLanguage, replyLanguage } from './language';
 import {
   type CatalogService,
+  type KnowledgeSnippet,
   type LlmGenerateInput,
   type LlmGenerateOutput,
   type LlmProvider,
@@ -138,7 +139,8 @@ type Phrase =
   | 'booking'
   | 'thanks'
   | 'help'
-  | 'afterHours';
+  | 'afterHours'
+  | 'knowledge';
 
 const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> = {
   hy: {
@@ -154,6 +156,7 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     help: 'Ինչո՞վ կարող եմ օգնել։ Կարող եմ պատմել մեր ծառայությունների, գների և աշխատանքային ժամերի մասին։',
     afterHours:
       'Այս պահին մենք փակ ենք, բայց աշխատանքային ժամերին անպայման կհաստատենք Ձեր հարցումը։',
+    knowledge: 'Մեր տեղեկատվության համաձայն՝',
   },
   ru: {
     greet: 'Здравствуйте! 😊',
@@ -167,6 +170,7 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     thanks: 'Спасибо, рада помочь!',
     help: 'Чем могу помочь? Могу рассказать об услугах, ценах и графике работы.',
     afterHours: 'Сейчас мы закрыты, но обязательно подтвердим ваш запрос в рабочее время.',
+    knowledge: 'По нашей информации:',
   },
   en: {
     greet: 'Hello! 😊',
@@ -180,6 +184,7 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     thanks: 'Thank you, happy to help!',
     help: 'How can I help? I can tell you about our services, prices and working hours.',
     afterHours: "We're closed right now, but we'll confirm your request during working hours.",
+    knowledge: 'According to our studio information:',
   },
 };
 
@@ -220,6 +225,52 @@ function matchServices(
   });
 }
 
+const KNOWLEDGE_EXCERPT_MAX_CHARS = 320;
+const STEM = 4;
+const QUESTION_LINE = /^(Q|Հ|В|Вопрос|Question)\s*:/u;
+const ANSWER_LINE = /^(A|Պ|О|Ответ|Answer)\s*:/u;
+
+function stems(text: string): Set<string> {
+  return new Set(
+    tokenizeForEmbedding(text)
+      .filter((t) => Array.from(t).length >= 3)
+      .map((t) => Array.from(t).slice(0, STEM).join('')),
+  );
+}
+
+/**
+ * Picks the passage of the top-ranked chunk that best overlaps the question
+ * (line / sentence granularity), so the demo reply quotes the relevant fact.
+ */
+export function selectKnowledgeExcerpt(question: string, chunk: KnowledgeSnippet): string | null {
+  const wanted = stems(question);
+  // Lines first (FAQ layouts); only over-long lines are split into sentences.
+  const passages = chunk.content
+    .split(/\n+/u)
+    .flatMap((line) =>
+      line.length > KNOWLEDGE_EXCERPT_MAX_CHARS ? line.split(/(?<=[.!?։])\s+/u) : [line],
+    )
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+  let best: { text: string; score: number } | null = null;
+  for (const [i, passage] of passages.entries()) {
+    let score = 0;
+    for (const stem of stems(passage)) if (wanted.has(stem)) score += 1;
+    if (score === 0) continue;
+    // Q&A layouts: a matching question line is answered by the next line.
+    const next = passages[i + 1];
+    const isQuestion = QUESTION_LINE.test(passage) || /[?՞]/u.test(passage);
+    const text =
+      isQuestion && next !== undefined && ANSWER_LINE.test(next) ? `${passage} ${next}` : passage;
+    if (best === null || score > best.score) best = { text, score };
+  }
+  if (best === null) return null;
+  const chars = Array.from(best.text);
+  return chars.length <= KNOWLEDGE_EXCERPT_MAX_CHARS
+    ? best.text
+    : `${chars.slice(0, KNOWLEDGE_EXCERPT_MAX_CHARS - 1).join('')}…`;
+}
+
 export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4));
 }
@@ -236,6 +287,11 @@ export function composeMockReply(input: LlmGenerateInput): { text: string; lang:
 
   const lines: string[] = [];
   if (intents.has('greeting')) lines.push(p.greet);
+
+  const topChunk = context.knowledgeChunks[0];
+  const excerpt =
+    topChunk === undefined ? null : selectKnowledgeExcerpt(input.userMessage, topChunk);
+  if (excerpt !== null) lines.push(`${p.knowledge} ${excerpt}`);
 
   const toList = matched.length > 0 ? matched : intents.has('price') ? context.services : [];
   if (intents.has('price') && context.services.length === 0) {

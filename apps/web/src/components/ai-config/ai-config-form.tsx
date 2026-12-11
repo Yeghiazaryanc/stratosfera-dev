@@ -271,14 +271,14 @@ export function AiConfigForm({
                         />
                       )}
                     />
-                    <Label htmlFor={`hours-${day}`} className="w-24">
+                    <Label htmlFor={`hours-${day}`} className="w-24 shrink-0">
                       {DAY_NAMES[day]}
                     </Label>
                     {enabled ? (
-                      <div className="ml-auto flex items-center gap-2">
+                      <div className="ml-auto flex min-w-0 items-center gap-2">
                         <Input
                           type="time"
-                          className="w-28"
+                          className="w-[6.75rem] sm:w-28"
                           aria-label={`${DAY_NAMES[day]} opening time`}
                           disabled={readOnly}
                           {...form.register(`businessHours.${day}.open`)}
@@ -286,7 +286,7 @@ export function AiConfigForm({
                         <span aria-hidden="true">–</span>
                         <Input
                           type="time"
-                          className="w-28"
+                          className="w-[6.75rem] sm:w-28"
                           aria-label={`${DAY_NAMES[day]} closing time`}
                           aria-invalid={message !== undefined}
                           disabled={readOnly}

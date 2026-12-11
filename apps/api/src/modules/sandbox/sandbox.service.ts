@@ -4,6 +4,8 @@ import {
   AppError,
   type CursorPaginationQuery,
   type DetectedLanguage,
+  type KnowledgeCitation,
+  type KnowledgeSearchHit,
   type MessagePage,
   type SandboxConversation,
   type SendSandboxMessageRequest,
@@ -15,6 +17,7 @@ import {
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
 import type { Logger } from '../../lib/logger';
 import type { AuthContext } from '../auth/auth-context';
+import type { EmbeddingProvider } from '../ai/embedding-provider';
 import { detectLanguage } from '../ai/language';
 import {
   type CatalogService,
@@ -26,6 +29,7 @@ import {
 } from '../ai/llm-provider';
 import type { MediaPreprocessor } from '../ai/media-preprocessor';
 import { buildSystemPrompt } from '../ai/prompt-builder';
+import { retrieveKnowledge } from '../knowledge/rag-retriever';
 import { ensureAiConfig, toAiConfigDto, toMessageDto } from '../shared/dto';
 import { monthTokensUsed } from '../shared/usage';
 
@@ -33,6 +37,8 @@ type Tx = Prisma.TransactionClient;
 
 export const SANDBOX_HISTORY_LIMIT = 15;
 export const SANDBOX_LIST_LIMIT = 50;
+export const SANDBOX_RAG_TOP_N = 4;
+const CITATION_SNIPPET_MAX_CHARS = 240;
 
 const PROVIDER_FAILURE_NOTE =
   'AI provider is unavailable right now. The message was saved — please retry.';
@@ -40,9 +46,24 @@ const PROVIDER_FAILURE_NOTE =
 export interface SandboxServiceDeps {
   llmProvider: LlmProvider;
   mediaPreprocessor: MediaPreprocessor;
+  embeddingProvider: EmbeddingProvider;
   logger: Logger;
   now: () => Date;
   llmTimeoutMs?: number;
+}
+
+function toCitation(hit: KnowledgeSearchHit): KnowledgeCitation {
+  const chars = Array.from(hit.content.replace(/\s+/gu, ' ').trim());
+  return {
+    sourceId: hit.sourceId,
+    sourceTitle: hit.sourceTitle,
+    chunkIndex: hit.chunkIndex,
+    score: hit.score,
+    snippet:
+      chars.length <= CITATION_SNIPPET_MAX_CHARS
+        ? chars.join('')
+        : `${chars.slice(0, CITATION_SNIPPET_MAX_CHARS - 1).join('')}…`,
+  };
 }
 
 function sandboxContactExternalId(userId: string): string {
@@ -76,10 +97,12 @@ interface PreparedTurn {
   userMessage: MessageRow;
   monthUsed: number;
   afterHours: boolean;
+  /** Cheap check in TX1 so tenants without a ready KB never pay for retrieval. */
+  hasReadyKnowledge: boolean;
 }
 
 export function createSandboxService(deps: SandboxServiceDeps) {
-  const { llmProvider, mediaPreprocessor, logger, now } = deps;
+  const { llmProvider, mediaPreprocessor, embeddingProvider, logger, now } = deps;
   const timeoutMs = deps.llmTimeoutMs ?? LLM_TIMEOUT_MS;
 
   /** Phase 1 (short TX): validate, enforce budget, load context, persist the customer message. */
@@ -132,6 +155,11 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         select: { senderType: true, body: true },
       });
 
+      const readySource = await tx.knowledgeSource.findFirst({
+        where: { status: 'READY' },
+        select: { id: true },
+      });
+
       const afterHours = isAfterHours(current, tenant.timezone, config.businessHours);
       const userMessage = await tx.message.create({
         data: {
@@ -159,16 +187,46 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         userMessage,
         monthUsed,
         afterHours,
+        hasReadyKnowledge: readySource !== null,
       };
     });
   }
 
+  /**
+   * Graceful degradation: a retrieval failure or timeout is logged and the
+   * chat continues without knowledge context instead of failing the turn.
+   */
+  async function retrieveForTurn(
+    tenantId: string,
+    turn: PreparedTurn,
+    question: string,
+    signal: AbortSignal,
+    correlationId: string,
+  ): Promise<KnowledgeSearchHit[]> {
+    if (!turn.hasReadyKnowledge) return [];
+    try {
+      return await retrieveKnowledge(tenantId, question, {
+        embeddingProvider,
+        topN: SANDBOX_RAG_TOP_N,
+        signal,
+      });
+    } catch (err: unknown) {
+      logger.warn(
+        { err, correlationId, provider: embeddingProvider.name },
+        'sandbox knowledge retrieval failed; continuing without KB context',
+      );
+      return [];
+    }
+  }
+
   /** Phase 2 (no TX): media preprocessing + LLM call with a hard timeout. */
   async function generate(
+    tenantId: string,
     turn: PreparedTurn,
     input: SendSandboxMessageRequest,
+    correlationId: string,
   ): Promise<
-    | { kind: 'llm'; output: LlmGenerateOutput }
+    | { kind: 'llm'; output: LlmGenerateOutput; hits: KnowledgeSearchHit[] }
     | { kind: 'media_fallback'; text: string; detectedLanguage: DetectedLanguage }
   > {
     const signal = AbortSignal.timeout(timeoutMs);
@@ -184,7 +242,14 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         detectedLanguage: detectLanguage(input.body),
       };
     }
+    const hits = await retrieveForTurn(tenantId, turn, media.text, signal, correlationId);
+    const knowledgeChunks = hits.map((h) => ({
+      sourceTitle: h.sourceTitle,
+      content: h.content,
+      score: h.score,
+    }));
     const context = {
+      knowledgeChunks,
       businessName: turn.tenant.name,
       personaName: turn.config.personaName,
       supportedLanguages: turn.config.supportedLanguages,
@@ -211,7 +276,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       },
       signal,
     );
-    return { kind: 'llm', output };
+    return { kind: 'llm', output, hits };
   }
 
   return {
@@ -323,7 +388,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
 
       let result: Awaited<ReturnType<typeof generate>>;
       try {
-        result = await generate(turn, input);
+        result = await generate(auth.tenantId, turn, input, correlationId);
       } catch (err: unknown) {
         const providerError = err instanceof LlmProviderError ? err : null;
         logger.error(
@@ -435,6 +500,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         monthTokensUsed: turn.monthUsed + usage.promptTokens + usage.completionTokens,
         monthlyTokenBudget: turn.config.monthlyTokenBudget,
         correlationId,
+        citations: result.kind === 'llm' ? result.hits.map(toCitation) : [],
       };
 
       return {

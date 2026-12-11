@@ -1,9 +1,10 @@
-import type { DetectedLanguage, Telemetry } from '@stratosfera/shared';
-import { ActivityIcon, MoonIcon, SunIcon } from 'lucide-react';
+import type { DetectedLanguage, KnowledgeCitation, Telemetry } from '@stratosfera/shared';
+import { ActivityIcon, BookOpenIcon, MoonIcon, SunIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatInteger, formatUsdMicros } from '@/lib/format';
+import { cn } from '@/lib/utils';
 
 const LANGUAGE_LABEL: Readonly<Record<DetectedLanguage, string>> = {
   hy: 'Armenian',
@@ -21,20 +22,71 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function TelemetryInspector({ telemetry }: { telemetry: Telemetry | null }) {
+export function KnowledgeCitations({ citations }: { citations: readonly KnowledgeCitation[] }) {
   return (
-    <Card className="gap-4" aria-live="polite">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <ActivityIcon className="size-4 text-primary" aria-hidden="true" />
-          AI Telemetry Inspector
-        </CardTitle>
-        <CardDescription>Live metrics for the last AI reply.</CardDescription>
-      </CardHeader>
+    <section aria-labelledby="citations-heading" className="space-y-2">
+      <h3 id="citations-heading" className="flex items-center gap-2 text-sm font-semibold">
+        <BookOpenIcon className="size-4 text-primary" aria-hidden="true" />
+        Knowledge Base Citations
+        <Badge variant={citations.length > 0 ? 'success' : 'muted'}>{citations.length}</Badge>
+      </h3>
+      {citations.length === 0 ? (
+        <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+          No knowledge-base chunks were used for this reply.
+        </p>
+      ) : (
+        <ol className="space-y-2">
+          {citations.map((c, i) => (
+            <li
+              key={`${c.sourceId}-${String(c.chunkIndex)}`}
+              className="min-w-0 rounded-lg border border-bubble-ai-border bg-bubble-ai p-3 text-bubble-ai-foreground"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="min-w-0 text-xs font-medium break-words">
+                  <span className="text-muted-foreground">[{i + 1}]</span> {c.sourceTitle}
+                </p>
+                <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                  {c.score.toFixed(4)}
+                </span>
+              </div>
+              <p className="mt-1 line-clamp-4 text-xs break-words text-subtle-foreground">
+                {c.snippet}
+              </p>
+              <p className="mt-1 text-[11px] text-muted-foreground">chunk #{c.chunkIndex}</p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+export function TelemetryInspector({
+  telemetry,
+  embedded = false,
+}: {
+  telemetry: Telemetry | null;
+  /** Rendered inside a host that already titles it (mobile Sheet): no card chrome, no header. */
+  embedded?: boolean;
+}) {
+  return (
+    <Card
+      className={cn('gap-4', embedded && 'gap-3 rounded-none border-0 py-2 shadow-none')}
+      aria-live="polite"
+    >
+      {!embedded && (
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ActivityIcon className="size-4 text-primary" aria-hidden="true" />
+            AI Telemetry Inspector
+          </CardTitle>
+          <CardDescription>Live metrics for the last AI reply.</CardDescription>
+        </CardHeader>
+      )}
       <CardContent>
         {telemetry === null ? (
           <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-            Send a test message to see provider, latency, tokens and cost.
+            Send a test message to see provider, latency, tokens, cost and knowledge citations.
           </p>
         ) : (
           <TelemetryDetails telemetry={telemetry} />
@@ -51,6 +103,7 @@ function TelemetryDetails({ telemetry: t }: { telemetry: Telemetry }) {
       : 100;
   return (
     <div className="space-y-4">
+      <KnowledgeCitations citations={t.citations} />
       <div className="flex flex-wrap gap-1.5">
         <Badge variant={t.provider === 'openai' ? 'default' : 'secondary'}>
           {t.provider === 'none'

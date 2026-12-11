@@ -35,7 +35,7 @@ export function ChatComposer({
 
   return (
     <form
-      className="flex items-end gap-2 border-t p-3"
+      className="flex max-w-full min-w-0 items-end gap-2 border-t bg-card p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -51,12 +51,16 @@ export function ChatComposer({
           setValue(e.target.value);
         }}
         onKeyDown={onKeyDown}
-        placeholder="Type as a customer… (Enter to send, Shift+Enter for a new line)"
+        placeholder="Type as a customer…"
+        aria-describedby="sandbox-input-hint"
         maxLength={SANDBOX_MESSAGE_MAX_LENGTH}
         rows={1}
         disabled={disabled || pending}
-        className="max-h-40 min-h-10 resize-none"
+        className="max-h-40 min-h-11 min-w-0 flex-1 resize-none md:min-h-9"
       />
+      <span id="sandbox-input-hint" className="sr-only">
+        Enter to send, Shift+Enter for a new line
+      </span>
       <Button type="submit" size="icon" disabled={!canSend} aria-label="Send message">
         {pending ? (
           <Loader2Icon className="animate-spin" aria-hidden="true" />

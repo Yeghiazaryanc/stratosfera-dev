@@ -12,6 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useCanManage, useMe } from '@/hooks/use-session';
 import { useDeactivateService, useServices, useUpdateService } from '@/hooks/use-services';
 import { errorMessage } from '@/lib/api-client';
+import { cn } from '@/lib/utils';
 import { ServiceDialog } from './service-dialog';
 
 export function ServicesView() {
@@ -52,6 +53,52 @@ export function ServicesView() {
     setDialog({ open: true, service: null });
   };
 
+  const renderActions = (s: ServiceDto) => (
+    <div className="flex justify-end gap-1">
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`Edit ${s.name}`}
+        onClick={() => {
+          setDialog({ open: true, service: s });
+        }}
+      >
+        <PencilIcon aria-hidden="true" />
+        <span className="md:sr-only">Edit</span>
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={s.isActive ? `Deactivate ${s.name}` : `Activate ${s.name}`}
+        disabled={busyId !== null}
+        onClick={() => {
+          toggleActive(s);
+        }}
+      >
+        {busyId === s.id ? (
+          <Loader2Icon className="animate-spin" aria-hidden="true" />
+        ) : (
+          <PowerIcon aria-hidden="true" />
+        )}
+        <span className="md:sr-only">{s.isActive ? 'Deactivate' : 'Activate'}</span>
+      </Button>
+    </div>
+  );
+
+  const loadMore = services.hasNextPage && (
+    <div className="p-3 text-center">
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={services.isFetchingNextPage}
+        onClick={() => void services.fetchNextPage()}
+      >
+        {services.isFetchingNextPage && <Loader2Icon className="animate-spin" aria-hidden="true" />}
+        Load more
+      </Button>
+    </div>
+  );
+
   const items = services.data?.pages.flatMap((p) => p.items) ?? [];
 
   return (
@@ -90,105 +137,96 @@ export function ServicesView() {
           }
         />
       ) : (
-        <Card className="gap-0 overflow-hidden py-0">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <caption className="sr-only">Services catalog</caption>
-              <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground uppercase">
-                <tr>
-                  <th scope="col" className="px-4 py-3 font-medium">
-                    Service
-                  </th>
-                  <th scope="col" className="px-4 py-3 font-medium">
-                    Duration
-                  </th>
-                  <th scope="col" className="px-4 py-3 text-right font-medium">
-                    Price
-                  </th>
-                  <th scope="col" className="px-4 py-3 font-medium">
-                    Status
-                  </th>
-                  {canManage && (
-                    <th scope="col" className="px-4 py-3 text-right font-medium">
-                      <span className="sr-only">Actions</span>
+        <>
+          <ul className="grid gap-3 md:hidden" aria-label="Services catalog">
+            {items.map((s) => (
+              <li
+                key={s.id}
+                className={cn(
+                  'min-w-0 rounded-xl border bg-card p-4 shadow-sm',
+                  !s.isActive && 'text-muted-foreground',
+                )}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-medium break-words">{s.name}</p>
+                    {s.description !== null && (
+                      <p className="mt-0.5 line-clamp-2 text-xs break-words text-muted-foreground">
+                        {s.description}
+                      </p>
+                    )}
+                  </div>
+                  <Badge variant={s.isActive ? 'success' : 'outline'}>
+                    {s.isActive ? 'Active' : 'Inactive'}
+                  </Badge>
+                </div>
+                <div className="mt-3 flex items-center justify-between text-sm tabular-nums">
+                  <span className="text-muted-foreground">{s.durationMinutes} min</span>
+                  <span className="font-semibold">
+                    {formatMinorCurrency(s.priceMinor, s.currency)}
+                  </span>
+                </div>
+                {canManage && <div className="mt-2 border-t pt-2">{renderActions(s)}</div>}
+              </li>
+            ))}
+            {loadMore !== false && <li>{loadMore}</li>}
+          </ul>
+          <Card className="hidden gap-0 overflow-hidden py-0 md:flex">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <caption className="sr-only">Services catalog</caption>
+                <thead className="border-b bg-muted/60 text-left text-xs text-muted-foreground uppercase">
+                  <tr>
+                    <th scope="col" className="px-4 py-3 font-medium">
+                      Service
                     </th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {items.map((s) => (
-                  <tr key={s.id} className={s.isActive ? undefined : 'text-muted-foreground'}>
-                    <td className="px-4 py-3">
-                      <p className="font-medium">{s.name}</p>
-                      {s.description !== null && (
-                        <p className="line-clamp-1 text-xs text-muted-foreground">
-                          {s.description}
-                        </p>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap tabular-nums">
-                      {s.durationMinutes} min
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums">
-                      {formatMinorCurrency(s.priceMinor, s.currency)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <Badge variant={s.isActive ? 'success' : 'outline'}>
-                        {s.isActive ? 'Active' : 'Inactive'}
-                      </Badge>
-                    </td>
+                    <th scope="col" className="px-4 py-3 font-medium">
+                      Duration
+                    </th>
+                    <th scope="col" className="px-4 py-3 text-right font-medium">
+                      Price
+                    </th>
+                    <th scope="col" className="px-4 py-3 font-medium">
+                      Status
+                    </th>
                     {canManage && (
-                      <td className="px-4 py-3">
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`Edit ${s.name}`}
-                            onClick={() => {
-                              setDialog({ open: true, service: s });
-                            }}
-                          >
-                            <PencilIcon aria-hidden="true" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={s.isActive ? `Deactivate ${s.name}` : `Activate ${s.name}`}
-                            disabled={busyId !== null}
-                            onClick={() => {
-                              toggleActive(s);
-                            }}
-                          >
-                            {busyId === s.id ? (
-                              <Loader2Icon className="animate-spin" aria-hidden="true" />
-                            ) : (
-                              <PowerIcon aria-hidden="true" />
-                            )}
-                          </Button>
-                        </div>
-                      </td>
+                      <th scope="col" className="px-4 py-3 text-right font-medium">
+                        <span className="sr-only">Actions</span>
+                      </th>
                     )}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {services.hasNextPage && (
-            <div className="border-t p-3 text-center">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={services.isFetchingNextPage}
-                onClick={() => void services.fetchNextPage()}
-              >
-                {services.isFetchingNextPage && (
-                  <Loader2Icon className="animate-spin" aria-hidden="true" />
-                )}
-                Load more
-              </Button>
+                </thead>
+                <tbody className="divide-y">
+                  {items.map((s) => (
+                    <tr key={s.id} className={s.isActive ? undefined : 'text-muted-foreground'}>
+                      <td className="px-4 py-3">
+                        <p className="font-medium">{s.name}</p>
+                        {s.description !== null && (
+                          <p className="line-clamp-1 text-xs text-muted-foreground">
+                            {s.description}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap tabular-nums">
+                        {s.durationMinutes} min
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums">
+                        {formatMinorCurrency(s.priceMinor, s.currency)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <Badge variant={s.isActive ? 'success' : 'outline'}>
+                          {s.isActive ? 'Active' : 'Inactive'}
+                        </Badge>
+                      </td>
+                      {canManage && <td className="px-4 py-3">{renderActions(s)}</td>}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-          )}
-        </Card>
+            {loadMore !== false && <div className="border-t">{loadMore}</div>}
+          </Card>
+        </>
       )}
 
       {!canManage && items.length > 0 && (

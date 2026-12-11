@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
 import { disconnectPrisma, prisma, withTenantContext } from '@stratosfera/db';
 import { AUTH_COOKIE, type MemberRole, MeResponseSchema } from '@stratosfera/shared';
 import { hashPassword } from '@stratosfera/shared/server';
@@ -7,7 +9,10 @@ import request from 'supertest';
 import { type AppDeps, createApp } from '../../app';
 import { createLogger } from '../../lib/logger';
 import type { RateLimiter } from '../../lib/rate-limiter';
+import { LocalFsObjectStorage, deriveUploadSigningKey } from '../../lib/storage/local-fs-storage';
 import { createMediaPreprocessor } from '../../modules/ai/media-preprocessor';
+import { MockEmbeddingProvider } from '../../modules/ai/mock-embedding-provider';
+import type { IndexingQueue } from '../../modules/knowledge/indexing-queue';
 import { MockLlmProvider } from '../../modules/ai/mock-provider';
 
 export const TEST_ACCESS_SECRET = new TextEncoder().encode(
@@ -37,6 +42,27 @@ export function createMemoryRateLimiter(): RateLimiter {
   };
 }
 
+/** Per-suite temp storage dir with upload signing enabled. */
+export function createTestStorage(): LocalFsObjectStorage {
+  return new LocalFsObjectStorage({
+    rootDir: path.join(os.tmpdir(), `stratosfera-test-storage-${randomUUID()}`),
+    signingKey: deriveUploadSigningKey(TEST_ACCESS_SECRET),
+  });
+}
+
+/** Queue stub that records payloads (suites needing a real worker pass their own). */
+export function createRecordingQueue(): IndexingQueue & { payloads: unknown[] } {
+  const payloads: unknown[] = [];
+  return {
+    payloads,
+    enqueue(payload) {
+      payloads.push(payload);
+      return Promise.resolve();
+    },
+    close: () => Promise.resolve(),
+  };
+}
+
 export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
   return createApp({
     logger: createLogger({ level: 'silent' }),
@@ -48,9 +74,13 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     rateLimits: {
       auth: { limit: 1_000, windowSec: 900 },
       sandboxMessages: { limit: 1_000, windowSec: 300 },
+      knowledgeSearch: { limit: 1_000, windowSec: 300 },
     },
     llmProvider: new MockLlmProvider(),
     mediaPreprocessor: createMediaPreprocessor(),
+    embeddingProvider: new MockEmbeddingProvider(),
+    objectStorage: createTestStorage(),
+    indexingQueue: createRecordingQueue(),
     ...overrides,
   });
 }

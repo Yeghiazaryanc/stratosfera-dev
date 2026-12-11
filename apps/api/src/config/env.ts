@@ -9,26 +9,81 @@ const optionalNonEmpty = z
 
 export const JWT_SECRET_MIN_LENGTH = 32;
 
-export const ApiEnvSchema = z.object({
+const optionalEnum = <const T extends readonly [string, ...string[]]>(values: T) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.enum(values).optional(),
+  );
+
+/** Variables shared by the HTTP API and the background worker. */
+const CommonEnvShape = {
   NODE_ENV: NodeEnvSchema,
-  PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   DATABASE_URL: PostgresUrlSchema,
   REDIS_URL: RedisUrlSchema,
-  JWT_ACCESS_SECRET: z.string().min(JWT_SECRET_MIN_LENGTH, {
-    error: `Must be at least ${String(JWT_SECRET_MIN_LENGTH)} characters`,
-  }),
-  WEB_ORIGIN: z.url().default('http://localhost:3000'),
-  LLM_PROVIDER: z.preprocess(
-    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
-    z.enum(['openai', 'mock']).optional(),
-  ),
+  LLM_PROVIDER: optionalEnum(['openai', 'mock']),
+  EMBEDDING_PROVIDER: optionalEnum(['openai', 'mock']),
   OPENAI_API_KEY: optionalNonEmpty,
   OPENAI_BASE_URL: z.url().default('https://api.openai.com/v1'),
-});
+  /** BullMQ Redis key prefix (tests use a random one for isolation). */
+  BULLMQ_PREFIX: z
+    .string()
+    .regex(/^[a-z0-9:_-]{1,64}$/i)
+    .default('bull'),
+  // ---- Object storage: S3 / Cloudflare R2 when S3_BUCKET is set, local FS otherwise ----
+  S3_BUCKET: optionalNonEmpty,
+  S3_REGION: optionalNonEmpty,
+  S3_ENDPOINT: optionalNonEmpty.pipe(z.url().optional()),
+  S3_ACCESS_KEY_ID: optionalNonEmpty,
+  S3_SECRET_ACCESS_KEY: optionalNonEmpty,
+  S3_FORCE_PATH_STYLE: z
+    .enum(['true', 'false', ''])
+    .optional()
+    .transform((v) => v === 'true'),
+  LOCAL_STORAGE_DIR: z.string().min(1).default('.tmp/stratosfera-storage'),
+};
+
+function requireS3WhenBucketSet(
+  env: {
+    S3_BUCKET?: string | undefined;
+    S3_REGION?: string | undefined;
+    S3_ACCESS_KEY_ID?: string | undefined;
+    S3_SECRET_ACCESS_KEY?: string | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (env.S3_BUCKET === undefined) return;
+  for (const key of ['S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'] as const) {
+    if (env[key] === undefined) {
+      ctx.addIssue({ code: 'custom', path: [key], message: 'Required when S3_BUCKET is set' });
+    }
+  }
+}
+
+export const ApiEnvSchema = z
+  .object({
+    ...CommonEnvShape,
+    PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
+    JWT_ACCESS_SECRET: z.string().min(JWT_SECRET_MIN_LENGTH, {
+      error: `Must be at least ${String(JWT_SECRET_MIN_LENGTH)} characters`,
+    }),
+    WEB_ORIGIN: z.url().default('http://localhost:3000'),
+  })
+  .superRefine(requireS3WhenBucketSet);
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;
 
 export function loadApiEnv(source?: Readonly<Record<string, string | undefined>>): ApiEnv {
   return parseEnv(ApiEnvSchema, source);
 }
+
+export const WorkerEnvSchema = z.object(CommonEnvShape).superRefine(requireS3WhenBucketSet);
+
+export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;
+
+export function loadWorkerEnv(source?: Readonly<Record<string, string | undefined>>): WorkerEnv {
+  return parseEnv(WorkerEnvSchema, source);
+}
+
+/** The subset of env the provider/storage factories need (shared by API and worker). */
+export type RuntimeEnv = WorkerEnv;
