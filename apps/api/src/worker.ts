@@ -1,5 +1,6 @@
 /**
- * Background worker process: consumes the `knowledge-indexing` BullMQ queue.
+ * Background worker process: consumes the `knowledge-indexing` and
+ * `booking-reminders` BullMQ queues.
  *
  *   pnpm --filter @stratosfera/api dev:worker
  */
@@ -9,6 +10,10 @@ import { createLogger } from './lib/logger';
 import { closeRedis, createBullConnection } from './lib/redis';
 import { createObjectStorage } from './lib/storage/factory';
 import { createEmbeddingProvider } from './modules/ai/provider-factory';
+import {
+  createBookingReminderWorker,
+  createLoggingReminderDispatcher,
+} from './modules/bookings/reminder-worker';
 import { createKnowledgeIndexingWorker } from './modules/knowledge/indexing-worker';
 
 const SHUTDOWN_TIMEOUT_MS = 30_000;
@@ -25,9 +30,18 @@ const indexing = createKnowledgeIndexingWorker({
   logger,
 });
 
-indexing.worker.on('ready', () => {
-  logger.info({ queue: indexing.worker.name }, 'worker ready');
+const reminders = createBookingReminderWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  dispatcher: createLoggingReminderDispatcher(logger),
+  logger,
 });
+
+for (const w of [indexing.worker, reminders.worker]) {
+  w.on('ready', () => {
+    logger.info({ queue: w.name }, 'worker ready');
+  });
+}
 
 let shuttingDown = false;
 
@@ -44,10 +58,9 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   const failures: unknown[] = [];
   // 1. Stop taking jobs and let active ones finish (worker.close waits for them).
-  try {
-    await indexing.close();
-  } catch (err: unknown) {
-    failures.push(err);
+  const closed = await Promise.allSettled([indexing.close(), reminders.close()]);
+  for (const result of closed) {
+    if (result.status === 'rejected') failures.push(result.reason);
   }
   // 2. Release DB pool and Redis.
   const cleanup = await Promise.allSettled([disconnectPrisma(), closeRedis(connection)]);

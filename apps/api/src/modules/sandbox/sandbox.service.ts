@@ -13,13 +13,18 @@ import {
   type Telemetry,
   isAfterHours,
   isSupportedCurrency,
+  toLocalDate,
 } from '@stratosfera/shared';
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
 import type { Logger } from '../../lib/logger';
 import type { AuthContext } from '../auth/auth-context';
 import type { EmbeddingProvider } from '../ai/embedding-provider';
 import { detectLanguage } from '../ai/language';
+import type { AvailabilityService } from '../bookings/availability.service';
+import type { BookingService } from '../bookings/booking.service';
+import { type BookingToolset, createBookingToolset } from '../bookings/booking-tools';
 import {
+  type BookingChatContext,
   type CatalogService,
   type ChatTurn,
   LLM_TIMEOUT_MS,
@@ -38,6 +43,8 @@ type Tx = Prisma.TransactionClient;
 export const SANDBOX_HISTORY_LIMIT = 15;
 export const SANDBOX_LIST_LIMIT = 50;
 export const SANDBOX_RAG_TOP_N = 4;
+/** Upcoming bookings of the chat contact exposed to booking tools. */
+const UPCOMING_BOOKINGS_LIMIT = 5;
 const CITATION_SNIPPET_MAX_CHARS = 240;
 
 const PROVIDER_FAILURE_NOTE =
@@ -47,6 +54,8 @@ export interface SandboxServiceDeps {
   llmProvider: LlmProvider;
   mediaPreprocessor: MediaPreprocessor;
   embeddingProvider: EmbeddingProvider;
+  bookingService: BookingService;
+  availabilityService: AvailabilityService;
   logger: Logger;
   now: () => Date;
   llmTimeoutMs?: number;
@@ -70,12 +79,14 @@ function sandboxContactExternalId(userId: string): string {
   return `sandbox:${userId}`;
 }
 
-async function assertSandboxConversation(tx: Tx, id: string): Promise<void> {
+/** Returns the conversation's contact id; 404 for non-sandbox or foreign ids. */
+async function assertSandboxConversation(tx: Tx, id: string): Promise<{ contactId: string }> {
   const conv = await tx.conversation.findFirst({
     where: { id, isSandbox: true },
-    select: { id: true },
+    select: { contactId: true },
   });
   if (conv === null) throw new AppError('NOT_FOUND', 'Sandbox conversation not found');
+  return conv;
 }
 
 function toHistory(rows: readonly { senderType: string; body: string }[]): ChatTurn[] {
@@ -99,10 +110,13 @@ interface PreparedTurn {
   afterHours: boolean;
   /** Cheap check in TX1 so tenants without a ready KB never pay for retrieval. */
   hasReadyKnowledge: boolean;
+  contactId: string;
+  booking: BookingChatContext;
 }
 
 export function createSandboxService(deps: SandboxServiceDeps) {
   const { llmProvider, mediaPreprocessor, embeddingProvider, logger, now } = deps;
+  const { bookingService, availabilityService } = deps;
   const timeoutMs = deps.llmTimeoutMs ?? LLM_TIMEOUT_MS;
 
   /** Phase 1 (short TX): validate, enforce budget, load context, persist the customer message. */
@@ -113,7 +127,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     correlationId: string,
   ): Promise<PreparedTurn> {
     return withTenantContext(auth.tenantId, async (tx) => {
-      await assertSandboxConversation(tx, conversationId);
+      const { contactId } = await assertSandboxConversation(tx, conversationId);
       const current = now();
       const config = toAiConfigDto(await ensureAiConfig(tx, auth.tenantId));
       const monthUsed = await monthTokensUsed(tx, auth.tenantId, current);
@@ -138,6 +152,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         isSupportedCurrency(s.currency)
           ? [
               {
+                id: s.id,
                 name: s.name,
                 description: s.description,
                 durationMinutes: s.durationMinutes,
@@ -159,6 +174,40 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         where: { status: 'READY' },
         select: { id: true },
       });
+
+      const contact = await tx.contact.findUniqueOrThrow({
+        where: { id: contactId },
+        select: { displayName: true },
+      });
+      const upcoming = await tx.booking.findMany({
+        where: { contactId, status: 'CONFIRMED', endAt: { gt: current } },
+        orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
+        take: UPCOMING_BOOKINGS_LIMIT,
+        select: {
+          id: true,
+          startAt: true,
+          endAt: true,
+          bookingMode: true,
+          service: { select: { name: true } },
+          resource: { select: { name: true } },
+        },
+      });
+      const booking: BookingChatContext = {
+        bookingMode: config.bookingMode,
+        today: toLocalDate(current, tenant.timezone),
+        nowIso: current.toISOString(),
+        customerName: contact.displayName,
+        upcomingBookings: upcoming.map((b) => ({
+          id: b.id,
+          serviceName: b.service?.name ?? null,
+          resourceName: b.resource.name,
+          startAt: b.startAt.toISOString(),
+          endAt: b.endAt.toISOString(),
+          bookingMode: b.bookingMode,
+        })),
+        businessAddress: config.businessAddress,
+        googleMapsUrl: config.googleMapsUrl,
+      };
 
       const afterHours = isAfterHours(current, tenant.timezone, config.businessHours);
       const userMessage = await tx.message.create({
@@ -188,6 +237,8 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         monthUsed,
         afterHours,
         hasReadyKnowledge: readySource !== null,
+        contactId,
+        booking,
       };
     });
   }
@@ -225,6 +276,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     turn: PreparedTurn,
     input: SendSandboxMessageRequest,
     correlationId: string,
+    tools: BookingToolset,
   ): Promise<
     | { kind: 'llm'; output: LlmGenerateOutput; hits: KnowledgeSearchHit[] }
     | { kind: 'media_fallback'; text: string; detectedLanguage: DetectedLanguage }
@@ -258,6 +310,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       businessHours: turn.config.businessHours,
       isAfterHours: turn.afterHours,
       fallbackMessage: turn.config.fallbackMessage,
+      booking: turn.booking,
     };
     const systemPrompt = buildSystemPrompt({
       ...context,
@@ -273,6 +326,8 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         history: turn.history,
         userMessage: media.text,
         context,
+        // Tools run outside any DB transaction (each manages its own short TXs).
+        tools,
       },
       signal,
     );
@@ -385,10 +440,20 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       correlationId: string,
     ): Promise<SendSandboxMessageResponse> {
       const turn = await prepareTurn(auth, conversationId, input, correlationId);
+      const tools = createBookingToolset({
+        tenantId: auth.tenantId,
+        timezone: turn.tenant.timezone,
+        conversationId,
+        messageId: turn.userMessage.id,
+        contactId: turn.contactId,
+        correlationId,
+        bookingService,
+        availabilityService,
+      });
 
       let result: Awaited<ReturnType<typeof generate>>;
       try {
-        result = await generate(auth.tenantId, turn, input, correlationId);
+        result = await generate(auth.tenantId, turn, input, correlationId, tools);
       } catch (err: unknown) {
         const providerError = err instanceof LlmProviderError ? err : null;
         logger.error(
@@ -502,6 +567,8 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         correlationId,
         citations: result.kind === 'llm' ? result.hits.map(toCitation) : [],
       };
+      const bookingAction = tools.lastAction();
+      if (bookingAction !== undefined) telemetry.bookingAction = bookingAction;
 
       return {
         userMessage: toMessageDto(turn.userMessage),

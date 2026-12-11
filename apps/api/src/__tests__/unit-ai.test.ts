@@ -9,6 +9,7 @@ import { buildSystemPrompt } from '../modules/ai/prompt-builder';
 
 const SERVICES: CatalogService[] = [
   {
+    id: '00000000-0000-4000-8000-0000000000a1',
     name: "Կանացի սանրվածք / Women's haircut",
     description: 'Wash & cut',
     durationMinutes: 60,
@@ -16,6 +17,7 @@ const SERVICES: CatalogService[] = [
     currency: 'AMD',
   },
   {
+    id: '00000000-0000-4000-8000-0000000000a2',
     name: 'Մատնահարդարում / Gel manicure',
     description: null,
     durationMinutes: 75,

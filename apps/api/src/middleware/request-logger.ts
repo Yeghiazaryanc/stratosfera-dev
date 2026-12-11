@@ -4,10 +4,12 @@ import type { Logger } from '../lib/logger';
 import { CORRELATION_ID_HEADER } from './correlation-id';
 
 const UPLOAD_TOKEN_PATH = /(\/knowledge\/uploads\/)[^/?#]+/;
+/** OAuth redirect credentials (`?code=…&state=…`) are single-use secrets. */
+const OAUTH_QUERY_PARAM = /([?&](?:code|state)=)[^&#]*/g;
 
-/** Signed upload tokens are bearer credentials: never log them. */
+/** Signed upload tokens and OAuth codes / states are bearer credentials: never log them. */
 export function redactUrl(url: string): string {
-  return url.replace(UPLOAD_TOKEN_PATH, '$1[REDACTED]');
+  return url.replace(UPLOAD_TOKEN_PATH, '$1[REDACTED]').replace(OAUTH_QUERY_PARAM, '$1[REDACTED]');
 }
 
 export function requestLoggerMiddleware(logger: Logger): RequestHandler {

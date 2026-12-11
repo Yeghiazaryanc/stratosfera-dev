@@ -16,3 +16,6 @@ export * from './plans';
 export * from './roi';
 export * from './templates';
 export * from './dashboard';
+export * from './availability';
+export * from './bookings';
+export * from './calendar';

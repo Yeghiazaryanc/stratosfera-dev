@@ -1,4 +1,5 @@
 import type {
+  BookingMode,
   BusinessHours,
   DetectedLanguage,
   LanguageCode,
@@ -12,6 +13,8 @@ export interface ChatTurn {
 }
 
 export interface CatalogService {
+  /** Service id — passed to booking tools (never shown to customers). */
+  id: string;
   name: string;
   description: string | null;
   durationMinutes: number;
@@ -26,6 +29,29 @@ export interface KnowledgeSnippet {
   score: number;
 }
 
+export interface UpcomingBookingSummary {
+  id: string;
+  serviceName: string | null;
+  resourceName: string;
+  startAt: string;
+  endAt: string;
+  bookingMode: BookingMode;
+}
+
+/** Booking facts for tool-calling turns (only present when booking tools are enabled). */
+export interface BookingChatContext {
+  bookingMode: BookingMode;
+  /** Local calendar date "today" in the tenant timezone (YYYY-MM-DD). */
+  today: string;
+  nowIso: string;
+  /** Name already known for this chat contact, if any. */
+  customerName: string | null;
+  /** This contact's upcoming CONFIRMED bookings (soonest first). */
+  upcomingBookings: readonly UpcomingBookingSummary[];
+  businessAddress: string | null;
+  googleMapsUrl: string | null;
+}
+
 /** Structured tenant context (used by deterministic providers; real LLMs read the system prompt). */
 export interface LlmTenantContext {
   businessName: string;
@@ -38,7 +64,32 @@ export interface LlmTenantContext {
   fallbackMessage: string | null;
   /** Hybrid-RAG hits, best first (empty when the KB has nothing relevant). */
   knowledgeChunks: readonly KnowledgeSnippet[];
+  booking?: BookingChatContext;
 }
+
+/** JSON-schema function definition (OpenAI `tools[].function`). */
+export interface LlmToolDefinition {
+  name: string;
+  description: string;
+  parameters: Readonly<Record<string, unknown>>;
+}
+
+export type LlmToolResult =
+  | { ok: true; data: Readonly<Record<string, unknown>> }
+  | { ok: false; code: string; message: string };
+
+/**
+ * Tools the model may call during one turn. `execute` validates raw
+ * arguments itself (invalid input → `{ ok: false }`, never a throw) and runs
+ * outside any DB transaction.
+ */
+export interface LlmToolset {
+  readonly definitions: readonly LlmToolDefinition[];
+  execute(name: string, rawArgs: unknown): Promise<LlmToolResult>;
+}
+
+/** Max model ↔ tool round-trips per turn. */
+export const MAX_TOOL_ROUNDS = 3;
 
 export interface LlmGenerateInput {
   model: string;
@@ -49,6 +100,7 @@ export interface LlmGenerateInput {
   history: readonly ChatTurn[];
   userMessage: string;
   context: LlmTenantContext;
+  tools?: LlmToolset;
 }
 
 export interface LlmGenerateOutput {
@@ -59,6 +111,8 @@ export interface LlmGenerateOutput {
   completionTokens: number;
   estimatedCostUsdMicros: number;
   latencyMs: number;
+  /** Number of tool round-trips the turn used (0 when no tool was called). */
+  toolRounds: number;
 }
 
 export interface LlmProvider {

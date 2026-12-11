@@ -162,17 +162,24 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
     }
   });
 
-  it('5. rejects overlapping CONFIRMED bookings for the same tenant & calendar resource (GiST exclusion)', async () => {
+  it('5. rejects overlapping CONFIRMED bookings for the same tenant & booking resource (GiST exclusion)', async () => {
     const contactId = tenantA.contactIds[0];
     const serviceId = tenantA.serviceIds[0];
     if (contactId === undefined || serviceId === undefined) {
       throw new Error('Seed data missing for Tenant A');
     }
+    const resourceId = (
+      await withTenantContext(tenantA.id, (tx) =>
+        tx.bookingResource.create({
+          data: { tenantId: tenantA.id, name: 'Chair 1', kind: 'SPECIALIST' },
+        }),
+      )
+    ).id;
     const base = {
       tenantId: tenantA.id,
       contactId,
       serviceId,
-      calendarResourceId: 'primary',
+      resourceId,
       status: 'CONFIRMED' as const,
     };
 
@@ -199,7 +206,7 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
     );
 
     await expect(overlapping).rejects.toSatisfy((err: unknown) =>
-      errorMessage(err).includes('excl_bookings_no_overlap'),
+      errorMessage(err).includes('bookings_no_overlap_confirmed'),
     );
 
     // Adjacent ('[)' range) bookings are allowed.
@@ -214,6 +221,22 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
       }),
     );
     expect(adjacent.tenantId).toBe(tenantA.id);
+  });
+
+  it('7. booking_resources has ENABLE + FORCE row-level security and isolates tenants', async () => {
+    const [flags] = await prisma.$queryRaw<{ rls: boolean; force: boolean }[]>`
+      SELECT relrowsecurity AS rls, relforcerowsecurity AS force
+      FROM pg_class WHERE relname = 'booking_resources'`;
+    expect(flags).toEqual({ rls: true, force: true });
+
+    await withTenantContext(tenantB.id, (tx) =>
+      tx.bookingResource.create({ data: { tenantId: tenantB.id, name: 'B table', kind: 'TABLE' } }),
+    );
+    const seenByA = await withTenantContext(tenantA.id, (tx) =>
+      tx.bookingResource.findMany({ where: { name: 'B table' } }),
+    );
+    expect(seenByA).toHaveLength(0);
+    expect(await prisma.bookingResource.count()).toBe(0);
   });
 
   it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {

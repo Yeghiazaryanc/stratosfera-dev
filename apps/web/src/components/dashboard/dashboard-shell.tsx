@@ -3,6 +3,7 @@
 import {
   BookOpenIcon,
   BotIcon,
+  CalendarCheckIcon,
   CalendarDaysIcon,
   CameraIcon,
   LayoutDashboardIcon,
@@ -43,12 +44,13 @@ import { cn } from '@/lib/utils';
 
 type NavKey = keyof Pick<
   Dictionary['nav'],
-  'dashboard' | 'sandbox' | 'knowledge' | 'aiConfig' | 'services' | 'settings'
+  'dashboard' | 'sandbox' | 'bookings' | 'knowledge' | 'aiConfig' | 'services' | 'settings'
 >;
 
 const NAV: readonly { href: Route; key: NavKey; icon: LucideIcon }[] = [
   { href: '/dashboard', key: 'dashboard', icon: LayoutDashboardIcon },
   { href: '/sandbox', key: 'sandbox', icon: MessagesSquareIcon },
+  { href: '/bookings', key: 'bookings', icon: CalendarCheckIcon },
   { href: '/knowledge', key: 'knowledge', icon: BookOpenIcon },
   { href: '/ai-config', key: 'aiConfig', icon: BotIcon },
   { href: '/services', key: 'services', icon: ScissorsIcon },

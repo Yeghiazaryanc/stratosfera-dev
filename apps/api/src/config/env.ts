@@ -1,5 +1,6 @@
 import { NodeEnvSchema, PostgresUrlSchema, RedisUrlSchema, parseEnv } from '@stratosfera/shared';
 import { z } from 'zod';
+import { OAUTH_TOKEN_KEY_MIN_LENGTH } from '../lib/token-crypto';
 
 /** Treats `FOO=` (empty) as unset so optional secrets can be blanked in .env files. */
 const optionalNonEmpty = z
@@ -68,8 +69,47 @@ export const ApiEnvSchema = z
       error: `Must be at least ${String(JWT_SECRET_MIN_LENGTH)} characters`,
     }),
     WEB_ORIGIN: z.url().default('http://localhost:3000'),
+    // ---- Google Calendar (mock provider when client id / secret are unset) ----
+    CALENDAR_PROVIDER: optionalEnum(['google', 'mock']),
+    GOOGLE_CLIENT_ID: optionalNonEmpty,
+    GOOGLE_CLIENT_SECRET: optionalNonEmpty,
+    /** Must match the OAuth client's authorized redirect URI (…/api/v1/integrations/google/callback). */
+    GOOGLE_REDIRECT_URI: optionalNonEmpty.pipe(z.url().optional()),
+    /** AES-256-GCM master secret for OAuth tokens at rest (required in production). */
+    OAUTH_TOKEN_ENCRYPTION_KEY: optionalNonEmpty.pipe(
+      z
+        .string()
+        .min(OAUTH_TOKEN_KEY_MIN_LENGTH, {
+          error: `Must be at least ${String(OAUTH_TOKEN_KEY_MIN_LENGTH)} characters`,
+        })
+        .optional(),
+    ),
   })
-  .superRefine(requireS3WhenBucketSet);
+  .superRefine(requireS3WhenBucketSet)
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV === 'production' && env.OAUTH_TOKEN_ENCRYPTION_KEY === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['OAUTH_TOKEN_ENCRYPTION_KEY'],
+        message: 'Required in production',
+      });
+    }
+    if (env.CALENDAR_PROVIDER === 'google') {
+      for (const key of [
+        'GOOGLE_CLIENT_ID',
+        'GOOGLE_CLIENT_SECRET',
+        'GOOGLE_REDIRECT_URI',
+      ] as const) {
+        if (env[key] === undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: 'Required when CALENDAR_PROVIDER=google',
+          });
+        }
+      }
+    }
+  });
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;
 

@@ -12,8 +12,12 @@ import { Prisma } from '@prisma/client';
 import {
   type BusinessHours,
   BusinessHoursSchema,
+  addLocalDays,
   hashEmbedding,
+  toLocalDate,
   toPgVectorLiteral,
+  weekdayOfLocalDate,
+  zonedDateTimeToUtc,
 } from '@stratosfera/shared';
 import { hashPassword } from '@stratosfera/shared/server';
 import { disconnectPrisma } from './client';
@@ -102,7 +106,116 @@ const AI_CONFIG = {
   maxTokensPerReply: 500,
   monthlyTokenBudget: 2_000_000,
   systemPromptOverride: null,
+  bookingMode: 'HOURLY',
+  bookingBufferMinutes: 10,
+  businessAddress: 'Աբովյան 10, Երևան / 10 Abovyan St, Yerevan',
+  googleMapsUrl: 'https://maps.google.com/?q=10+Abovyan+St,+Yerevan',
 } satisfies Omit<Prisma.AiConfigUncheckedCreateInput, 'tenantId'>;
+
+const DEMO_TIMEZONE = 'Asia/Yerevan';
+
+/** Starter specialists (each may later be bound to its own Google calendar). */
+const DEMO_RESOURCES = [
+  { id: '6f1d2b7e-0a01-4c3e-9d8a-a0b1c2d3e4f5', name: 'Master Ani' },
+  { id: '6f1d2b7e-0a02-4c3e-9d8a-a0b1c2d3e4f5', name: 'Master Tatev' },
+] as const;
+
+interface DemoBooking {
+  id: string;
+  contactId: string;
+  contactName: string;
+  externalUserId: string;
+  serviceIndex: number;
+  resourceIndex: number;
+  /** Working days ahead of today (skips the closed Sunday). */
+  workingDaysAhead: number;
+  time: string;
+  /** Captured by the AI while the studio was closed. */
+  afterHours: boolean;
+}
+
+const DEMO_BOOKINGS: readonly DemoBooking[] = [
+  {
+    id: '6f1d2b7e-0b01-4c3e-9d8a-a0b1c2d3e4f5',
+    contactId: '6f1d2b7e-0c01-4c3e-9d8a-a0b1c2d3e4f5',
+    contactName: 'Anna Petrosyan',
+    externalUserId: 'demo:anna',
+    serviceIndex: 0,
+    resourceIndex: 0,
+    workingDaysAhead: 1,
+    time: '11:00',
+    afterHours: false,
+  },
+  {
+    id: '6f1d2b7e-0b02-4c3e-9d8a-a0b1c2d3e4f5',
+    contactId: '6f1d2b7e-0c02-4c3e-9d8a-a0b1c2d3e4f5',
+    contactName: 'Lilit Hakobyan',
+    externalUserId: 'demo:lilit',
+    serviceIndex: 2,
+    resourceIndex: 1,
+    workingDaysAhead: 2,
+    time: '16:00',
+    afterHours: true,
+  },
+];
+
+/** Local date `n` open days after today (Sunday is closed in the demo schedule). */
+function workingDayAhead(n: number): string {
+  let date = toLocalDate(new Date(), DEMO_TIMEZONE);
+  let remaining = n;
+  while (remaining > 0) {
+    date = addLocalDays(date, 1);
+    if (DEMO_BUSINESS_HOURS[weekdayOfLocalDate(date)].enabled) remaining -= 1;
+  }
+  return date;
+}
+
+async function seedBookings(tx: Prisma.TransactionClient): Promise<void> {
+  for (const resource of DEMO_RESOURCES) {
+    const data = { name: resource.name, kind: 'SPECIALIST', capacity: 1, isActive: true } as const;
+    await tx.bookingResource.upsert({
+      where: { id: resource.id },
+      create: { id: resource.id, tenantId: DEMO_TENANT_ID, ...data },
+      update: data,
+    });
+  }
+  for (const b of DEMO_BOOKINGS) {
+    const service = DEMO_SERVICES[b.serviceIndex];
+    const resource = DEMO_RESOURCES[b.resourceIndex];
+    if (service === undefined || resource === undefined) throw new Error('Invalid demo booking');
+    await tx.contact.upsert({
+      where: { id: b.contactId },
+      create: {
+        id: b.contactId,
+        tenantId: DEMO_TENANT_ID,
+        channelType: 'MANUAL',
+        externalUserId: b.externalUserId,
+        displayName: b.contactName,
+      },
+      update: { displayName: b.contactName },
+    });
+    const startAt = zonedDateTimeToUtc(workingDayAhead(b.workingDaysAhead), b.time, DEMO_TIMEZONE);
+    const data = {
+      contactId: b.contactId,
+      serviceId: service.id,
+      resourceId: resource.id,
+      bookingMode: 'HOURLY',
+      status: 'CONFIRMED',
+      startAt,
+      endAt: new Date(startAt.getTime() + service.durationMinutes * 60_000),
+      estimatedValueMinor: service.priceMinor,
+      currency: 'AMD',
+      isAfterHoursBooking: b.afterHours,
+      bookedBy: b.afterHours ? 'AI' : 'HUMAN',
+      calendarSyncStatus: 'NOT_CONNECTED',
+    } as const;
+    await tx.booking.upsert({
+      where: { id: b.id },
+      create: { id: b.id, tenantId: DEMO_TENANT_ID, idempotencyKey: `demo-seed-${b.id}`, ...data },
+      update: data,
+    });
+  }
+}
 
 interface DemoKnowledgeSource {
   id: string;
@@ -270,6 +383,7 @@ export async function seedDemo(): Promise<void> {
     }
 
     const chunkCount = await seedKnowledge(tx);
+    await seedBookings(tx);
 
     await tx.auditLog.create({
       data: {
@@ -282,13 +396,15 @@ export async function seedDemo(): Promise<void> {
           services: DEMO_SERVICES.length,
           knowledgeSources: DEMO_KNOWLEDGE.length,
           knowledgeChunks: chunkCount,
+          bookingResources: DEMO_RESOURCES.length,
+          bookings: DEMO_BOOKINGS.length,
         },
       },
     });
   });
 
   log(
-    `Aura Beauty Studio ready (tenant ${DEMO_TENANT_ID}, ${String(DEMO_SERVICES.length)} services, ${String(DEMO_KNOWLEDGE.length)} READY knowledge sources)`,
+    `Aura Beauty Studio ready (tenant ${DEMO_TENANT_ID}, ${String(DEMO_SERVICES.length)} services, ${String(DEMO_KNOWLEDGE.length)} READY knowledge sources, ${String(DEMO_RESOURCES.length)} specialists, ${String(DEMO_BOOKINGS.length)} bookings)`,
   );
   log(`Login: ${DEMO_OWNER_EMAIL} / ${DEMO_OWNER_PASSWORD}`);
 }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { BusinessHoursSchema } from './business-hours';
+import { BookingModeSchema } from './bookings';
+import { BusinessHoursSchema, TimeOfDaySchema } from './business-hours';
 import { LanguageCodeSchema, nonEmptyPatch } from './common';
 
 export const TONES_OF_VOICE = [
@@ -22,6 +23,25 @@ export const LLM_MODELS = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'] as const;
 export const LlmModelSchema = z.enum(LLM_MODELS);
 export type LlmModel = z.infer<typeof LlmModelSchema>;
 
+export const BOOKING_BUFFER_MAX_MINUTES = 120;
+
+/**
+ * Public map link: must parse as a URL whose protocol is exactly `http:` or
+ * `https:` (rejects `javascript:`, `data:`, `file:` … that `z.url()` accepts).
+ */
+export const HttpUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (value) => {
+      if (!URL.canParse(value)) return false;
+      const { protocol } = new URL(value);
+      return protocol === 'http:' || protocol === 'https:';
+    },
+    { error: 'Enter a valid http(s) link' },
+  );
+
 export const AiConfigSchema = z.object({
   personaName: z.string(),
   toneOfVoice: ToneOfVoiceSchema,
@@ -34,6 +54,12 @@ export const AiConfigSchema = z.object({
   temperature: z.number(),
   maxTokensPerReply: z.number().int(),
   monthlyTokenBudget: z.number().int(),
+  bookingMode: BookingModeSchema,
+  bookingBufferMinutes: z.number().int(),
+  checkInTime: z.string(),
+  checkOutTime: z.string(),
+  businessAddress: z.string().nullable(),
+  googleMapsUrl: z.string().nullable(),
   updatedAt: z.string(),
 });
 export type AiConfig = z.infer<typeof AiConfigSchema>;
@@ -61,6 +87,12 @@ export const UpdateAiConfigRequestSchema = nonEmptyPatch(
     temperature: z.number().min(0).max(1).optional(),
     maxTokensPerReply: z.number().int().min(50).max(2000).optional(),
     monthlyTokenBudget: z.number().int().min(0).max(1_000_000_000).optional(),
+    bookingMode: BookingModeSchema.optional(),
+    bookingBufferMinutes: z.number().int().min(0).max(BOOKING_BUFFER_MAX_MINUTES).optional(),
+    checkInTime: TimeOfDaySchema.optional(),
+    checkOutTime: TimeOfDaySchema.optional(),
+    businessAddress: z.string().trim().max(300).nullable().optional(),
+    googleMapsUrl: HttpUrlSchema.nullable().optional(),
   }),
 );
 export type UpdateAiConfigRequest = z.infer<typeof UpdateAiConfigRequestSchema>;

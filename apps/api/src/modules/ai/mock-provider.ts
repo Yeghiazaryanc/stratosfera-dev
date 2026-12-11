@@ -2,13 +2,14 @@ import { type LanguageCode, formatMinorCurrency, tokenizeForEmbedding } from '@s
 import { formatBusinessHours } from './format';
 import { detectLanguage, replyLanguage } from './language';
 import {
-  type CatalogService,
   type KnowledgeSnippet,
   type LlmGenerateInput,
   type LlmGenerateOutput,
   type LlmProvider,
   LlmProviderError,
 } from './llm-provider';
+import { runMockBookingTurn } from './mock-booking';
+import { matchServices, matchesKeyword, type NormalizedText, normalize } from './mock-nlu';
 import { estimateCostUsdMicros } from './pricing';
 
 /**
@@ -84,51 +85,6 @@ const INTENT_KEYWORDS: Readonly<Record<Intent, readonly string[]>> = {
   thanks: ['merci', 'shnorhakal', 'thank', 'спасибо', 'շնորհակալ'],
 };
 
-/** Service categories: customer keywords → words that identify the service by name. */
-const SERVICE_CATEGORIES: readonly {
-  keywords: readonly string[];
-  nameAnchors: readonly string[];
-}[] = [
-  {
-    keywords: [
-      'haircut',
-      'hair cut',
-      'sanrvacq',
-      'sanrvac',
-      'sanrvel',
-      'սանրվ',
-      'стрижк',
-      'подстри',
-    ],
-    nameAnchors: ['haircut', 'սանրվածք', 'стрижк'],
-  },
-  {
-    keywords: ['color', 'colour', 'dye', 'nerk', 'ներկ', 'окраш', 'покрас'],
-    nameAnchors: ['color', 'colour', 'ներկ', 'окраш'],
-  },
-  {
-    keywords: [
-      'manicure',
-      'nail',
-      'manikyur',
-      'maniqur',
-      'մանիկյուր',
-      'մատնահարդար',
-      'маникюр',
-      'ногт',
-    ],
-    nameAnchors: ['manicure', 'մատնահարդար', 'маникюр'],
-  },
-  {
-    keywords: ['pedicure', 'pedikyur', 'պեդիկյուր', 'ոտնահարդար', 'педикюр'],
-    nameAnchors: ['pedicure', 'ոտնահարդար', 'педикюр'],
-  },
-  {
-    keywords: ['facial', 'face', 'demq', 'դեմք', 'лиц', 'чистк'],
-    nameAnchors: ['facial', 'դեմք', 'лиц'],
-  },
-];
-
 type Phrase =
   | 'greet'
   | 'pricesAll'
@@ -188,41 +144,12 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
   },
 };
 
-interface NormalizedText {
-  text: string;
-  tokens: readonly string[];
-}
-
-function normalize(raw: string): NormalizedText {
-  // Strip Armenian intra-word punctuation (՞ ՛ ՜) and Latin "@" (= "ը").
-  const text = raw.toLowerCase().replace(/[՛-՞@]/g, '');
-  return { text, tokens: text.split(/[^\p{L}]+/u).filter((t) => t.length > 0) };
-}
-
-function matchesKeyword({ text, tokens }: NormalizedText, keyword: string): boolean {
-  if (keyword.includes(' ')) return text.includes(keyword);
-  return tokens.some((t) => (keyword.length <= 2 ? t === keyword : t.startsWith(keyword)));
-}
-
 function detectIntents(input: NormalizedText): Set<Intent> {
   const intents = new Set<Intent>();
   for (const intent of INTENTS) {
     if (INTENT_KEYWORDS[intent].some((k) => matchesKeyword(input, k))) intents.add(intent);
   }
   return intents;
-}
-
-function matchServices(
-  input: NormalizedText,
-  services: readonly CatalogService[],
-): CatalogService[] {
-  const anchors = SERVICE_CATEGORIES.filter((c) =>
-    c.keywords.some((k) => matchesKeyword(input, k)),
-  ).flatMap((c) => c.nameAnchors);
-  return services.filter((s) => {
-    const name = s.name.toLowerCase();
-    return anchors.some((a) => name.includes(a));
-  });
 }
 
 const KNOWLEDGE_EXCERPT_MAX_CHARS = 320;
@@ -318,18 +245,29 @@ export function composeMockReply(input: LlmGenerateInput): { text: string; lang:
 export class MockLlmProvider implements LlmProvider {
   readonly name = 'mock' as const;
 
-  generateReply(input: LlmGenerateInput, signal: AbortSignal): Promise<LlmGenerateOutput> {
+  async generateReply(input: LlmGenerateInput, signal: AbortSignal): Promise<LlmGenerateOutput> {
     if (signal.aborted) {
-      return Promise.reject(new LlmProviderError('aborted', 'Mock generation aborted'));
+      throw new LlmProviderError('aborted', 'Mock generation aborted');
     }
-    const { text } = composeMockReply(input);
+    const plain = composeMockReply(input);
+    const bookingTurn =
+      input.tools !== undefined && input.context.booking !== undefined
+        ? await runMockBookingTurn(
+            input.userMessage,
+            input.context,
+            input.context.booking,
+            input.tools,
+            plain.lang,
+          )
+        : null;
+    const text = bookingTurn?.text ?? plain.text;
     const promptChars =
       input.systemPrompt.length +
       input.history.reduce((sum, t) => sum + t.content.length, 0) +
       input.userMessage.length;
     const promptTokens = estimateTokens(' '.repeat(promptChars));
     const completionTokens = estimateTokens(text);
-    return Promise.resolve({
+    return {
       text,
       detectedLanguage: detectLanguage(input.userMessage),
       model: input.model,
@@ -338,7 +276,8 @@ export class MockLlmProvider implements LlmProvider {
       estimatedCostUsdMicros:
         estimateCostUsdMicros(input.model, promptTokens, completionTokens) ?? 0,
       // Simulated (no real network call): base RTT + per-token generation time.
-      latencyMs: 320 + completionTokens * 9,
-    });
+      latencyMs: 320 + completionTokens * 9 + (bookingTurn?.toolRounds ?? 0) * 180,
+      toolRounds: bookingTurn?.toolRounds ?? 0,
+    };
   }
 }

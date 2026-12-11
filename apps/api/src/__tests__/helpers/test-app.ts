@@ -14,6 +14,10 @@ import { createMediaPreprocessor } from '../../modules/ai/media-preprocessor';
 import { MockEmbeddingProvider } from '../../modules/ai/mock-embedding-provider';
 import type { IndexingQueue } from '../../modules/knowledge/indexing-queue';
 import { MockLlmProvider } from '../../modules/ai/mock-provider';
+import { createTokenCipher } from '../../lib/token-crypto';
+import type { ReminderScheduler, ReminderTarget } from '../../modules/bookings/reminder-queue';
+import { MockCalendarProvider } from '../../modules/calendar/mock-provider';
+import type { OAuthStatePayload, OAuthStateStore } from '../../modules/calendar/oauth-state';
 
 export const TEST_ACCESS_SECRET = new TextEncoder().encode(
   'test-secret-test-secret-test-secret-0123',
@@ -63,6 +67,48 @@ export function createRecordingQueue(): IndexingQueue & { payloads: unknown[] } 
   };
 }
 
+/** Test-only token cipher (distinct master secret from the access-token key). */
+export const TEST_TOKEN_CIPHER = createTokenCipher('test-oauth-token-master-secret-0123456789');
+
+/** In-process single-use state store (same NX / GETDEL contract as the Redis one). */
+export function createMemoryOAuthStateStore(): OAuthStateStore {
+  const entries = new Map<string, OAuthStatePayload>();
+  return {
+    save(nonce, payload) {
+      if (entries.has(nonce)) return Promise.resolve(false);
+      entries.set(nonce, payload);
+      return Promise.resolve(true);
+    },
+    consume(nonce) {
+      const payload = entries.get(nonce) ?? null;
+      entries.delete(nonce);
+      return Promise.resolve(payload);
+    },
+  };
+}
+
+/** Reminder scheduler stub recording scheduled / cancelled bookings. */
+export function createRecordingReminderScheduler(): ReminderScheduler & {
+  scheduled: ReminderTarget[];
+  cancelled: string[];
+} {
+  const scheduled: ReminderTarget[] = [];
+  const cancelled: string[] = [];
+  return {
+    scheduled,
+    cancelled,
+    schedule(target) {
+      scheduled.push(target);
+      return Promise.resolve([]);
+    },
+    cancel(bookingId) {
+      cancelled.push(bookingId);
+      return Promise.resolve();
+    },
+    close: () => Promise.resolve(),
+  };
+}
+
 export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
   return createApp({
     logger: createLogger({ level: 'silent' }),
@@ -81,6 +127,10 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     embeddingProvider: new MockEmbeddingProvider(),
     objectStorage: createTestStorage(),
     indexingQueue: createRecordingQueue(),
+    calendarProvider: new MockCalendarProvider(),
+    tokenCipher: TEST_TOKEN_CIPHER,
+    oauthStateStore: createMemoryOAuthStateStore(),
+    reminderScheduler: createRecordingReminderScheduler(),
     ...overrides,
   });
 }
