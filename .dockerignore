@@ -18,6 +18,9 @@
 **/.env
 **/.env.*
 
+# Dev-only stress-test runner (never part of the image).
+apps/api/scripts
+
 # Only the web manifest is needed (pnpm workspace lockfile consistency).
 apps/web/*
 !apps/web/package.json

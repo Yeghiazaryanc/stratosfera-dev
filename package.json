@@ -15,7 +15,8 @@
     "lint": "eslint . --max-warnings 0",
     "test": "pnpm -r test",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "stress": "pnpm --filter @stratosfera/api exec tsx scripts/stress-test.ts"
   },
   "devDependencies": {
     "@eslint/js": "9.39.5",

@@ -48,7 +48,13 @@ The browser only talks to Vercel. The API is reached directly only by Vercel's r
 
    The migrations grant table and function privileges to `stratosfera_app`. These include `EXECUTE` on the `SECURITY DEFINER` resolvers `resolve_channel_connection_tenant` and `resolve_subscription_tenant_by_paddle`.
 4. Connection strings:
-   - `DATABASE_URL` uses the **pooled** host (`-pooler`), `stratosfera_app`, `sslmode=require&pgbouncer=true&connection_limit=10`. RLS uses `SET LOCAL` inside transactions only, so it is safe with PgBouncer transaction pooling.
+   - `DATABASE_URL` uses the **pooled** host (`-pooler`), `stratosfera_app`, `sslmode=require&pgbouncer=true&connection_limit=15&pool_timeout=15`. RLS uses `SET LOCAL` inside transactions only, so it is safe with PgBouncer transaction pooling.
+   - **Why these pool settings:**
+     - Without `connection_limit`, Prisma sizes each process's pool at `cpus * 2 + 1`. That is 5 on a 2-vCPU VPS and 9 on a CPX31 (4 vCPU). It is too tight for the worker, which runs 6 BullMQ consumers (`meta-inbound` and `ai-reply-debounce` alone at concurrency 5 each), alongside API traffic. A pool that small queues work and ends in `P2024` pool timeouts.
+     - `connection_limit=15` per process means api + worker open 30 client connections to Neon's PgBouncer pooler. The pooler multiplexes them onto a small set of server connections, so 15 per process is handled cleanly.
+     - `pool_timeout=15` (Prisma's default is 10 s) gives short bursts a little more slack before `P2024`, without hiding a real outage.
+     - `pgbouncer=true` is mandatory with the `-pooler` host: it turns off named prepared statements, which PgBouncer transaction mode does not support.
+     - Evidence: the full-stack stress suite (`pnpm stress`, see `apps/api/scripts/stress-test.ts`) ran about 1,970 req/s from 40 concurrent users with 0 `P2024` and p95 36 ms. Re-run it after changing these values.
    - `DIRECT_URL` uses the **direct** host, `stratosfera_migrator`, `sslmode=require`. It is used only by the `migrate` container.
 5. Enable **Point-in-time restore** (at least 7 days of history) and note the project ID for rollbacks (§9).
 
