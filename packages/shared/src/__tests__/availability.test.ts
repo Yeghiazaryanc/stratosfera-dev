@@ -166,6 +166,56 @@ describe('isWithinBusinessHours', () => {
   });
 });
 
+describe('24/7 mode', () => {
+  it('opens a closed day and offers starts across the whole local day', () => {
+    // Sunday is closed in SALON, but a 24/7 business is always open.
+    const result = hourly({ date: '2026-12-13', now: at('2026-12-01T00:00:00Z'), is24x7: true });
+    expect(result.closed).toBe(false);
+    expect(result.slots).toHaveLength(48); // 00:00 … 23:30 local, 30-min step
+    expect(result.slots[0]?.startAt).toBe(
+      zonedDateTimeToUtc('2026-12-13', '00:00', YEREVAN).toISOString(),
+    );
+    expect(result.slots.at(-1)?.startAt).toBe(
+      zonedDateTimeToUtc('2026-12-13', '23:30', YEREVAN).toISOString(),
+    );
+  });
+
+  it('still respects busy blocks, the buffer and the minimum lead time', () => {
+    const night = interval('2026-12-13T22:00:00Z', '2026-12-13T23:00:00Z'); // 02:00–03:00 local Mon
+    const result = hourly({
+      is24x7: true,
+      now: at('2026-12-13T20:00:00Z'), // 00:00 local → earliest start 00:30
+      bufferMinutes: 30,
+      busyIntervalsByResource: new Map([[ANI.id, [night]]]),
+    });
+    const starts = result.slots.map((s) => s.startAt);
+    expect(starts[0]).toBe(zonedDateTimeToUtc('2026-12-14', '00:30', YEREVAN).toISOString());
+    for (const blocked of ['01:00', '01:30', '02:00', '02:30', '03:00']) {
+      expect(starts).not.toContain(
+        zonedDateTimeToUtc('2026-12-14', blocked, YEREVAN).toISOString(),
+      );
+    }
+    expect(starts).toContain(zonedDateTimeToUtc('2026-12-14', '00:30', YEREVAN).toISOString());
+    expect(starts).toContain(zonedDateTimeToUtc('2026-12-14', '03:30', YEREVAN).toISOString());
+  });
+
+  it('yields only the hours that exist on a DST day (America/New_York, 23h)', () => {
+    const result = hourly({
+      date: '2026-03-08',
+      timezone: 'America/New_York',
+      now: at('2026-03-01T00:00:00Z'),
+      is24x7: true,
+    });
+    expect(result.slots).toHaveLength(46);
+  });
+
+  it('isWithinBusinessHours accepts any non-empty interval', () => {
+    const sundayNight = interval('2026-12-12T22:00:00Z', '2026-12-12T23:00:00Z');
+    expect(isWithinBusinessHours(sundayNight, YEREVAN, SALON)).toBe(false);
+    expect(isWithinBusinessHours(sundayNight, YEREVAN, SALON, { is24x7: true })).toBe(true);
+  });
+});
+
 describe('computeMultiDayAvailability (hotel)', () => {
   const DOUBLE: AvailabilityResource = {
     id: 'c0000000-0000-4000-8000-000000000002',

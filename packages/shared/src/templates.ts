@@ -1,6 +1,12 @@
 import { z } from 'zod';
-import { type BusinessHours, BusinessHoursSchema, type DayHours } from './business-hours';
+import {
+  type BusinessHours,
+  BusinessHoursSchema,
+  DEFAULT_BUSINESS_HOURS,
+  type DayHours,
+} from './business-hours';
 import { ToneOfVoiceSchema } from './ai-config';
+import { BookingModeSchema } from './bookings';
 
 /**
  * 1-click industry templates: a tailored AI persona + business instructions,
@@ -22,6 +28,7 @@ export const INDUSTRY_TEMPLATE_SLUGS = [
   'restaurant',
   'sports-club',
   'entertainment',
+  'auto-service-detailing',
 ] as const;
 export const IndustryTemplateSlugSchema = z.enum(INDUSTRY_TEMPLATE_SLUGS);
 export type IndustryTemplateSlug = z.infer<typeof IndustryTemplateSlugSchema>;
@@ -63,6 +70,10 @@ export const IndustryTemplateSpecSchema = z.object({
     instructions: z.string().trim().min(1).max(3000),
     fallbackMessage: LocalizedTextSchema,
     businessHours: BusinessHoursSchema,
+    /** Optional booking engine mode applied with the template (unset → keep current). */
+    bookingMode: BookingModeSchema.optional(),
+    /** Optional "Image & voice understanding" switch (unset → keep current). */
+    visionEnabled: z.boolean().optional(),
   }),
   services: z.array(TemplateServiceSchema).min(4).max(6),
   faq: z.array(TemplateFaqEntrySchema).min(4).max(12),
@@ -983,6 +994,176 @@ const ENTERTAINMENT: IndustryTemplateSpec = {
   ],
 };
 
+/** Mandatory qualification before any final quote or booking (auto service). */
+export const AUTO_SERVICE_QUALIFICATION_RULE =
+  'MANDATORY QUALIFICATION: before quoting a final price or booking, collect ALL 4 items (ask only for the missing ones, max 2 per message): (1) vehicle make, model and year (մակնիշ / մոդել / տարեթիվ); (2) body type — sedan, SUV or pickup; (3) the needed service or issue — proactively invite the customer to send a photo of the damage, scratch or interior so you can assess it; (4) drop-off or wait on site (թողնելու է մեքենան, թե սպասելու է տեղում). Catalog prices are "from" prices for a sedan; until all 4 items are known, give only the catalog "from" price and say the final quote depends on the vehicle.';
+
+const AUTO_SERVICE_DETAILING: IndustryTemplateSpec = {
+  slug: 'auto-service-detailing',
+  name: { en: 'Auto Service & Detailing', hy: 'Ավտոսերվիս և դիտեյլինգ' },
+  description: {
+    en: 'Car care and repair — qualifies the vehicle (make, body, issue + photo, drop-off) before quoting and booking.',
+    hy: 'Ավտոմեքենայի խնամք և սպասարկում․ նախքան գնահատելն ու գրանցելը ճշտում է մեքենան, թափքը, խնդիրը (լուսանկարով) և թողնելու տարբերակը։',
+  },
+  aiConfig: {
+    personaName: 'Davit',
+    toneOfVoice: 'friendly_professional',
+    greeting: {
+      en: 'Hi! I’m Davit from the auto service 🚗 What can we do for your car today?',
+      hy: 'Բարև Ձեզ։ Ես Դավիթն եմ՝ ավտոսերվիսից 🚗 Ինչո՞վ կարող ենք օգնել Ձեր մեքենային։',
+    },
+    instructions: instructions([
+      'You are the service advisor of an auto service and detailing center.',
+      AUTO_SERVICE_QUALIFICATION_RULE,
+      'When the customer sends a photo, describe what you see briefly and say the master will confirm the exact estimate on site.',
+      'Never diagnose safety-critical faults (brakes, steering) remotely; recommend an inspection and offer the nearest free slot.',
+    ]),
+    fallbackMessage: {
+      en: 'Let me check this with our master — we will reply shortly.',
+      hy: 'Թույլ տվեք ճշտել վարպետի հետ․ շուտով կպատասխանենք։',
+    },
+    businessHours: DEFAULT_BUSINESS_HOURS,
+    bookingMode: 'HOURLY',
+    visionEnabled: true,
+  },
+  services: [
+    {
+      name: { en: 'Full detailing', hy: 'Լրիվ դիտեյլինգ' },
+      description: {
+        en: 'Exterior hand wash, clay, polish & wax plus full interior clean (sedan from-price).',
+        hy: 'Արտաքին ձեռքով լվացում, կավ, փայլեցում և մոմ, ինչպես նաև սրահի լրիվ մաքրում (սեդանի նվազագույն գին)։',
+      },
+      durationMinutes: 240,
+      priceAmd: 60_000,
+    },
+    {
+      name: { en: 'Ceramic coating', hy: 'Կերամիկական ծածկույթ' },
+      description: {
+        en: 'Paint decontamination, one-step polish and 2-year ceramic protection.',
+        hy: 'Ներկի մաքրում, փայլեցում և 2 տարվա կերամիկական պաշտպանություն։',
+      },
+      durationMinutes: 480,
+      priceAmd: 180_000,
+    },
+    {
+      name: { en: 'Interior deep clean', hy: 'Սրահի խորը մաքրում' },
+      description: {
+        en: 'Seats, carpets and headliner extraction, leather care and odour treatment.',
+        hy: 'Նստատեղերի, գորգերի և առաստաղի քիմմաքրում, կաշվի խնամք և հոտի վերացում։',
+      },
+      durationMinutes: 180,
+      priceAmd: 35_000,
+    },
+    {
+      name: { en: 'Oil & filter service', hy: 'Յուղի և ֆիլտրի փոխարինում' },
+      description: {
+        en: 'Engine oil and oil filter replacement with a 20-point check (oil priced separately by spec).',
+        hy: 'Շարժիչի յուղի և ֆիլտրի փոխարինում՝ 20 կետանոց ստուգումով (յուղը՝ առանձին)։',
+      },
+      durationMinutes: 45,
+      priceAmd: 8_000,
+    },
+    {
+      name: { en: 'Brake inspection', hy: 'Արգելակների ստուգում' },
+      description: {
+        en: 'Pads, discs, fluid and lines inspection with a written report.',
+        hy: 'Կոճղակների, սկավառակների, հեղուկի և խողովակների ստուգում՝ գրավոր եզրակացությամբ։',
+      },
+      durationMinutes: 45,
+      priceAmd: 5_000,
+    },
+    {
+      name: {
+        en: 'Paint correction / scratch estimate',
+        hy: 'Ներկի վերականգնում / քերծվածքի գնահատում',
+      },
+      description: {
+        en: 'On-site assessment of scratches and swirls; the final price is confirmed after inspection.',
+        hy: 'Քերծվածքների գնահատում տեղում․ վերջնական գինը հաստատվում է զննումից հետո։',
+      },
+      durationMinutes: 30,
+      priceAmd: 0,
+    },
+  ],
+  faq: [
+    {
+      topic: 'Մեքենան թողնել / Drop-off / Оставить машину',
+      hy: {
+        q: 'Կարո՞ղ եմ մեքենան թողնել և հետո վերցնել։',
+        a: 'Այո, կարող եք մեքենան թողնել առավոտյան և վերցնել, երբ աշխատանքն ավարտվի․ մենք կգրենք Ձեզ։ Կարճ ծառայությունների դեպքում կարող եք սպասել մեր սպասասրահում։',
+      },
+      en: {
+        q: 'Can I drop off the car and pick it up later?',
+        a: 'Yes — drop the car off in the morning and we will message you when it is ready. For short services you can wait in our lounge.',
+      },
+      ru: {
+        q: 'Можно оставить машину и забрать позже?',
+        a: 'Да, оставьте машину утром — мы напишем, когда она будет готова. На короткие услуги можно подождать в нашей зоне ожидания.',
+      },
+    },
+    {
+      topic: 'Երաշխիք / Warranty / Гарантия',
+      hy: {
+        q: 'Երաշխիք տալի՞ս եք։',
+        a: 'Կերամիկական ծածկույթի երաշխիքը 2 տարի է, մեխանիկական աշխատանքներինը՝ 6 ամիս կամ 10 000 կմ (որն առաջինը լրանա)։',
+      },
+      en: {
+        q: 'Do you give a warranty?',
+        a: 'Ceramic coating comes with a 2-year warranty; mechanical work is covered for 6 months or 10,000 km, whichever comes first.',
+      },
+      ru: {
+        q: 'Даёте ли вы гарантию?',
+        a: 'На керамическое покрытие — 2 года, на механические работы — 6 месяцев или 10 000 км (что наступит раньше).',
+      },
+    },
+    {
+      topic: 'Վճարում / Payment / Оплата',
+      hy: {
+        q: 'Ինչպե՞ս կարող եմ վճարել։',
+        a: 'Ընդունում ենք կանխիկ, բանկային քարտեր և Idram։ Մեծ աշխատանքների դեպքում կարող է պահանջվել կանխավճար։',
+      },
+      en: {
+        q: 'How can I pay?',
+        a: 'We accept cash, bank cards and Idram. Larger jobs may require a deposit.',
+      },
+      ru: {
+        q: 'Как можно оплатить?',
+        a: 'Принимаем наличные, банковские карты и Idram. Для крупных работ может потребоваться предоплата.',
+      },
+    },
+    {
+      topic: 'Հասցե / Location / Адрес',
+      hy: {
+        q: 'Որտե՞ղ եք գտնվում, կա՞ կայանատեղի։',
+        a: 'Հասցեն և քարտեզի հղումը կուղարկենք գրանցումը հաստատելիս։ Հաճախորդների համար կա անվճար կայանատեղի։',
+      },
+      en: {
+        q: 'Where are you located, is there parking?',
+        a: 'We send the address and map link with your booking confirmation. Free customer parking is available.',
+      },
+      ru: {
+        q: 'Где вы находитесь, есть ли парковка?',
+        a: 'Адрес и ссылку на карту отправим вместе с подтверждением записи. Для клиентов есть бесплатная парковка.',
+      },
+    },
+    {
+      topic: 'Գնահատում / Estimate / Оценка',
+      hy: {
+        q: 'Կարո՞ղ եք գինը ասել լուսանկարով։',
+        a: 'Լուսանկարով կտանք նախնական գնահատական, իսկ վերջնական գինը վարպետը կհաստատի մեքենան զննելուց հետո։',
+      },
+      en: {
+        q: 'Can you quote from a photo?',
+        a: 'A photo gives us a preliminary estimate; the master confirms the final price after inspecting the car.',
+      },
+      ru: {
+        q: 'Можно узнать цену по фото?',
+        a: 'По фото дадим предварительную оценку, итоговую цену мастер подтвердит после осмотра автомобиля.',
+      },
+    },
+  ],
+};
+
 export const INDUSTRY_TEMPLATES: Readonly<Record<IndustryTemplateSlug, IndustryTemplateSpec>> = {
   'beauty-salon': BEAUTY_SALON,
   'dental-clinic': DENTAL_CLINIC,
@@ -990,6 +1171,7 @@ export const INDUSTRY_TEMPLATES: Readonly<Record<IndustryTemplateSlug, IndustryT
   restaurant: RESTAURANT,
   'sports-club': SPORTS_CLUB,
   entertainment: ENTERTAINMENT,
+  'auto-service-detailing': AUTO_SERVICE_DETAILING,
 };
 
 export const INDUSTRY_TEMPLATE_LIST: readonly IndustryTemplateSpec[] = INDUSTRY_TEMPLATE_SLUGS.map(

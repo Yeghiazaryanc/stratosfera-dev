@@ -2,6 +2,7 @@ import { withTenantContext } from '@stratosfera/db';
 import {
   AppError,
   type AvailabilityQuery,
+  type HourlySlot,
   type AvailabilityResponse,
   AvailabilityResponseSchema,
   addLocalDays,
@@ -23,6 +24,22 @@ import {
   widen,
 } from './booking-context';
 import { multiDayRejection } from './booking-errors';
+
+/** Nearest-open-days scan limits (kept small: one FreeBusy + one DB query in total). */
+export const ALTERNATIVE_DAYS_SCAN = 5;
+export const ALTERNATIVE_DAYS_MAX_RESULTS = 3;
+
+export interface AlternativeDay {
+  date: string;
+  slots: HourlySlot[];
+}
+
+export interface AlternativeDaysQuery {
+  serviceId: string;
+  /** The requested (full / closed) date; the scan starts the next day. */
+  fromDate: string;
+  partySize?: number;
+}
 
 export interface AvailabilityServiceDeps {
   calendarService: CalendarConnectionService;
@@ -140,6 +157,7 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
         now: now(),
         resources: resourceDtos,
         busyIntervalsByResource: busy,
+        is24x7: ctx.settings.is24x7,
         ...(query.partySize !== undefined && { partySize: query.partySize }),
       });
       return AvailabilityResponseSchema.parse({
@@ -151,6 +169,77 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
         slots: result.slots,
         resources: resourceDtos,
       });
+    },
+
+    /**
+     * Nearest open days after a full / closed `fromDate` (HOURLY / TABLE):
+     * scans up to `maxDays` calendar days and stops at `maxResults` days with
+     * free slots. Latency stays flat: one context TX, ONE Google FreeBusy call
+     * and ONE DB busy query over the whole window, then pure per-day math.
+     */
+    async findAlternativeDays(
+      tenantId: string,
+      query: AlternativeDaysQuery,
+      correlationId: string,
+      limits: { maxDays?: number; maxResults?: number } = {},
+    ): Promise<AlternativeDay[]> {
+      const maxDays = limits.maxDays ?? ALTERNATIVE_DAYS_SCAN;
+      const maxResults = limits.maxResults ?? ALTERNATIVE_DAYS_MAX_RESULTS;
+      if (parseLocalDate(query.fromDate) === null || maxDays <= 0 || maxResults <= 0) return [];
+      const ctx = await withTenantContext(tenantId, (tx) =>
+        loadBookingContext(tx, tenantId, query.serviceId),
+      );
+      if (ctx.settings.bookingMode === 'MULTI_DAY') return [];
+      const firstDay = addLocalDays(query.fromDate, 1);
+      const days = Array.from({ length: maxDays }, (_, i) => addLocalDays(firstDay, i));
+      const window = widen(
+        {
+          start: zonedDateTimeToUtc(firstDay, '00:00', ctx.timezone),
+          // + duration: 24/7 slots that start late may run past midnight.
+          end: new Date(
+            zonedDateTimeToUtc(addLocalDays(firstDay, maxDays), '00:00', ctx.timezone).getTime() +
+              ctx.service.durationMinutes * 60_000,
+          ),
+        },
+        ctx.settings.bufferMinutes,
+      );
+      const resources = ctx.resources;
+      const google = await loadGoogleBusy(calendarService, logger, {
+        tenantId,
+        resources,
+        window,
+        timezone: ctx.timezone,
+        correlationId,
+      });
+      const db = await withTenantContext(tenantId, (tx) =>
+        loadDbBusy(
+          tx,
+          tenantId,
+          resources.map((r) => r.id),
+          window,
+        ),
+      );
+      const busy = mergeBusy(db, google);
+      const resourceDtos = resources.map(toAvailabilityResource);
+      const nowValue = now();
+      const found: AlternativeDay[] = [];
+      for (const date of days) {
+        const result = computeHourlyAvailability({
+          date,
+          timezone: ctx.timezone,
+          businessHours: ctx.settings.businessHours,
+          durationMinutes: ctx.service.durationMinutes,
+          bufferMinutes: ctx.settings.bufferMinutes,
+          now: nowValue,
+          resources: resourceDtos,
+          busyIntervalsByResource: busy,
+          is24x7: ctx.settings.is24x7,
+          ...(query.partySize !== undefined && { partySize: query.partySize }),
+        });
+        if (result.slots.length > 0) found.push({ date, slots: result.slots });
+        if (found.length >= maxResults) break;
+      }
+      return found;
     },
   };
 }

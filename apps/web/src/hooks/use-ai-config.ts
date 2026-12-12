@@ -1,6 +1,10 @@
 'use client';
 
-import { AiConfigResponseSchema, type UpdateAiConfigRequest } from '@stratosfera/shared';
+import {
+  AiConfigResponseSchema,
+  type UpdateAiConfigRequest,
+  WebhookTestResponseSchema,
+} from '@stratosfera/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiJson } from '@/lib/api-client';
 import { queryKeys } from '@/lib/query-keys';
@@ -20,5 +24,13 @@ export function useUpdateAiConfig() {
     onSuccess: (data) => {
       queryClient.setQueryData(queryKeys.aiConfig, data);
     },
+  });
+}
+
+/** Synchronous `webhook.test` ping to the saved booking webhook URL (managers only). */
+export function useSendTestWebhook() {
+  return useMutation({
+    mutationFn: () =>
+      apiJson('/api/v1/ai-config/webhook-test', WebhookTestResponseSchema, { method: 'POST' }),
   });
 }

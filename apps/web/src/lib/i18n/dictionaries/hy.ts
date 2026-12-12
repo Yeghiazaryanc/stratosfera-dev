@@ -317,6 +317,7 @@ export const hy = {
       rescheduled: 'Տեղափոխված է',
       cancelled: 'Չեղարկված է',
       conflict: 'Ժամը զբաղված է',
+      waitlisted: 'Ավելացվեց սպասման ցուցակում',
     },
     calendarSynced: 'Համաժամեցված է Google Calendar-ի հետ',
     calendarNotSynced: 'Օրացույցի հետ համաժամեցված չէ',
@@ -582,7 +583,7 @@ export const hy = {
     automationDescription: 'Մուլտիմոդալ ճանաչում, ձայնային պատասխաններ և ավտոմատ հիշեցումներ։',
     voiceReplyLabel: 'Պատասխանել ձայնով',
     voiceReplyHint:
-      'Ավելացնում է AI պատասխանների ձայնային տարբերակը անգլերեն, ռուսերեն, իսպաներեն, պորտուգալերեն և արաբերեն։',
+      'Ավելացնում է AI պատասխանների ձայնային տարբերակը անգլերեն, ռուսերեն, գերմաներեն, ֆրանսերեն, իտալերեն, իսպաներեն, պորտուգալերեն և արաբերեն։',
     voiceId: 'Ձայն',
     followUpLabel: 'Խելացի հիշեցում',
     followUpHint:
@@ -593,6 +594,32 @@ export const hy = {
     reviewHint: 'Կարծիք է խնդրում հաստատված այցելության ավարտից 2 ժամ անց։',
     reviewUrl: 'Կարծիքի հղում',
     reviewUrlHint: 'Դատարկ լինելու դեպքում օգտագործվում է Google Maps հղումը։',
+    closed: 'Փակ է',
+    is24x7Label: 'Բաց է 24/7',
+    is24x7Hint:
+      'Ամրագրումներ շուրջօրյա. ոչ մի հաղորդագրություն չի համարվում աշխատանքային ժամերից դուրս։',
+    is24x7Bypass:
+      '24/7 ռեժիմում շաբաթական գրաֆիկը չի կիրառվում։ Ձեր ժամերը պահպանվում են հետագայի համար։',
+    depositUrl: 'Կանխավճարի վճարման հղում',
+    depositUrlHint:
+      'Ըստ ցանկության։ Ուղարկվում է յուրաքանչյուր ամրագրման հաստատման հետ (օր.՝ Stripe կամ Idram)։',
+    webhookTitle: 'Ինտեգրացիաներ · Ելքային webhook',
+    webhookDescription:
+      'Ուղարկում է booking.created, booking.rescheduled և booking.cancelled իրադարձությունները ձեր CRM-ին կամ ավտոմատացման գործիքին։',
+    webhookUrl: 'Webhook URL',
+    webhookUrlHint: 'Հանրային https:// հասցե։ Մասնավոր և ներքին հասցեներն արգելափակված են։',
+    webhookSecret: 'Ստորագրման գաղտնաբառ',
+    webhookSecretConfigured: 'Կարգավորված է',
+    webhookSecretHint:
+      'Ըստ ցանկության, առնվազն 16 նիշ։ Ստորագրում է յուրաքանչյուր հարցում X-Stratosfera-Signature: sha256=… վերնագրով։ Թողեք դատարկ՝ ընթացիկը պահելու համար։',
+    webhookSecretWillClear: 'Գաղտնաբառը կհեռացվի պահպանելիս։',
+    webhookSecretClear: 'Հեռացնել գաղտնաբառը',
+    webhookTestHint: 'Ուղարկում է ստորագրված webhook.test իրադարձություն պահպանված URL-ին։',
+    webhookTest: 'Ուղարկել թեստային webhook',
+    webhookTestSending: 'Ուղարկվում է…',
+    webhookTestOk: 'Թեստային webhook-ը առաքվեց',
+    webhookTestFailed: 'Թեստային webhook-ը ձախողվեց',
+    webhookTestStatus: 'HTTP {status}',
   },
   bookings: {
     title: 'Գրանցումներ',
@@ -682,6 +709,8 @@ export const hy = {
     fieldResourceAny: 'Ցանկացած ազատ',
     fieldCustomerName: 'Հաճախորդի անուն',
     fieldCustomerPhone: 'Հեռախոս (ըստ ցանկության)',
+    fieldCustomerEmail: 'Էլ. փոստ (ըստ ցանկության)',
+    fieldCustomerEmailHint: 'Հեռախոսի բացակայության դեպքում հիշեցումները կուղարկվեն էլ. փոստով։',
     fieldNotes: 'Նշումներ (ըստ ցանկության)',
     slotsTitle: 'Ազատ ժամեր',
     slotsLoading: 'Ստուգում ենք ազատ ժամերը…',
@@ -737,6 +766,44 @@ export const hy = {
     deactivateResource: 'Ապաակտիվացնել {name}',
     activateResource: 'Ակտիվացնել {name}',
     managersOnlyResources: 'Միայն սեփականատերերն ու ադմինները կարող են կառավարել ռեսուրսները։',
+  },
+  waitlist: {
+    tab: 'Սպասման ցուցակ',
+    description:
+      'Հաճախորդներ, ովքեր ցանկանում էին ամբողջովին զբաղված օր։ Կապվեք նրանց հետ, երբ ժամ ազատվի, ապա նշեք արդյունքը։',
+    filterLabel: 'Զտել սպասման ցուցակը',
+    filterAll: 'Բոլորը',
+    status: {
+      OPEN: 'Բաց',
+      NOTIFIED: 'Տեղեկացված',
+      BOOKED: 'Ամրագրված',
+      CANCELLED: 'Չեղարկված',
+    },
+    loadError: 'Չհաջողվեց բեռնել սպասման ցուցակը',
+    emptyTitle: 'Սպասողներ չկան',
+    emptyDescription:
+      'Երբ օրը լցված է, AI-ն առաջարկում է սպասման ցուցակը, և նոր գրառումները կհայտնվեն այստեղ։',
+    anyDate: 'Ցանկացած օր',
+    anyService: 'Ցանկացած ծառայություն',
+    addedAt: 'Ավելացվել է {when}',
+    updated: 'Նշվեց որպես «{status}»',
+    colCustomer: 'Հաճախորդ',
+    colService: 'Ծառայություն',
+    colPreference: 'Նախընտրելի օր / ժամ',
+    colAdded: 'Ավելացվել է',
+    colStatus: 'Կարգավիճակ',
+    action: {
+      OPEN: 'Վերաբացել',
+      NOTIFIED: 'Տեղեկացված',
+      BOOKED: 'Ամրագրված',
+      CANCELLED: 'Չեղարկել',
+    },
+    actionLabel: {
+      OPEN: 'Վերաբացել {name}-ի գրառումը',
+      NOTIFIED: 'Նշել {name}-ին որպես տեղեկացված',
+      BOOKED: 'Նշել {name}-ին որպես ամրագրված',
+      CANCELLED: 'Չեղարկել {name}-ի գրառումը',
+    },
   },
   settings: {
     title: 'Աշխատատարածքի կարգավորումներ',

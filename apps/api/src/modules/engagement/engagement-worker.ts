@@ -6,13 +6,12 @@ import {
   FOLLOW_UP_MAX_WINDOW_MS,
   type FollowUpJobPayload,
   type LanguageCode,
-  LanguageCodeSchema,
   type ReviewJobPayload,
 } from '@stratosfera/shared';
 import { type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from '../../lib/logger';
-import { detectLanguage, replyLanguage } from '../ai/language';
+import { messageLocale } from '../ai/language';
 import { writeAudit } from '../shared/audit';
 import type {
   EngagementDispatcher,
@@ -126,9 +125,7 @@ async function isClaimed(tx: Tx, kind: EngagementKind, claimKey: string): Promis
 }
 
 function languageOf(text: string | undefined, fallback: string): LanguageCode {
-  if (text !== undefined && text.trim() !== '') return replyLanguage(detectLanguage(text));
-  const parsed = LanguageCodeSchema.safeParse(fallback);
-  return parsed.success ? parsed.data : 'en';
+  return messageLocale(text, fallback);
 }
 
 // ---------------------------------------------------------------------------
@@ -168,7 +165,7 @@ async function claimFollowUp(
       select: {
         contactId: true,
         isSandbox: true,
-        contact: { select: { channelType: true } },
+        contact: { select: { channelType: true, email: true } },
         tenant: { select: { name: true, defaultLanguage: true } },
       },
     });
@@ -243,6 +240,8 @@ async function claimFollowUp(
         bookingId: null,
         contactId: conversation.contactId,
         channelType: conversation.contact.channelType,
+        email: conversation.contact.email,
+        businessName: conversation.tenant.name,
         isSandbox: conversation.isSandbox,
         locale,
         text: followUpText(locale, conversation.tenant.name),
@@ -266,7 +265,7 @@ async function claimReview(
         endAt: true,
         contactId: true,
         conversationId: true,
-        contact: { select: { channelType: true } },
+        contact: { select: { channelType: true, email: true } },
         conversation: { select: { isSandbox: true } },
         tenant: { select: { name: true, defaultLanguage: true } },
       },
@@ -323,6 +322,8 @@ async function claimReview(
         bookingId: payload.bookingId,
         contactId: booking.contactId,
         channelType: booking.contact.channelType,
+        email: booking.contact.email,
+        businessName: booking.tenant.name,
         isSandbox: booking.conversation?.isSandbox ?? false,
         locale,
         text: reviewText(locale, booking.tenant.name, decision.reviewLink),

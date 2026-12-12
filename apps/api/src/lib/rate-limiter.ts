@@ -28,6 +28,8 @@ export interface RateLimitConfig {
   knowledgeUrlImport: RateLimitRule;
   /** POST /services/import, per tenant. */
   servicesImport: RateLimitRule;
+  /** POST /ai-config/webhook-test (synchronous outbound POST), per tenant. */
+  webhookTest: RateLimitRule;
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
@@ -36,6 +38,7 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   knowledgeSearch: { limit: 60, windowSec: 5 * 60 },
   knowledgeUrlImport: { limit: 10, windowSec: 10 * 60 },
   servicesImport: { limit: 10, windowSec: 10 * 60 },
+  webhookTest: { limit: 10, windowSec: 60 },
 };
 
 /**

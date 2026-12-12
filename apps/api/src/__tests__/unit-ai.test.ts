@@ -142,6 +142,55 @@ describe('buildSystemPrompt', () => {
   it('marks the business as closed after hours', () => {
     expect(buildSystemPrompt({ ...base, isAfterHours: true })).toMatch(/currently CLOSED/);
   });
+
+  it('lists all enabled AI languages and always answers Armenian in Armenian script', () => {
+    const prompt = buildSystemPrompt({
+      ...base,
+      supportedLanguages: ['hy', 'en', 'ru', 'de', 'fr', 'it', 'ar', 'es', 'pt'],
+    });
+    for (const label of [
+      'German (Deutsch)',
+      'French (Français)',
+      'Arabic (العربية)',
+      'Portuguese',
+    ]) {
+      expect(prompt).toContain(label);
+    }
+    expect(prompt).toContain('ALWAYS reply in clean, correct Armenian script (հայատառ)');
+    expect(prompt).toMatch(/transliteration \/ armeng/);
+    expect(prompt).toMatch(/ARABIC: understand Modern Standard Arabic and regional dialects/);
+    // The Arabic rule only appears when Arabic is enabled.
+    expect(buildSystemPrompt(base)).not.toMatch(/ARABIC:/);
+  });
+
+  it('describes 24/7 businesses as always open', () => {
+    const prompt = buildSystemPrompt({ ...base, is24x7: true, isAfterHours: false });
+    expect(prompt).toContain('OPEN 24/7');
+    expect(prompt).not.toContain('Mon–Fri 09:00–18:00');
+  });
+
+  it('adds contact-preference, deposit, upsell and waitlist booking rules when tools are on', () => {
+    const prompt = buildSystemPrompt({
+      ...base,
+      booking: {
+        bookingMode: 'HOURLY',
+        today: '2026-12-12',
+        nowIso: '2026-12-12T08:00:00.000Z',
+        customerName: null,
+        upcomingBookings: [],
+        businessAddress: null,
+        googleMapsUrl: null,
+      },
+    });
+    expect(prompt).toMatch(/phone\/WhatsApp number or email/);
+    expect(prompt).toMatch(
+      /name only and briefly mention that automated reminders will not be sent/,
+    );
+    expect(prompt).toContain('`depositPaymentUrl`');
+    expect(prompt).toMatch(/at most ONE short, polite suggestion/);
+    expect(prompt).toContain('`alternativeDays`');
+    expect(prompt).toContain('join_waitlist');
+  });
 });
 
 describe('MediaPreprocessor', () => {

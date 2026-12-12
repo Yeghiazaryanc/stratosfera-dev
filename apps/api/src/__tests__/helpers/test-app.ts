@@ -24,6 +24,16 @@ import { createTokenCipher } from '../../lib/token-crypto';
 import type { ReminderScheduler, ReminderTarget } from '../../modules/bookings/reminder-queue';
 import { MockCalendarProvider } from '../../modules/calendar/mock-provider';
 import type { OAuthStatePayload, OAuthStateStore } from '../../modules/calendar/oauth-state';
+import { MockEmailProvider } from '../../modules/notifications/email-provider';
+import {
+  type WebhookDeliverer,
+  type WebhookFetchFn,
+  createWebhookDeliverer,
+} from '../../modules/webhooks/outbound-webhook-delivery';
+import type {
+  EnqueueWebhookInput,
+  OutboundWebhookScheduler,
+} from '../../modules/webhooks/outbound-webhook-queue';
 import {
   type FetchFn,
   type ResolveFn,
@@ -157,6 +167,45 @@ export function createRecordingEngagementScheduler(): EngagementScheduler & {
   };
 }
 
+/** Outbound webhook producer stub recording enqueued events (payload included). */
+export function createRecordingWebhookScheduler(): OutboundWebhookScheduler & {
+  enqueued: (EnqueueWebhookInput & { deliveryId: string })[];
+} {
+  const enqueued: (EnqueueWebhookInput & { deliveryId: string })[] = [];
+  return {
+    enqueued,
+    enqueue(input) {
+      const deliveryId = randomUUID();
+      enqueued.push({ ...input, deliveryId });
+      return Promise.resolve(deliveryId);
+    },
+    close: () => Promise.resolve(),
+  };
+}
+
+export interface CapturedWebhookRequest {
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+}
+
+/**
+ * Real SSRF-checking webhook deliverer with the network faked: hostnames
+ * resolve via `dnsTable` (default: a public IP) and every POST is captured.
+ */
+export function createFakeWebhookDeliverer(
+  options: { status?: number; dnsTable?: Readonly<Record<string, string>> } = {},
+): { deliver: WebhookDeliverer; requests: CapturedWebhookRequest[] } {
+  const requests: CapturedWebhookRequest[] = [];
+  const resolve: ResolveFn = (hostname) =>
+    Promise.resolve([{ address: options.dnsTable?.[hostname] ?? FAKE_PUBLIC_IP, family: 4 }]);
+  const fetchFn: WebhookFetchFn = (url, init) => {
+    requests.push({ url, headers: init.headers, body: init.body });
+    return Promise.resolve({ status: options.status ?? 200, cancel: () => Promise.resolve() });
+  };
+  return { deliver: createWebhookDeliverer({ resolve, fetchFn }), requests };
+}
+
 /** A public documentation-free address every fake hostname resolves to. */
 export const FAKE_PUBLIC_IP = '93.184.216.34';
 
@@ -215,6 +264,7 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
       knowledgeSearch: { limit: 1_000, windowSec: 300 },
       knowledgeUrlImport: { limit: 1_000, windowSec: 300 },
       servicesImport: { limit: 1_000, windowSec: 300 },
+      webhookTest: { limit: 1_000, windowSec: 60 },
     },
     llmProvider: new MockLlmProvider(),
     mediaPreprocessor: createMediaPreprocessor(),
@@ -228,6 +278,9 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     oauthStateStore: createMemoryOAuthStateStore(),
     reminderScheduler: createRecordingReminderScheduler(),
     engagementScheduler: createRecordingEngagementScheduler(),
+    outboundWebhookScheduler: createRecordingWebhookScheduler(),
+    webhookDeliverer: createFakeWebhookDeliverer().deliver,
+    emailProvider: new MockEmailProvider(),
     ...overrides,
   });
 }

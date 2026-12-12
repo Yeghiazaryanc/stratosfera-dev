@@ -17,11 +17,14 @@ import { CancelBookingDialog } from './cancel-dialog';
 import { NewBookingDialog } from './new-booking-dialog';
 import { RescheduleDialog } from './reschedule-dialog';
 import { ResourcesPanel } from './resources-panel';
+import { WaitlistPanel } from './waitlist-panel';
 
 export function BookingsView({
   calendarResult,
+  initialTab = null,
 }: {
   calendarResult: CalendarRedirectResult | null;
+  initialTab?: 'waitlist' | null;
 }) {
   const { t } = useI18n();
   const me = useMe();
@@ -59,9 +62,10 @@ export function BookingsView({
           </Button>
         }
       />
-      <Tabs defaultValue={calendarResult === null ? 'appointments' : 'resources'}>
+      <Tabs defaultValue={calendarResult !== null ? 'resources' : (initialTab ?? 'appointments')}>
         <TabsList className="w-full sm:w-fit">
           <TabsTrigger value="appointments">{t.bookings.tabAppointments}</TabsTrigger>
+          <TabsTrigger value="waitlist">{t.waitlist.tab}</TabsTrigger>
           <TabsTrigger value="resources">{t.bookings.tabResources}</TabsTrigger>
         </TabsList>
         <TabsContent value="appointments" className="mt-2">
@@ -70,6 +74,9 @@ export function BookingsView({
             onReschedule={setRescheduling}
             onCancel={setCancelling}
           />
+        </TabsContent>
+        <TabsContent value="waitlist" className="mt-2">
+          <WaitlistPanel />
         </TabsContent>
         <TabsContent value="resources" className="mt-2">
           <ResourcesPanel canManage={canManage} />

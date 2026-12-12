@@ -1,4 +1,4 @@
-import type { DetectedLanguage, LanguageCode } from '@stratosfera/shared';
+import { type DetectedLanguage, type LanguageCode, LanguageCodeSchema } from '@stratosfera/shared';
 
 const ARMENIAN_SCRIPT = /[Ա-Ֆա-ևﬓ-ﬗ]/;
 const CYRILLIC = /[Ѐ-ӿ]/;
@@ -95,4 +95,19 @@ export function detectLanguage(text: string): DetectedLanguage {
 /** Language the reply should be written in: translit customers get Armenian script. */
 export function replyLanguage(detected: DetectedLanguage): LanguageCode {
   return detected === 'hy-translit' ? 'hy' : detected;
+}
+
+/**
+ * Locale of a templated outbound message (reminder, follow-up, review): the
+ * customer's latest message when known, else the tenant default, else EN.
+ */
+export function messageLocale(
+  latestText: string | null | undefined,
+  fallback: string,
+): LanguageCode {
+  if (latestText !== undefined && latestText !== null && latestText.trim() !== '') {
+    return replyLanguage(detectLanguage(latestText));
+  }
+  const parsed = LanguageCodeSchema.safeParse(fallback);
+  return parsed.success ? parsed.data : 'en';
 }

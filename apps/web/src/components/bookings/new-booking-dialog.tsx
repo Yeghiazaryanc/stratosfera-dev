@@ -43,7 +43,7 @@ import {
 
 const ANY_RESOURCE = '__any__';
 
-type FieldKey = 'customerName' | 'customerPhone' | 'notes' | 'serviceId';
+type FieldKey = 'customerName' | 'customerPhone' | 'customerEmail' | 'notes' | 'serviceId';
 
 export function NewBookingDialog({
   open,
@@ -106,6 +106,7 @@ function NewBookingForm({
   const [guests, setGuests] = useState<Guests>({ partySize: 2, adults: 2, children: 0 });
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [customerEmail, setCustomerEmail] = useState('');
   const [notes, setNotes] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<FieldKey, string>>>({});
   const [formError, setFormError] = useState('');
@@ -139,6 +140,7 @@ function NewBookingForm({
       ...(resourceId === null ? {} : { resourceId }),
       customerName,
       ...(customerPhone.trim() === '' ? {} : { customerPhone }),
+      ...(customerEmail.trim() === '' ? {} : { customerEmail }),
       ...(notes.trim() === '' ? {} : { notes }),
       idempotencyKey,
     });
@@ -149,6 +151,7 @@ function NewBookingForm({
         if (
           (key === 'customerName' ||
             key === 'customerPhone' ||
+            key === 'customerEmail' ||
             key === 'notes' ||
             key === 'serviceId') &&
           next[key] === undefined
@@ -305,6 +308,26 @@ function NewBookingForm({
             disabled={pending}
             onChange={(e) => {
               setCustomerPhone(e.target.value);
+            }}
+          />
+        </FormField>
+        <FormField
+          id="nb-email"
+          label={t.bookings.fieldCustomerEmail}
+          error={fieldErrors.customerEmail}
+          description={t.bookings.fieldCustomerEmailHint}
+          className="sm:col-span-2"
+        >
+          <Input
+            {...fieldA11y('nb-email', fieldErrors.customerEmail)}
+            type="email"
+            inputMode="email"
+            autoComplete="off"
+            placeholder="name@example.com"
+            value={customerEmail}
+            disabled={pending}
+            onChange={(e) => {
+              setCustomerEmail(e.target.value);
             }}
           />
         </FormField>

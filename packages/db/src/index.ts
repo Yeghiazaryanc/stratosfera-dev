@@ -13,5 +13,7 @@ export type {
   Message as MessageRow,
   Service as ServiceRow,
   Tenant as TenantRow,
+  WaitlistEntry as WaitlistEntryRow,
+  WaitlistStatus as DbWaitlistStatus,
   MemberRole as DbMemberRole,
 } from '@prisma/client';

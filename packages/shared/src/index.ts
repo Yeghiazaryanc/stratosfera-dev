@@ -21,3 +21,5 @@ export * from './bookings';
 export * from './calendar';
 export * from './onboarding';
 export * from './engagement';
+export * from './waitlist';
+export * from './webhooks';

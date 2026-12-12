@@ -22,6 +22,11 @@ export interface BookingSettings {
   businessHours: BusinessHours;
   businessAddress: string | null;
   googleMapsUrl: string | null;
+  /** Always open: working hours are bypassed for availability and booking. */
+  is24x7: boolean;
+  depositPaymentUrl: string | null;
+  /** Outbound booking webhook target (events are enqueued only when set). */
+  bookingWebhookUrl: string | null;
 }
 
 export interface BookableService {
@@ -63,6 +68,9 @@ export async function loadSettings(
       businessHours: parseBusinessHours(config.businessHours),
       businessAddress: config.businessAddress,
       googleMapsUrl: config.googleMapsUrl,
+      is24x7: config.is24x7,
+      depositPaymentUrl: config.depositPaymentUrl,
+      bookingWebhookUrl: config.bookingWebhookUrl,
     },
   };
 }
