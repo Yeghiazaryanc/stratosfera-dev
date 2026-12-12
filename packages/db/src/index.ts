@@ -5,7 +5,7 @@ export { isExclusionViolation, isUniqueViolation, isUniqueViolationOnModel } fro
 export { resolveChannelConnectionTenant } from './channel-resolver';
 export type { ResolvableChannelType, ResolvedChannelConnection } from './channel-resolver';
 export { resolveSubscriptionTenantByPaddle } from './subscription-resolver';
-export { Prisma } from '@prisma/client';
+export { Prisma, PrismaClient } from '@prisma/client';
 export type {
   AiConfig as AiConfigRow,
   Booking as BookingRow,
