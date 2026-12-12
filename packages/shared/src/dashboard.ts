@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { AiPauseReasonSchema, SubscriptionStatusSchema } from './billing';
 import { SupportedCurrencySchema } from './currency';
 import { PlanTierSchema } from './plans';
 import { IndustryTemplateSlugSchema, UiLocaleSchema } from './templates';
@@ -25,6 +26,15 @@ export const DashboardSummaryResponseSchema = z.object({
     messagesUsedThisMonth: Count,
     messagesLimit: Count,
     planTier: PlanTierSchema,
+    voiceRepliesUsedThisMonth: Count,
+    voiceRepliesLimit: Count,
+  }),
+  /** Same source as `GET /billing` (quota service); drives the dashboard banner. */
+  subscription: z.object({
+    status: SubscriptionStatusSchema,
+    trialEndsAt: z.iso.datetime({ offset: true }).nullable(),
+    cancelAtPeriodEnd: z.boolean(),
+    aiPausedReason: AiPauseReasonSchema.nullable(),
   }),
   channels: z.object({
     googleCalendarConnected: z.boolean(),

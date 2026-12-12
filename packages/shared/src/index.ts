@@ -26,3 +26,5 @@ export * from './webhooks';
 export * from './meta';
 export * from './channels';
 export * from './inbox';
+export * from './billing';
+export * from './feedback';

@@ -25,7 +25,12 @@ import {
 } from '../conversation/ai-turn-engine';
 import { combineToolsets, createHandoffToolset } from '../conversation/handoff-tool';
 import type { InboxEventPublisher } from '../inbox/inbox-events';
-import { handoffManagerEmail } from '../notifications/email-messages';
+import {
+  type QuotaAlertLevel,
+  checkAiReplyAllowance,
+  claimQuotaAlert,
+} from '../billing/quota.service';
+import { handoffManagerEmail, quotaAlertEmail } from '../notifications/email-messages';
 import type { EmailProvider } from '../notifications/email-provider';
 import { writeAudit } from '../shared/audit';
 import type { DebounceStore } from './debounce-store';
@@ -54,6 +59,8 @@ export interface DebouncedReplyDeps {
 
 export type DebouncedReplyOutcome =
   | { status: 'superseded' | 'empty' | 'not_found' | 'skipped_human' | 'budget_exhausted' }
+  /** Plan quota / subscription gate: the customer message stays in the Inbox for humans. */
+  | { status: 'quota_exhausted' | 'subscription_inactive' }
   | { status: 'no_channel' | 'already_sent' }
   | { status: 'sent'; handoff: boolean; voice: boolean; batched: number; resumed: boolean };
 
@@ -301,6 +308,46 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
     );
   }
 
+  /** OWNER / ADMIN quota email (best-effort, strictly outside any TX, never throws). */
+  async function sendQuotaAlert(
+    tenantId: string,
+    level: QuotaAlertLevel,
+    usage: { used: number; limit: number },
+    correlationId: string,
+  ): Promise<void> {
+    if (deps.emailProvider === undefined) return;
+    const { emailProvider } = deps;
+    try {
+      const notice = await withTenantContext(tenantId, async (tx) => {
+        const tenant = await tx.tenant.findUniqueOrThrow({
+          where: { id: tenantId },
+          select: { name: true, defaultLanguage: true },
+        });
+        const managers = await tx.tenantMember.findMany({
+          where: { tenantId, role: { in: ['OWNER', 'ADMIN'] }, user: { isActive: true } },
+          select: { user: { select: { email: true } } },
+        });
+        return { tenant, recipients: [...new Set(managers.map((m) => m.user.email))] };
+      });
+      const email = quotaAlertEmail(notice.tenant.defaultLanguage === 'hy' ? 'hy' : 'en', level, {
+        businessName: notice.tenant.name,
+        used: usage.used,
+        limit: usage.limit,
+        billingUrl: new URL('/billing', deps.webOrigin).toString(),
+      });
+      const results = await Promise.allSettled(
+        notice.recipients.map((to) => emailProvider.send({ to, ...email })),
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      logger[failed > 0 ? 'warn' : 'info'](
+        { tenantId, level, failed, total: results.length, correlationId },
+        'quota alert notification',
+      );
+    } catch (err: unknown) {
+      logger.warn({ err, tenantId, level, correlationId }, 'quota alert notification failed');
+    }
+  }
+
   async function persistFailureNote(
     tenantId: string,
     conversationId: string,
@@ -372,6 +419,34 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         select: { id: true, body: true, deliveryStatus: true },
       });
       if (prior !== null) return { kind: 'resume' as const, prior, recipient, connection };
+
+      // Plan gate (single source of truth: quota.service). Paused AI never hides
+      // the customer's message: it stays in the Inbox for a human reply.
+      const allowance = await checkAiReplyAllowance(tx, tenantId, current);
+      const alertLevel =
+        allowance.reason !== 'subscription_inactive' &&
+        allowance.alert !== null &&
+        (await claimQuotaAlert(tx, tenantId, allowance.alert, allowance.period))
+          ? allowance.alert
+          : null;
+      if (!allowance.allowed) {
+        await writeAudit(tx, {
+          tenantId,
+          actorUserId: null,
+          action: 'conversation.ai_reply.paused',
+          resourceType: 'conversation',
+          resourceId: conversationId,
+          metadata: {
+            reason: allowance.reason ?? 'quota_exceeded',
+            plan: allowance.plan,
+            status: allowance.status,
+            used: allowance.used,
+            limit: allowance.limit,
+          },
+          correlationId,
+        });
+        return { kind: 'paused' as const, allowance, alertLevel };
+      }
       const batch = await tx.message.findMany({
         where: { id: { in: [...messageIds] }, conversationId, senderType: 'CUSTOMER' },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
@@ -393,7 +468,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
           now: current,
           excludeMessageIds: messageIds,
         });
-        return { kind: 'fresh' as const, ctx, batch, recipient, connection };
+        return { kind: 'fresh' as const, ctx, batch, recipient, connection, allowance, alertLevel };
       } catch (err: unknown) {
         if (err instanceof TokenBudgetExceededError) return { kind: 'budget' as const };
         throw err;
@@ -402,6 +477,22 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
 
     if (loaded.kind === 'not_found') return { status: 'not_found' };
     if (loaded.kind === 'human') return { status: 'skipped_human' };
+    if (loaded.kind === 'paused') {
+      const { allowance, alertLevel } = loaded;
+      logger.info(
+        { tenantId, conversationId, correlationId, reason: allowance.reason },
+        'ai reply paused by plan gate',
+      );
+      if (alertLevel !== null) {
+        await sendQuotaAlert(tenantId, alertLevel, allowance, correlationId);
+      }
+      return {
+        status:
+          allowance.reason === 'subscription_inactive'
+            ? 'subscription_inactive'
+            : 'quota_exhausted',
+      };
+    }
     if (loaded.kind === 'budget') {
       logger.warn(
         { tenantId, conversationId, correlationId },
@@ -441,7 +532,10 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
       };
     }
 
-    const { ctx, batch } = loaded;
+    const { ctx, batch, allowance } = loaded;
+    if (loaded.alertLevel !== null) {
+      await sendQuotaAlert(tenantId, loaded.alertLevel, allowance, correlationId);
+    }
     const last = batch.at(-1);
     if (last === undefined) return { status: 'empty' };
 
@@ -480,8 +574,10 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
       throw err;
     }
     const replyText = replyTextOf(result);
+    // Live voice replies: WhatsApp + VIP plan under its monthly voice cap
+    // (`voiceReplyEnabled` is still checked by the engine).
     const voice =
-      recipient.channelType === 'WHATSAPP'
+      recipient.channelType === 'WHATSAPP' && allowance.voiceAllowed
         ? await engine.synthesizeVoice(
             tenantId,
             ctx,

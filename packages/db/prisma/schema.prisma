@@ -124,6 +124,20 @@ enum WebhookProvider {
   GOOGLE_CALENDAR
 }
 
+enum PlanTier {
+  STARTER
+  PRO
+  BUSINESS_VIP
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  EXPIRED
+}
+
 enum WebhookStatus {
   RECEIVED
   PROCESSED
@@ -161,6 +175,7 @@ model Tenant {
   aiUsageLogs        AiUsageLog[]
   webhookEvents      WebhookEvent[]
   auditLogs          AuditLog[]
+  subscription       Subscription?
 
   @@map("tenants")
 }
@@ -598,4 +613,45 @@ model AuditLog {
 
   @@index([tenantId, createdAt(sort: Desc)])
   @@map("audit_logs")
+}
+
+// ==========================================
+// BILLING & METERING (Sprint 3B)
+// ==========================================
+
+/// One row per tenant (ENABLE + FORCE RLS). Paddle Billing v2 is the source of truth.
+model Subscription {
+  id                   String             @id @default(uuid()) @db.Uuid
+  tenantId             String             @unique @map("tenant_id") @db.Uuid
+  plan                 PlanTier           @default(PRO)
+  status               SubscriptionStatus @default(TRIALING)
+  trialEndsAt          DateTime?          @map("trial_ends_at") @db.Timestamptz(3)
+  paddleCustomerId     String?            @map("paddle_customer_id")
+  paddleSubscriptionId String?            @unique @map("paddle_subscription_id")
+  paddlePriceId        String?            @map("paddle_price_id")
+  currentPeriodStart   DateTime?          @map("current_period_start") @db.Timestamptz(3)
+  currentPeriodEnd     DateTime?          @map("current_period_end") @db.Timestamptz(3)
+  cancelAtPeriodEnd    Boolean            @default(false) @map("cancel_at_period_end")
+  /// `YYYY-MM` of the last 80% / 100% AI quota alert (at most once per month).
+  quotaAlert80Period   String?            @map("quota_alert_80_period")
+  quotaAlert100Period  String?            @map("quota_alert_100_period")
+  /// `occurred_at` of the newest applied Paddle event (out-of-order guard).
+  lastPaddleEventAt    DateTime?          @map("last_paddle_event_at") @db.Timestamptz(3)
+  createdAt            DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([paddleCustomerId])
+  @@map("subscriptions")
+}
+
+/// Global (pre-auth) Paddle webhook idempotency ledger — no tenant RLS by design.
+model BillingWebhookEvent {
+  eventId    String   @id @map("event_id")
+  eventType  String   @map("event_type")
+  tenantId   String?  @map("tenant_id") @db.Uuid
+  receivedAt DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
+
+  @@map("billing_webhook_events")
 }

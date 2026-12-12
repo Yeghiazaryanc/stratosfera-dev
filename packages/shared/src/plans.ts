@@ -65,7 +65,7 @@ export const PLAN_TIERS: Readonly<Record<PlanTier, PlanTierSpec>> = {
 export const PLAN_TIER_LIST: readonly PlanTierSpec[] = PLAN_TIER_IDS.map((id) => PLAN_TIERS[id]);
 
 /**
- * Tier reported for workspaces that have no paid subscription yet. The 7-day
- * trial showcases the Pro experience until billing (Phase 3) stores a real tier.
+ * Plan of a new workspace's free trial (`subscriptions.plan` at registration):
+ * the trial showcases the Pro experience until a paid plan is chosen.
  */
 export const TRIAL_PLAN_TIER: PlanTier = 'PRO';

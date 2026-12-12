@@ -3,9 +3,8 @@ import {
   AppError,
   type DashboardSummaryResponse,
   DashboardSummaryResponseSchema,
-  PLAN_TIERS,
-  TRIAL_PLAN_TIER,
 } from '@stratosfera/shared';
+import { evaluateAllowance, getMonthlyUsage, loadSubscription } from '../billing/quota.service';
 import { startOfUtcMonth } from '../shared/usage';
 
 /** Prisma column default for `ai_configs.persona_name` — an untouched config. */
@@ -70,15 +69,10 @@ export async function getDashboardSummary(
     _sum: { estimatedValueMinor: true },
   });
 
-  // Billable AI replies: real customer channels only (sandbox is free).
-  const messagesUsedThisMonth = await tx.message.count({
-    where: {
-      tenantId,
-      senderType: 'AI',
-      createdAt: { gte: monthStart },
-      conversation: { isSandbox: false },
-    },
-  });
+  // Billable AI / voice replies + plan: the same quota service as /billing and
+  // the AI reply worker, so the dashboard meter matches what is enforced.
+  const subscription = await loadSubscription(tx, tenantId, now);
+  const allowance = evaluateAllowance(subscription, await getMonthlyUsage(tx, tenantId, now), now);
 
   const connected = await tx.channelConnection.findMany({
     where: { tenantId, status: 'CONNECTED' },
@@ -89,7 +83,6 @@ export async function getDashboardSummary(
 
   const servicesCount = services._count._all;
   const avg = pricedServices._avg.priceMinor;
-  const planTier = TRIAL_PLAN_TIER;
 
   return DashboardSummaryResponseSchema.parse({
     aiActive: aiConfig !== null,
@@ -106,9 +99,17 @@ export async function getDashboardSummary(
       estimatedRevenueMinor: revenue._sum.estimatedValueMinor ?? 0,
     },
     usage: {
-      messagesUsedThisMonth,
-      messagesLimit: PLAN_TIERS[planTier].aiRepliesPerMonth,
-      planTier,
+      messagesUsedThisMonth: allowance.used,
+      messagesLimit: allowance.limit,
+      planTier: allowance.plan,
+      voiceRepliesUsedThisMonth: allowance.voiceUsed,
+      voiceRepliesLimit: allowance.voiceLimit,
+    },
+    subscription: {
+      status: allowance.status,
+      trialEndsAt: subscription.trialEndsAt?.toISOString() ?? null,
+      cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
+      aiPausedReason: allowance.reason,
     },
     channels: {
       googleCalendarConnected: connectedTypes.has('GOOGLE_CALENDAR'),

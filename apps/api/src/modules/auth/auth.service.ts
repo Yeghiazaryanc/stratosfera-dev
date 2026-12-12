@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { isUniqueViolation, prisma, withTenantContext, withUserContext } from '@stratosfera/db';
 import {
   AppError,
+  TRIAL_PLAN_TIER,
+  computeTrialEndsAt,
   type LoginRequest,
   type MeResponse,
   type RegisterRequest,
@@ -182,8 +184,8 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
   ): Promise<AuthContext> {
     const tenantId = randomUUID();
     const slug = `${slugify(input.workspaceName)}-${slugSuffix()}`;
-    // Single transaction: user + tenant + owner membership + AI config + default
-    // booking resource + audit
+    // Single transaction: user + tenant + trial subscription + owner membership +
+    // AI config + default booking resource + audit
     // either all commit or none do (no orphaned users on failure).
     return withTenantContext(tenantId, async (tx) => {
       const user = await tx.user.create({
@@ -191,6 +193,14 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
         select: { id: true },
       });
       await tx.tenant.create({ data: { id: tenantId, name: input.workspaceName, slug } });
+      await tx.subscription.create({
+        data: {
+          tenantId,
+          plan: TRIAL_PLAN_TIER,
+          status: 'TRIALING',
+          trialEndsAt: computeTrialEndsAt(now()),
+        },
+      });
       await tx.tenantMember.create({ data: { tenantId, userId: user.id, role: 'OWNER' } });
       await tx.aiConfig.create({ data: defaultAiConfigData(tenantId) });
       await ensureDefaultResource(tx, tenantId);

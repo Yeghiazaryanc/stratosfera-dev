@@ -6,6 +6,7 @@ import {
   CalendarCheckIcon,
   CalendarDaysIcon,
   CameraIcon,
+  CreditCardIcon,
   InboxIcon,
   LayoutDashboardIcon,
   Loader2Icon,
@@ -14,14 +15,17 @@ import {
   MenuIcon,
   MessageCircleIcon,
   MessagesSquareIcon,
+  MessageSquareHeartIcon,
   ScissorsIcon,
   SettingsIcon,
 } from 'lucide-react';
 import type { Route } from 'next';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { ErrorState } from '@/components/async-states';
+import { BillingBanner } from '@/components/billing/billing-banner';
+import { FeedbackDialog } from '@/components/feedback/feedback-dialog';
 import { BrandLogo, BrandMark } from '@/components/brand/brand-mark';
 import { LocaleSwitcher } from '@/components/i18n/locale-switcher';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
@@ -54,6 +58,7 @@ type NavKey = keyof Pick<
   | 'knowledge'
   | 'aiConfig'
   | 'services'
+  | 'billing'
   | 'settings'
 >;
 
@@ -65,6 +70,7 @@ const NAV: readonly { href: Route; key: NavKey; icon: LucideIcon }[] = [
   { href: '/knowledge', key: 'knowledge', icon: BookOpenIcon },
   { href: '/ai-config', key: 'aiConfig', icon: BotIcon },
   { href: '/services', key: 'services', icon: ScissorsIcon },
+  { href: '/billing', key: 'billing', icon: CreditCardIcon },
   { href: '/settings', key: 'settings', icon: SettingsIcon },
 ];
 
@@ -193,7 +199,28 @@ function LegalLinks() {
   );
 }
 
-function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
+/** Subtle bottom-of-sidebar trigger for the "Feedback & Ideas" modal. */
+function FeedbackTrigger({ onOpen }: { onOpen: () => void }) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="mt-3 flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-sm text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 md:min-h-10"
+    >
+      <MessageSquareHeartIcon className="size-4 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 flex-1 truncate text-left rtl:text-right">{t.nav.feedback}</span>
+    </button>
+  );
+}
+
+function SidebarBody({
+  onNavigate,
+  onFeedback,
+}: {
+  onNavigate?: () => void;
+  onFeedback: () => void;
+}) {
   const { t } = useI18n();
   return (
     <div className="flex h-full flex-col">
@@ -205,6 +232,7 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
       </nav>
       <div className="border-t px-3 py-4">
         <ChannelsBlock {...(onNavigate !== undefined && { onNavigate })} />
+        <FeedbackTrigger onOpen={onFeedback} />
         <LegalLinks />
       </div>
     </div>
@@ -238,6 +266,15 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   const logout = useLogout();
   const pathname = usePathname();
   const [navOpen, setNavOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  // Set while the mobile sheet hands off to the Feedback dialog, so the sheet
+  // does not return focus to the (soon aria-hidden) hamburger trigger.
+  const handOffFocusRef = useRef(false);
+  const openFeedback = () => {
+    if (navOpen) handOffFocusRef.current = true;
+    setNavOpen(false);
+    setFeedbackOpen(true);
+  };
   // One Live Inbox SSE stream per tab, opened once the session is known.
   useInboxStream(me.isSuccess);
 
@@ -269,7 +306,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-dvh overflow-x-hidden">
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 border-r bg-sidebar lg:block">
-        <SidebarBody />
+        <SidebarBody onFeedback={openFeedback} />
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col lg:pl-64">
@@ -281,17 +318,31 @@ export function DashboardShell({ children }: { children: ReactNode }) {
                 size="icon"
                 className="lg:hidden"
                 aria-label={t.nav.openNavigation}
+                onClick={(e) => {
+                  // Drop focus before the sheet marks the background aria-hidden.
+                  e.currentTarget.blur();
+                }}
               >
                 <MenuIcon aria-hidden="true" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="left" className="bg-sidebar">
+            <SheetContent
+              side="left"
+              className="bg-sidebar"
+              onCloseAutoFocus={(e) => {
+                if (handOffFocusRef.current) {
+                  e.preventDefault();
+                  handOffFocusRef.current = false;
+                }
+              }}
+            >
               <SheetTitle className="sr-only">{t.nav.navigation}</SheetTitle>
               <SheetDescription className="sr-only">{t.nav.navigationDescription}</SheetDescription>
               <SidebarBody
                 onNavigate={() => {
                   setNavOpen(false);
                 }}
+                onFeedback={openFeedback}
               />
             </SheetContent>
           </Sheet>
@@ -333,6 +384,8 @@ export function DashboardShell({ children }: { children: ReactNode }) {
           </Button>
         </header>
 
+        <BillingBanner />
+
         <main
           className={cn(
             'min-w-0 flex-1',
@@ -342,6 +395,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
           {children}
         </main>
       </div>
+      <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} />
     </div>
   );
 }

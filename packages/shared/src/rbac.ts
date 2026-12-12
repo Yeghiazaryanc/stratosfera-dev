@@ -28,6 +28,9 @@ export const PERMISSIONS = {
   'resources:write': MANAGER_ROLES,
   'calendar:read': ALL_ROLES,
   'calendar:manage': MANAGER_ROLES,
+  'billing:read': ALL_ROLES,
+  'billing:manage': MANAGER_ROLES,
+  'feedback:submit': ALL_ROLES,
 } as const satisfies Readonly<Record<string, readonly MemberRole[]>>;
 
 export type Permission = keyof typeof PERMISSIONS;

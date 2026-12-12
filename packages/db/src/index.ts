@@ -4,6 +4,7 @@ export type { TransactionFn } from './tenant-context';
 export { isExclusionViolation, isUniqueViolation, isUniqueViolationOnModel } from './errors';
 export { resolveChannelConnectionTenant } from './channel-resolver';
 export type { ResolvableChannelType, ResolvedChannelConnection } from './channel-resolver';
+export { resolveSubscriptionTenantByPaddle } from './subscription-resolver';
 export { Prisma } from '@prisma/client';
 export type {
   AiConfig as AiConfigRow,
@@ -20,4 +21,7 @@ export type {
   WaitlistEntry as WaitlistEntryRow,
   WaitlistStatus as DbWaitlistStatus,
   MemberRole as DbMemberRole,
+  PlanTier as DbPlanTier,
+  Subscription as SubscriptionRow,
+  SubscriptionStatus as DbSubscriptionStatus,
 } from '@prisma/client';

@@ -525,6 +525,29 @@ describe('Coexistence echoes', () => {
     expect(scheduled).toHaveLength(0);
   });
 
+  it('an echo re-links an existing conversation to the (re)connected channel connection', async () => {
+    await simulate(owner.agent, { scenario: 'whatsapp_message', customer: 7, text: 'Barev' });
+    await drainInbound();
+    const conv = await conversationFor(owner.me.tenant.id, 7);
+    const connection = await withTenantContext(owner.me.tenant.id, async (tx) => {
+      // Simulate a conversation left pointing at no / an old connection.
+      await tx.conversation.update({ where: { id: conv.id }, data: { channelConnectionId: null } });
+      return tx.channelConnection.findFirstOrThrow({
+        where: { type: 'WHATSAPP', externalAccountId: waAccountId },
+        select: { id: true },
+      });
+    });
+    await simulate(owner.agent, { scenario: 'coexistence_echo', customer: 7 });
+    await drainInbound();
+    const relinked = await withTenantContext(owner.me.tenant.id, (tx) =>
+      tx.conversation.findUniqueOrThrow({
+        where: { id: conv.id },
+        select: { channelConnectionId: true, mode: true },
+      }),
+    );
+    expect(relinked).toEqual({ channelConnectionId: connection.id, mode: 'HUMAN' });
+  });
+
   it('an echo to a brand-new contact creates a HUMAN conversation', async () => {
     await simulate(owner.agent, {
       scenario: 'coexistence_echo',

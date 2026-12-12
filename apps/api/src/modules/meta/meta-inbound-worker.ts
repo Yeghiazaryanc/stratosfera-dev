@@ -413,6 +413,8 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
           where: { id: conversation.id },
           data: {
             unreadCount: 0,
+            // Re-linked / reconnected number: route future AI replies through it.
+            channelConnectionId: resolved.connectionId,
             lastMessageAt: latest(conversation.lastMessageAt, message.createdAt),
             ...(existing !== null &&
               existing.mode === 'AI' && {

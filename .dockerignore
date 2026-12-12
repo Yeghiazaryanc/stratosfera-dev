@@ -1,0 +1,29 @@
+# Keep the build context small and secret-free.
+.git
+.github
+.husky
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+**/coverage
+**/.tmp
+**/*.log
+**/*.tsbuildinfo
+.DS_Store
+
+# Secrets / local env files — never baked into an image.
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Only the web manifest is needed (pnpm workspace lockfile consistency).
+apps/web/*
+!apps/web/package.json
+
+docs
+infra
+docker
+docker-compose*.yml
+Dockerfile

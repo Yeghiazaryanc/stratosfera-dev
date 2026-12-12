@@ -354,6 +354,19 @@ export async function seedDemo(): Promise<void> {
       update: tenantData,
     });
 
+    // Demo workspace showcases every feature (incl. AI voice replies): active VIP.
+    const subscriptionData = {
+      plan: 'BUSINESS_VIP',
+      status: 'ACTIVE',
+      trialEndsAt: null,
+      cancelAtPeriodEnd: false,
+    } as const;
+    await tx.subscription.upsert({
+      where: { tenantId: DEMO_TENANT_ID },
+      create: { tenantId: DEMO_TENANT_ID, ...subscriptionData },
+      update: subscriptionData,
+    });
+
     await tx.tenantMember.upsert({
       where: { tenantId_userId: { tenantId: DEMO_TENANT_ID, userId: owner.id } },
       create: { tenantId: DEMO_TENANT_ID, userId: owner.id, role: 'OWNER' },

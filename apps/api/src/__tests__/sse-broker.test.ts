@@ -3,7 +3,7 @@ import { AppError } from '@stratosfera/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../lib/logger';
 import { sseTenantChannel } from '../modules/inbox/inbox-events';
-import { type SseSink, createSseBroker } from '../modules/inbox/sse-broker';
+import { type SseSink, createSseBroker, responseSink } from '../modules/inbox/sse-broker';
 import { createFakePubSub } from './helpers/test-app';
 
 const logger = createLogger({ level: 'silent' });
@@ -121,5 +121,57 @@ describe('SSE broker', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('never writes to or ends a response that is already ended or destroyed', () => {
+    const res = {
+      writableEnded: false,
+      destroyed: false,
+      writes: [] as string[],
+      ends: 0,
+      write(chunk: string) {
+        if (this.destroyed || this.writableEnded) throw new Error('write after end');
+        this.writes.push(chunk);
+        return true;
+      },
+      end() {
+        if (this.writableEnded) throw new Error('double end');
+        this.ends += 1;
+        this.writableEnded = true;
+      },
+    };
+    const s = responseSink(res);
+    expect(s.write('a')).toBe(true);
+    res.destroyed = true; // client dropped before `close` detached the stream
+    expect(s.write(': keepalive\n\n')).toBe(false);
+    s.end();
+    expect(res.ends).toBe(0);
+    res.destroyed = false;
+    s.end();
+    s.end();
+    expect(res.ends).toBe(1);
+    expect(s.write('b')).toBe(false);
+    expect(res.writes).toEqual(['a']);
+  });
+
+  it('a dropped stream does not break the broadcast to other tenant streams', () => {
+    const pubsub = createFakePubSub();
+    const broker = createSseBroker({ subscriber: pubsub, logger });
+    const tenantId = randomUUID();
+    const dropped = responseSink({
+      writableEnded: false,
+      destroyed: true,
+      write: () => {
+        throw new Error('ERR_STREAM_DESTROYED');
+      },
+      end: () => undefined,
+    });
+    const healthy = sink();
+    broker.register({ tenantId, userId: 'u1' }, dropped);
+    broker.register({ tenantId, userId: 'u2' }, healthy);
+    expect(() => {
+      pubsub.publish(sseTenantChannel(tenantId), event());
+    }).not.toThrow();
+    expect(healthy.chunks).toHaveLength(1);
   });
 });

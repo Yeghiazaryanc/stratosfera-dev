@@ -105,6 +105,13 @@ describe('GET /api/v1/dashboard/summary', () => {
         messagesUsedThisMonth: 0,
         planTier: TRIAL_PLAN_TIER,
         messagesLimit: PLAN_TIERS[TRIAL_PLAN_TIER].aiRepliesPerMonth,
+        voiceRepliesUsedThisMonth: 0,
+        voiceRepliesLimit: 0,
+      },
+      subscription: {
+        status: 'TRIALING',
+        cancelAtPeriodEnd: false,
+        aiPausedReason: null,
       },
       channels: {
         googleCalendarConnected: false,
