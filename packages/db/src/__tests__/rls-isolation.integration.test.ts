@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveChannelConnectionTenant } from '../channel-resolver';
+import { resolveSubscriptionTenantByPaddle } from '../subscription-resolver';
 import { disconnectPrisma, prisma } from '../client';
 import { isUniqueViolationOnModel } from '../errors';
 import { runInDbContext, withTenantContext } from '../tenant-context';
@@ -335,6 +336,89 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
     const caught = await duplicate.catch((err: unknown) => err);
     expect(isUniqueViolationOnModel(caught, 'ChannelConnection')).toBe(true);
     expect(isUniqueViolationOnModel(caught, 'Message')).toBe(false);
+  });
+
+  it('10. subscriptions keeps FORCE RLS; resolve_subscription_tenant_by_paddle routes Paddle webhooks by id only', async () => {
+    const [flags] = await prisma.$queryRaw<{ rls: boolean; force: boolean }[]>`
+      SELECT relrowsecurity AS rls, relforcerowsecurity AS force
+      FROM pg_class WHERE relname = 'subscriptions'`;
+    expect(flags).toEqual({ rls: true, force: true });
+
+    const subId = `sub_rls_${randomUUID()}`;
+    const custA = `ctm_rls_a_${randomUUID()}`;
+    await withTenantContext(tenantA.id, (tx) =>
+      tx.subscription.create({
+        data: {
+          tenantId: tenantA.id,
+          plan: 'BUSINESS_VIP',
+          status: 'ACTIVE',
+          paddleSubscriptionId: subId,
+          paddleCustomerId: custA,
+        },
+      }),
+    );
+
+    // No tenant context: the table itself stays invisible (fails closed)…
+    expect(await prisma.subscription.count()).toBe(0);
+    // …and tenant B cannot read or overwrite tenant A's row.
+    expect(
+      await withTenantContext(tenantB.id, (tx) =>
+        tx.subscription.findMany({ where: { tenantId: tenantA.id } }),
+      ),
+    ).toHaveLength(0);
+    const hijack = await withTenantContext(tenantB.id, (tx) =>
+      tx.subscription.updateMany({
+        where: { tenantId: tenantA.id },
+        data: { plan: 'STARTER' },
+      }),
+    );
+    expect(hijack.count).toBe(0);
+    const forged = withTenantContext(tenantB.id, (tx) =>
+      tx.subscription.create({ data: { tenantId: tenantA.id } }),
+    );
+    await expect(forged).rejects.toThrow();
+
+    // The narrow resolver returns the tenant id only: by subscription id first,
+    // by customer id only when it maps to exactly one tenant.
+    expect(await resolveSubscriptionTenantByPaddle(subId, null)).toBe(tenantA.id);
+    expect(await resolveSubscriptionTenantByPaddle(null, custA)).toBe(tenantA.id);
+    expect(await resolveSubscriptionTenantByPaddle(`${subId}-unknown`, null)).toBeNull();
+    expect(await resolveSubscriptionTenantByPaddle(null, null)).toBeNull();
+    const [raw] = await prisma.$queryRaw<Record<string, unknown>[]>`
+      SELECT * FROM resolve_subscription_tenant_by_paddle(${subId}::text, NULL::text)`;
+    expect(Object.keys(raw ?? {})).toEqual(['tenant_id']);
+
+    // A customer id shared by two tenants is ambiguous → not resolvable by customer id.
+    const sharedCustomer = `ctm_rls_shared_${randomUUID()}`;
+    for (const tenantId of [tenantA.id, tenantB.id]) {
+      await withTenantContext(tenantId, (tx) =>
+        tx.subscription.upsert({
+          where: { tenantId },
+          create: { tenantId, paddleCustomerId: sharedCustomer },
+          update: { paddleCustomerId: sharedCustomer },
+        }),
+      );
+    }
+    expect(await resolveSubscriptionTenantByPaddle(null, sharedCustomer)).toBeNull();
+    expect(await resolveSubscriptionTenantByPaddle(subId, sharedCustomer)).toBe(tenantA.id);
+
+    // EXECUTE is granted to stratosfera_app only (never PUBLIC).
+    const [acl] = await prisma.$queryRaw<{ public_exec: boolean; app_exec: boolean }[]>`
+      SELECT
+        has_function_privilege('public', 'resolve_subscription_tenant_by_paddle(text, text)', 'EXECUTE') AS public_exec,
+        has_function_privilege('stratosfera_app', 'resolve_subscription_tenant_by_paddle(text, text)', 'EXECUTE') AS app_exec`;
+    expect(acl).toEqual({ public_exec: false, app_exec: true });
+  });
+
+  it('11. billing_webhook_events is an append-only global ledger for the app role', async () => {
+    const eventId = `evt_rls_${randomUUID()}`;
+    await prisma.billingWebhookEvent.create({
+      data: { eventId, eventType: 'subscription.updated' },
+    });
+    await expect(
+      prisma.billingWebhookEvent.create({ data: { eventId, eventType: 'subscription.updated' } }),
+    ).rejects.toMatchObject({ code: 'P2002' });
+    await expect(prisma.billingWebhookEvent.delete({ where: { eventId } })).rejects.toThrow();
   });
 
   it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {

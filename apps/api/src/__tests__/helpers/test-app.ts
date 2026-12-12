@@ -47,6 +47,8 @@ import { createMemoryDebounceStore } from '../../modules/meta/debounce-store';
 import type { MetaInboundQueue } from '../../modules/meta/meta-inbound-queue';
 import { MockMetaProvider } from '../../modules/meta/mock-meta-provider';
 import type { MetaWebhookSecrets } from '../../modules/meta/meta-signature';
+import { MOCK_PRICE_IDS } from '../../modules/billing/billing-provider';
+import type { BillingRuntime } from '../../modules/billing/factory';
 
 export const TEST_META_SECRETS: MetaWebhookSecrets = {
   appSecret: 'test-meta-app-secret-0123456789abcdef',
@@ -94,6 +96,18 @@ export function createFakePubSub(): PubSubSubscriber & {
     },
   };
 }
+
+export const TEST_PADDLE_WEBHOOK_SECRET = 'test-paddle-webhook-secret-0123456789abcdef';
+export const TEST_FEEDBACK_EMAIL = 'feedback-inbox@test.stratosfera.dev';
+
+/** Mock billing (instant switching) signed with a fixed test secret. */
+export const TEST_BILLING_RUNTIME: BillingRuntime = {
+  mode: 'mock',
+  webhookSecret: TEST_PADDLE_WEBHOOK_SECRET,
+  prices: MOCK_PRICE_IDS,
+  paddleClientConfig: null,
+  paddleProvider: null,
+};
 
 export const TEST_ACCESS_SECRET = new TextEncoder().encode(
   'test-secret-test-secret-test-secret-0123',
@@ -321,6 +335,7 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
       webhookTest: { limit: 1_000, windowSec: 60 },
       metaSimulate: { limit: 1_000, windowSec: 60 },
       inboxSend: { limit: 1_000, windowSec: 60 },
+      feedback: { limit: 1_000, windowSec: 3600 },
     },
     llmProvider: new MockLlmProvider(),
     mediaPreprocessor: createMediaPreprocessor(),
@@ -347,6 +362,8 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
       subscriber: createFakePubSub(),
       logger: createLogger({ level: 'silent' }),
     }),
+    billing: TEST_BILLING_RUNTIME,
+    feedbackToEmail: TEST_FEEDBACK_EMAIL,
     ...overrides,
   });
 }

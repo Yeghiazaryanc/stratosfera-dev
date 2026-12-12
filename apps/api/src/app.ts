@@ -58,6 +58,16 @@ import type { MetaProvider } from './modules/meta/meta-provider';
 import type { MetaWebhookSecrets } from './modules/meta/meta-signature';
 import { createMetaWebhookIngestor } from './modules/meta/meta-webhook';
 import { createMetaWebhookRouter } from './modules/meta/meta-webhook.routes';
+import type { TrustProxySetting } from './config/env';
+import { createBillingRouter } from './modules/billing/billing.routes';
+import { createBillingService } from './modules/billing/billing.service';
+import type { BillingRuntime } from './modules/billing/factory';
+import { MockBillingProvider } from './modules/billing/mock-billing-provider';
+import { createPaddleWebhookIngestor } from './modules/billing/paddle-webhook';
+import { createPaddleWebhookRouter } from './modules/billing/paddle-webhook.routes';
+import { createTenantLinkSigner, deriveTenantLinkKey } from './modules/billing/tenant-link';
+import { createFeedbackRouter } from './modules/feedback/feedback.routes';
+import { createFeedbackService } from './modules/feedback/feedback.service';
 
 export interface AppDeps {
   logger: Logger;
@@ -103,6 +113,12 @@ export interface AppDeps {
   inboxPublisher: InboxEventPublisher;
   debounceStore: DebounceStore;
   sseBroker: SseBroker;
+  /** Paddle Billing v2 (or the signed mock) — see `createBillingRuntime`. */
+  billing: BillingRuntime;
+  /** `FEEDBACK_TO_EMAIL`; `null` → fallback product inbox (dev / mock). */
+  feedbackToEmail: string | null;
+  /** Express `trust proxy` (default `loopback`: the local Next.js rewrite proxy). */
+  trustProxy?: TrustProxySetting;
   now?: () => Date;
 }
 
@@ -114,8 +130,8 @@ export function createApp(deps: AppDeps): Express {
   const app = express();
 
   app.disable('x-powered-by');
-  // The Next.js rewrite proxy runs on loopback; trust its X-Forwarded-For only.
-  app.set('trust proxy', 'loopback');
+  // Local dev: the Next.js rewrite proxy on loopback. Production: the Caddy hop(s).
+  app.set('trust proxy', deps.trustProxy ?? 'loopback');
 
   app.use(correlationIdMiddleware);
   app.use(requestLoggerMiddleware(logger));
@@ -144,6 +160,19 @@ export function createApp(deps: AppDeps): Express {
       ingestor: metaIngestor,
       logger,
     }),
+  );
+
+  // Paddle Billing v2 notifications: same raw-body rule as Meta.
+  const paddleIngestor = createPaddleWebhookIngestor({
+    webhookSecret: deps.billing.webhookSecret,
+    prices: deps.billing.prices,
+    tenantLink: createTenantLinkSigner(deriveTenantLinkKey(deps.accessSecret)),
+    logger,
+    now,
+  });
+  app.use(
+    '/api/v1/webhooks/paddle',
+    createPaddleWebhookRouter({ ingestor: paddleIngestor, logger }),
   );
 
   app.use(express.json({ limit: '1mb' }));
@@ -214,6 +243,22 @@ export function createApp(deps: AppDeps): Express {
     debounce: deps.debounceStore,
     engagement: deps.engagementScheduler,
     publisher: deps.inboxPublisher,
+    logger,
+    now,
+  });
+
+  const billingService = createBillingService({
+    provider:
+      deps.billing.paddleProvider ??
+      new MockBillingProvider({
+        webhookSecret: deps.billing.webhookSecret,
+        deliver: (raw, signature, correlationId) =>
+          paddleIngestor.ingest(raw, signature, correlationId),
+        now,
+      }),
+    prices: deps.billing.prices,
+    paddleClientConfig: deps.billing.paddleClientConfig,
+    tenantLink: createTenantLinkSigner(deriveTenantLinkKey(deps.accessSecret)),
     logger,
     now,
   });
@@ -324,6 +369,20 @@ export function createApp(deps: AppDeps): Express {
       sseBroker: deps.sseBroker,
       rateLimiter: deps.rateLimiter,
       sendRateLimit: rateLimits.inboxSend,
+    }),
+  );
+  v1.use('/billing', createBillingRouter({ authenticate, billingService }));
+  v1.use(
+    '/feedback',
+    createFeedbackRouter({
+      authenticate,
+      feedbackService: createFeedbackService({
+        emailProvider: deps.emailProvider,
+        toEmail: deps.feedbackToEmail,
+        logger,
+      }),
+      rateLimiter: deps.rateLimiter,
+      feedbackRateLimit: rateLimits.feedback,
     }),
   );
   app.use('/api/v1', v1);

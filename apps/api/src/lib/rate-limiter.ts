@@ -34,6 +34,8 @@ export interface RateLimitConfig {
   metaSimulate: RateLimitRule;
   /** POST /inbox/conversations/:id/messages (manual agent replies), per tenant. */
   inboxSend: RateLimitRule;
+  /** POST /feedback (Feedback & Ideas emails), per user. */
+  feedback: RateLimitRule;
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
@@ -45,6 +47,7 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   webhookTest: { limit: 10, windowSec: 60 },
   metaSimulate: { limit: 30, windowSec: 60 },
   inboxSend: { limit: 120, windowSec: 60 },
+  feedback: { limit: 5, windowSec: 60 * 60 },
 };
 
 /**

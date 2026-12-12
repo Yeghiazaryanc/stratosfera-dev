@@ -26,4 +26,5 @@ export const queryKeys = {
   inboxConversation: (id: string) => ['inbox', 'conversation', id] as const,
   inboxMessages: (id: string) => ['inbox', 'messages', id] as const,
   inboxSummary: ['inbox', 'summary'] as const,
+  billing: ['billing'] as const,
 };

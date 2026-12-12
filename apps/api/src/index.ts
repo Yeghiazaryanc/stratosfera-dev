@@ -34,6 +34,7 @@ import { createRedisDebounceStore } from './modules/meta/debounce-store';
 import { createMetaInboundQueue } from './modules/meta/meta-inbound-queue';
 import { resolveMetaWebhookSecrets } from './modules/meta/meta-signature';
 import { createMetaProvider } from './modules/meta/provider-factory';
+import { createBillingRuntime } from './modules/billing/factory';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -73,6 +74,10 @@ const metaInboundQueue = createMetaInboundQueue({
 });
 
 const metaProvider = createMetaProvider(env, logger);
+
+if (env.NODE_ENV === 'production' && env.FEEDBACK_TO_EMAIL === undefined) {
+  logger.warn('FEEDBACK_TO_EMAIL is not set: Feedback & Ideas go to the fallback inbox');
+}
 
 // One shared Pub/Sub subscriber per API process feeds every SSE stream.
 const sseSubscriber = createRedisSubscriber(env.REDIS_URL, logger);
@@ -122,6 +127,9 @@ const app = createApp({
   inboxPublisher: createRedisInboxPublisher(redis, logger),
   debounceStore: createRedisDebounceStore(redis),
   sseBroker,
+  billing: createBillingRuntime(env, logger),
+  feedbackToEmail: env.FEEDBACK_TO_EMAIL ?? null,
+  trustProxy: env.TRUST_PROXY,
 });
 
 const server: Server = app.listen(env.PORT, () => {

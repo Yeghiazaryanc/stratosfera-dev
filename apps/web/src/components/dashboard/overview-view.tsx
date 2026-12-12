@@ -163,11 +163,17 @@ function Analytics({
           </div>
           <Progress value={usagePct} aria-label={t.dashboard.usageLabel} />
           <p className="text-[11px] text-muted-foreground">
-            {fmt(t.dashboard.planTrial, {
-              plan: t.landing.pricing.tiers[usage.planTier].name,
-            })}{' '}
+            {fmt(
+              summary.subscription.status === 'TRIALING'
+                ? t.dashboard.planTrial
+                : t.dashboard.planActive,
+              { plan: t.landing.pricing.tiers[usage.planTier].name },
+            )}{' '}
             · {formatMoney(locale, PLAN_TIERS[usage.planTier].priceUsd, 'USD')}
-            {t.common.perMonth}
+            {t.common.perMonth} ·{' '}
+            <Link href="/billing" className="font-medium text-primary hover:underline">
+              {t.dashboard.managePlan}
+            </Link>
           </p>
         </div>
       </MetricCard>

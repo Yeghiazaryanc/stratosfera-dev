@@ -159,3 +159,84 @@ export function handoffManagerEmail(
     ]),
   };
 }
+
+export interface QuotaAlertEmailInput {
+  businessName: string;
+  used: number;
+  limit: number;
+  /** Absolute dashboard URL of the Billing & Plan page. */
+  billingUrl: string;
+}
+
+/**
+ * Monthly AI quota alert for OWNER / ADMIN (EN or HY), sent at most once per
+ * month per level. `100` means AI auto-replies are paused until the next month
+ * or an upgrade; customer messages still arrive in the Inbox.
+ */
+export function quotaAlertEmail(
+  locale: 'en' | 'hy',
+  level: '80' | '100',
+  input: QuotaAlertEmailInput,
+): ComposedEmail {
+  const usage = `${String(input.used)} / ${String(input.limit)}`;
+  if (locale === 'hy') {
+    return level === '100'
+      ? {
+          subject: `${input.businessName}․ AI պատասխանների ամսական սահմանաչափը սպառվել է`,
+          text: lines([
+            `Այս ամսվա AI պատասխանների սահմանաչափը սպառվել է (${usage})։`,
+            'AI ավտոպատասխանները դադարեցված են։ Հաճախորդների նամակները շարունակում են հասնել Inbox, և Ձեր թիմը կարող է պատասխանել ձեռքով։',
+            `Բարձրացնել փաթեթը՝ ${input.billingUrl}`,
+          ]),
+        }
+      : {
+          subject: `${input.businessName}․ օգտագործվել է AI պատասխանների 80%-ը`,
+          text: lines([
+            `Այս ամսվա AI պատասխանների ${usage}-ն արդեն օգտագործվել է։`,
+            'Սահմանաչափին հասնելուց հետո AI-ը կդադարեցնի ավտոպատասխանները մինչև հաջորդ ամիս։',
+            `Դիտել փաթեթները՝ ${input.billingUrl}`,
+          ]),
+        };
+  }
+  return level === '100'
+    ? {
+        subject: `${input.businessName}: monthly AI reply limit reached`,
+        text: lines([
+          `You have used this month's AI reply allowance (${usage}).`,
+          'AI auto-replies are paused. Customer messages still arrive in your Inbox and your team can reply manually.',
+          `Upgrade your plan: ${input.billingUrl}`,
+        ]),
+      }
+    : {
+        subject: `${input.businessName}: 80% of monthly AI replies used`,
+        text: lines([
+          `You have used ${usage} AI replies this month.`,
+          'When the limit is reached, AI auto-replies pause until next month.',
+          `Compare plans: ${input.billingUrl}`,
+        ]),
+      };
+}
+
+export interface FeedbackEmailInput {
+  businessName: string;
+  tenantId: string;
+  userName: string;
+  userEmail: string;
+  role: string;
+  page: string | null;
+  message: string;
+}
+
+/** Plain-text "Feedback & Ideas" submission for the product team (English). */
+export function feedbackEmail(input: FeedbackEmailInput): ComposedEmail {
+  return {
+    subject: `Feedback & Ideas — ${input.businessName}`,
+    text: lines([
+      `Business: ${input.businessName} (${input.tenantId})`,
+      `From: ${input.userName} <${input.userEmail}> — ${input.role}`,
+      input.page === null ? null : `Page: ${input.page}`,
+      '',
+      input.message,
+    ]),
+  };
+}

@@ -62,6 +62,28 @@ export function formatSseEvent(event: InboxStreamEvent): string {
  * API process: the first stream of a tenant subscribes `sse:tenant:<id>`, the
  * last one unsubscribes, so 100 open tabs never mean 100 Redis connections.
  */
+/** The slice of a writable HTTP response the SSE sink needs. */
+export interface SseResponseLike {
+  readonly writableEnded: boolean;
+  readonly destroyed: boolean;
+  write(chunk: string): boolean;
+  end(): void;
+}
+
+/**
+ * Sink over an HTTP response. A slow / dropped client may already be gone when
+ * a broadcast or keepalive fires (before `close` detaches it): never write to,
+ * or end, a response that is already ended or destroyed.
+ */
+export function responseSink(res: SseResponseLike): SseSink {
+  return {
+    write: (chunk) => (res.writableEnded || res.destroyed ? false : res.write(chunk)),
+    end: () => {
+      if (!res.writableEnded && !res.destroyed) res.end();
+    },
+  };
+}
+
 export function createSseBroker(options: SseBrokerOptions) {
   const { subscriber, logger } = options;
   const maxPerUser = options.maxPerUser ?? INBOX_STREAM_MAX_PER_USER;
@@ -170,10 +192,7 @@ export function createSseBroker(options: SseBrokerOptions) {
 
     /** Express adapter: SSE headers, flush, initial comment, cleanup on close. */
     attach(req: Request, res: Response, auth: { tenantId: string; userId: string }): void {
-      const detach = register(auth, {
-        write: (chunk) => res.write(chunk),
-        end: () => res.end(),
-      });
+      const detach = register(auth, responseSink(res));
       res.status(200);
       res.set({
         'Content-Type': 'text/event-stream; charset=utf-8',

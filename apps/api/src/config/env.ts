@@ -1,4 +1,10 @@
-import { NodeEnvSchema, PostgresUrlSchema, RedisUrlSchema, parseEnv } from '@stratosfera/shared';
+import {
+  NodeEnvSchema,
+  PaddleEnvironmentSchema,
+  PostgresUrlSchema,
+  RedisUrlSchema,
+  parseEnv,
+} from '@stratosfera/shared';
 import { z } from 'zod';
 import { OAUTH_TOKEN_KEY_MIN_LENGTH } from '../lib/token-crypto';
 
@@ -92,7 +98,73 @@ const CommonEnvShape = {
     .string()
     .regex(/^[a-z0-9_]{1,512}$/u)
     .default('visit_feedback_v1'),
+  // ---- Billing: Paddle Billing v2 (Sprint 3B) ----
+  /** unset → paddle when PADDLE_API_KEY + PADDLE_WEBHOOK_SECRET are set, otherwise mock. */
+  BILLING_PROVIDER: optionalEnum(['paddle', 'mock']),
+  PADDLE_ENV: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    PaddleEnvironmentSchema.default('sandbox'),
+  ),
+  PADDLE_API_KEY: optionalNonEmpty,
+  /** Notification destination secret (HMAC of `Paddle-Signature`). */
+  PADDLE_WEBHOOK_SECRET: optionalNonEmpty,
+  /** Public client-side token for Paddle.js (safe to expose to the browser). */
+  PADDLE_CLIENT_TOKEN: optionalNonEmpty,
+  PADDLE_PRICE_STARTER: optionalNonEmpty,
+  PADDLE_PRICE_PRO: optionalNonEmpty,
+  PADDLE_PRICE_BUSINESS_VIP: optionalNonEmpty,
+  // ---- Feedback & Ideas inbox (never hardcode a personal address) ----
+  FEEDBACK_TO_EMAIL: optionalNonEmpty.pipe(z.email().optional()),
 };
+
+/** Resolved billing mode (same rule as Meta / LLM providers). */
+export function resolveBillingMode(env: {
+  BILLING_PROVIDER?: 'paddle' | 'mock' | undefined;
+  PADDLE_API_KEY?: string | undefined;
+  PADDLE_WEBHOOK_SECRET?: string | undefined;
+}): 'paddle' | 'mock' {
+  if (env.BILLING_PROVIDER !== undefined) return env.BILLING_PROVIDER;
+  return env.PADDLE_API_KEY !== undefined && env.PADDLE_WEBHOOK_SECRET !== undefined
+    ? 'paddle'
+    : 'mock';
+}
+
+const PADDLE_REQUIRED_KEYS = [
+  'PADDLE_API_KEY',
+  'PADDLE_WEBHOOK_SECRET',
+  'PADDLE_CLIENT_TOKEN',
+  'PADDLE_PRICE_STARTER',
+  'PADDLE_PRICE_PRO',
+  'PADDLE_PRICE_BUSINESS_VIP',
+] as const;
+
+function requirePaddleWhenSelected(
+  env: { BILLING_PROVIDER?: 'paddle' | 'mock' | undefined } & Partial<
+    Record<(typeof PADDLE_REQUIRED_KEYS)[number], string | undefined>
+  >,
+  ctx: z.RefinementCtx,
+): void {
+  if (resolveBillingMode(env) !== 'paddle') return;
+  for (const key of PADDLE_REQUIRED_KEYS) {
+    if (env[key] === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: 'Required when BILLING_PROVIDER=paddle',
+      });
+    }
+  }
+}
+
+/**
+ * Express `trust proxy`: `loopback` (default — the local Next.js rewrite proxy)
+ * or the number of reverse-proxy hops in front of the API (`1` behind Caddy).
+ */
+export const TrustProxySchema = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+  z.union([z.literal('loopback'), z.coerce.number().int().min(0).max(5)]).default('loopback'),
+);
+export type TrustProxySetting = z.infer<typeof TrustProxySchema>;
 
 /** Resolved Meta mode (same rule as LLM / media providers). */
 export function resolveMetaMode(env: {
@@ -188,11 +260,13 @@ export const ApiEnvSchema = z
   .object({
     ...CommonEnvShape,
     PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
+    TRUST_PROXY: TrustProxySchema,
   })
   .superRefine(requireS3WhenBucketSet)
   .superRefine(requireProductionSecrets)
   .superRefine(requireMetaGraphSecrets)
-  .superRefine(requireGoogleWhenSelected);
+  .superRefine(requireGoogleWhenSelected)
+  .superRefine(requirePaddleWhenSelected);
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;
 
@@ -205,7 +279,8 @@ export const WorkerEnvSchema = z
   .superRefine(requireS3WhenBucketSet)
   .superRefine(requireProductionSecrets)
   .superRefine(requireMetaGraphSecrets)
-  .superRefine(requireGoogleWhenSelected);
+  .superRefine(requireGoogleWhenSelected)
+  .superRefine(requirePaddleWhenSelected);
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;
 

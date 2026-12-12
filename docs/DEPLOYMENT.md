@@ -1,0 +1,195 @@
+# Stratosfera — Production Deployment (US East)
+
+Everything runs in or next to **Northern Virginia**, so the browser → API → database path stays inside one metro area (single-digit ms between hops):
+
+| Layer | Service | Region | Notes |
+| --- | --- | --- | --- |
+| Web (Next.js) | Vercel | `iad1` (Washington, D.C.) | SSR + `/api/v1/*` rewrite to the API |
+| API + worker + Redis | Hetzner Cloud VPS (Docker Compose) | `ash` (Ashburn, VA) | Caddy TLS edge, BullMQ |
+| PostgreSQL 16 + pgvector | Neon | `aws-us-east-1` | pooled runtime role, direct migrator role |
+| Object storage | Cloudflare R2 (or S3 `us-east-1`) | auto / us-east-1 | knowledge files, media |
+| Email | Resend | — | domain `stratosfera.io` |
+| Billing | Paddle Billing v2 (Merchant of Record) | — | webhook → API |
+
+```
+Browser ──HTTPS──▶ Vercel iad1 (Next.js) ──rewrite /api/v1/*──▶ Caddy :443 ─▶ api:4000 ─┬─▶ Neon (pooled, stratosfera_app)
+Meta / Paddle webhooks ──HTTPS──────────────────────────────▶ Caddy :443 ─▶ api:4000 ─┤
+                                                                     worker (BullMQ) ─┴─▶ redis (private network)
+```
+
+The browser only talks to Vercel. The API is reached directly only by Vercel's rewrite and by the Meta and Paddle webhooks.
+
+---
+
+## 1. Prerequisites
+
+- DNS for `stratosfera.io`, with permission to add A, CNAME, TXT and MX records.
+- Accounts: Vercel, Neon, Hetzner Cloud, Cloudflare (R2), Resend, OpenAI, Meta for Developers (app in Live mode), Paddle (sandbox first, then live).
+- A team mailbox for ACME notices, feedback and alerts. **Never use a personal address in env files or git.**
+- Locally: Docker 24+ and `pnpm` 9.15.
+
+## 2. Neon PostgreSQL (`aws-us-east-1`)
+
+1. Create the project **in region AWS US East 1 (N. Virginia)** with PostgreSQL 16, database `stratosfera`.
+2. Enable pgvector: `CREATE EXTENSION IF NOT EXISTS vector;` (the migrations also run it).
+3. Create the two roles. The runtime role **must not bypass RLS**:
+
+   ```sql
+   -- schema owner: runs migrations only (DIRECT_URL)
+   CREATE ROLE stratosfera_migrator LOGIN PASSWORD '<strong-1>' BYPASSRLS;
+   GRANT ALL ON DATABASE stratosfera TO stratosfera_migrator;
+   GRANT ALL ON SCHEMA public TO stratosfera_migrator;
+
+   -- application runtime (DATABASE_URL): RLS is always enforced
+   CREATE ROLE stratosfera_app LOGIN PASSWORD '<strong-2>' NOSUPERUSER NOBYPASSRLS;
+   GRANT CONNECT ON DATABASE stratosfera TO stratosfera_app;
+   GRANT USAGE ON SCHEMA public TO stratosfera_app;
+   ```
+
+   The migrations grant table and function privileges to `stratosfera_app`. These include `EXECUTE` on the `SECURITY DEFINER` resolvers `resolve_channel_connection_tenant` and `resolve_subscription_tenant_by_paddle`.
+4. Connection strings:
+   - `DATABASE_URL` uses the **pooled** host (`-pooler`), `stratosfera_app`, `sslmode=require&pgbouncer=true&connection_limit=10`. RLS uses `SET LOCAL` inside transactions only, so it is safe with PgBouncer transaction pooling.
+   - `DIRECT_URL` uses the **direct** host, `stratosfera_migrator`, `sslmode=require`. It is used only by the `migrate` container.
+5. Enable **Point-in-time restore** (at least 7 days of history) and note the project ID for rollbacks (§9).
+
+## 3. Hetzner VPS (`ash`, Ashburn)
+
+1. Create a server in **Location: Ashburn, VA (`ash`)**: CPX31 (4 vCPU / 8 GB) or larger, Ubuntu 24.04, your SSH key, IPv4 + IPv6.
+2. Hetzner Cloud **Firewall**: inbound `22/tcp` (your IPs only), `80/tcp`, `443/tcp`, `443/udp` (HTTP/3). Block everything else. Redis has **no published port**.
+3. Harden the host:
+
+   ```bash
+   adduser --disabled-password deploy && usermod -aG sudo deploy
+   # copy your key to /home/deploy/.ssh/authorized_keys, then in /etc/ssh/sshd_config:
+   #   PermitRootLogin no / PasswordAuthentication no
+   systemctl restart ssh
+   apt-get update && apt-get -y upgrade && apt-get -y install unattended-upgrades fail2ban
+   curl -fsSL https://get.docker.com | sh && usermod -aG docker deploy
+   ```
+
+4. DNS: `A api.stratosfera.io → <VPS IPv4>` and `AAAA → <VPS IPv6>`. Caddy obtains the certificate on first start.
+5. As `deploy`:
+
+   ```bash
+   git clone <private-repo-url> /opt/stratosfera && cd /opt/stratosfera
+   cp .env.production.example .env.production && chmod 600 .env.production
+   # fill every <placeholder>; REDIS_PASSWORD must be hex (openssl rand -hex 32)
+   ```
+
+## 4. Build, migrate, start
+
+```bash
+cd /opt/stratosfera
+export COMPOSE="docker compose --env-file .env.production -f docker-compose.prod.yml"
+
+$COMPOSE build                                   # api, worker, migrate images
+$COMPOSE --profile migrate run --rm migrate      # prisma migrate deploy (DIRECT_URL)
+$COMPOSE up -d                                   # redis → api (healthy) → caddy, worker
+$COMPOSE ps                                      # all services "healthy" / "running"
+curl -fsS https://api.stratosfera.io/health/ready
+```
+
+What the stack provides:
+
+- **Images** (`Dockerfile`):
+  - `node:22-bookworm-slim` with `openssl` + `ca-certificates`, runs as the non-root `node` user, `NODE_ENV=production`.
+  - `api` runs `node dist/index.js`. Its HEALTHCHECK is `/health/live`, and compose additionally checks `/health/ready` (DB + Redis).
+  - `worker` runs `node dist/worker.js`. Its HEALTHCHECK is a Redis ping.
+- **Caddy** (`infra/caddy/Caddyfile`):
+  - automatic HTTPS, `request_body max_size 12MB`, `flush_interval -1` so Live Inbox SSE events are never buffered
+  - HSTS / nosniff
+  - JSON access logs with query strings, cookies, `Authorization` and webhook signatures removed
+- **Redis:**
+  - `redis:7.4-alpine` with AOF (`everysec`), `maxmemory 256mb`, `noeviction` (BullMQ must never lose jobs)
+  - the password is kept in a private config file, never in argv; the healthcheck authenticates via `REDISCLI_AUTH`
+  - attached only to the `internal: true` backend network
+- **Graceful shutdown:** `stop_grace_period: 30s` matches the 30 s drain in the API (SSE `closeAll` → `server.close`) and the worker (BullMQ `close`).
+- **`TRUST_PROXY=1`:** exactly one proxy hop (Caddy), so `req.ip` and the per-IP rate limits see the real client. Raise it only if you add another trusted hop (e.g. Cloudflare proxy → `2`).
+
+Logs: `$COMPOSE logs -f api worker` (Pino JSON with `correlationId`, PII redacted). Docker rotates them (`10m × 5`).
+
+## 5. Vercel (`iad1`)
+
+1. Import the repo. Root directory `apps/web`, framework Next.js, install command `pnpm install --frozen-lockfile`, build command `pnpm --filter @stratosfera/web build`.
+2. **Settings → Functions → Region: `iad1` (Washington, D.C., USA East)**.
+3. Environment (Production):
+   - `API_INTERNAL_URL=https://api.stratosfera.io`, the target of the `/api/v1/*` rewrite. Cookies stay first-party on `stratosfera.io`.
+4. Domains: `stratosfera.io` (+ `www` → redirect). The API's `WEB_ORIGIN` must equal this exact origin.
+
+## 6. Resend (transactional email)
+
+1. Add the domain `stratosfera.io` in Resend (region `us-east-1`).
+2. Create the DNS records exactly as Resend shows them:
+   - **SPF:** `TXT send.stratosfera.io "v=spf1 include:amazonses.com ~all"` plus the `MX send` record Resend lists.
+   - **DKIM:** `TXT resend._domainkey.stratosfera.io` (the value from the dashboard).
+   - **DMARC:** `TXT _dmarc.stratosfera.io "v=DMARC1; p=quarantine; rua=mailto:<dmarc-reports-mailbox>"`. Start with `p=none` for a week if other senders exist.
+3. Wait for **Verified**, then set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM="Stratosfera <noreply@stratosfera.io>"`, and `FEEDBACK_TO_EMAIL=<team feedback mailbox>`.
+
+## 7. Meta (WhatsApp Cloud API + Instagram)
+
+- **Webhook callback URL:** `https://api.stratosfera.io/api/v1/webhooks/meta`
+- **Verify token:** the value of `META_WEBHOOK_VERIFY_TOKEN`.
+- **Fields:** WhatsApp `messages`, `smb_message_echoes` (Coexistence); Instagram `messages`, `messaging_postbacks`.
+- Signatures (`X-Hub-Signature-256`) are verified with `META_APP_SECRET` over the raw bytes. A wrong secret means every delivery gets `401`, which is visible in Meta's webhook log.
+- Create and approve the Utility templates `META_REMINDER_TEMPLATE_NAME` and `META_REVIEW_TEMPLATE_NAME` (en_US, ru, hy) before you enable reminders.
+
+## 8. Paddle Billing v2
+
+1. **Catalog:** one product per plan, each with a **monthly USD price**: Starter $79, Pro $99, Business VIP $149. Put the three `pri_…` ids into `PADDLE_PRICE_STARTER|PRO|BUSINESS_VIP`. These amounts must match `packages/shared/src/plans.ts`.
+2. **Developer tools → Authentication:**
+   - an **API key** (`PADDLE_API_KEY`) with subscriptions read/write, customers / customer portal sessions write and transactions read
+   - a **client-side token** (`PADDLE_CLIENT_TOKEN`), which is public and used by Paddle.js
+3. **Developer tools → Notifications → New destination:**
+   - URL `https://api.stratosfera.io/api/v1/webhooks/paddle`, type *webhook*
+   - events: `subscription.created`, `subscription.activated`, `subscription.updated`, `subscription.trialing`, `subscription.past_due`, `subscription.paused`, `subscription.resumed`, `subscription.canceled`, `transaction.completed`
+   - copy the **secret key** into `PADDLE_WEBHOOK_SECRET`
+4. **Checkout settings:** add `stratosfera.io` as an approved domain. Set the default payment link to `https://stratosfera.io/billing`.
+5. Set `BILLING_PROVIDER=paddle` and `PADDLE_ENV=sandbox`, test end to end with Paddle's test cards, then switch to `production` with the live key, token, secret and price ids.
+
+How it is secured:
+
+- The webhook verifies `Paddle-Signature` (`ts=…;h1=…`, HMAC-SHA256 over `ts:rawBody`, constant-time compare, ±5 min replay window) **before** parsing.
+- Each `event_id` is recorded once in `billing_webhook_events` (append-only), so retries are no-ops.
+- Tenants are resolved first by the stored Paddle subscription or customer id through a `SECURITY DEFINER` resolver. The checkout's `custom_data` is used only for the first link, and only when its HMAC `tenantSig` verifies.
+- Events older than `last_paddle_event_at` are skipped. An ACTIVE or PAST_DUE subscription is never re-pointed to a different Paddle subscription.
+- **Without** Paddle credentials the API runs `BILLING_PROVIDER=mock`: plan switches apply instantly through the same signed-webhook path. This is meant for demos and staging only.
+
+## 9. Zero-downtime releases & rollback
+
+Migrations follow **expand → deploy → contract**: a release may only *add* nullable or defaulted columns, tables, indexes (`CREATE INDEX CONCURRENTLY` for large tables) and functions. Drops and renames ship in a *later* release, once no running image reads them.
+
+```bash
+cd /opt/stratosfera && git fetch && git checkout <release-tag>
+export STRATOSFERA_TAG=<release-tag>
+$COMPOSE build api worker migrate
+# 1. Safety net: a Neon branch from "now" (instant, copy-on-write)
+#    Neon console → Branches → Create branch "pre-<release-tag>"  (or: neonctl branches create --name pre-<tag>)
+# 2. Expand-only schema change
+$COMPOSE --profile migrate run --rm migrate
+# 3. Roll the processes (old containers drain for up to 30 s)
+$COMPOSE up -d --no-deps worker
+$COMPOSE up -d --no-deps api
+$COMPOSE ps && curl -fsS https://api.stratosfera.io/health/ready
+```
+
+During `up -d api` Caddy keeps the connection open and retries for a few seconds while the new container starts. Users may see a short pause, but requests are not dropped. Webhooks that fail are retried by Meta and Paddle, and duplicates are absorbed by the idempotency ledgers.
+
+**Rollback:**
+
+1. **Code only (the usual case):** `export STRATOSFERA_TAG=<previous-tag>` → `$COMPOSE up -d --no-deps worker api`. Expand-only migrations stay compatible with the previous image.
+2. **Data or schema damage:** in Neon, **restore** the branch to the point in time before the release (or promote the `pre-<release-tag>` branch), then roll back the code as in step 1. Paddle and Meta events received since then are re-delivered when you replay them from their dashboards.
+3. Never hand-edit `_prisma_migrations`. To revert a schema change, write a new forward migration.
+
+## 10. Go-live checklist (attach screenshots to the hand-off)
+
+- [ ] Neon: project region **AWS US East 1**; roles `stratosfera_migrator` (BYPASSRLS) and `stratosfera_app` (NOBYPASSRLS). Screenshot of `SELECT rolname, rolbypassrls FROM pg_roles WHERE rolname LIKE 'stratosfera%';`.
+- [ ] Hetzner: server location **Ashburn (ash)**; firewall rules (22 restricted, 80/443 open, nothing else).
+- [ ] `docker compose … ps`: `api` healthy, `worker` running/healthy, `redis` healthy, `caddy` up.
+- [ ] `curl https://api.stratosfera.io/health/ready` → `200` with a valid TLS certificate (browser padlock screenshot).
+- [ ] Vercel: Functions region **iad1**; production deployment green; `API_INTERNAL_URL` set.
+- [ ] Resend: domain **Verified** (SPF, DKIM, DMARC green); test email received in the feedback mailbox via **Feedback & Ideas**.
+- [ ] Meta: webhook **Verified** ✓ with fields subscribed; a test WhatsApp message appears in `/inbox` live.
+- [ ] Paddle (sandbox): notification destination active, test checkout → `/billing` shows **Active** for the new plan; Paddle shows delivery `200`.
+- [ ] `/billing`: progress bars match `/dashboard` usage; the cancel dialog schedules cancellation at period end.
+- [ ] Logs: `docker compose logs api | head` contains JSON with `correlationId` and no tokens, emails or phone numbers.
+- [ ] Redis: `docker compose exec redis sh -c 'redis-cli CONFIG GET maxmemory-policy'` → `noeviction`; no host port published (`ss -tlnp | grep 6379` → empty).

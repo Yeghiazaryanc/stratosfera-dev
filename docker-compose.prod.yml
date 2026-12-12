@@ -1,0 +1,142 @@
+# Stratosfera production stack — single US East VPS (Hetzner Cloud, Ashburn `ash`).
+#
+#   docker compose --env-file .env.production -f docker-compose.prod.yml build
+#   docker compose --env-file .env.production -f docker-compose.prod.yml --profile migrate run --rm migrate
+#   docker compose --env-file .env.production -f docker-compose.prod.yml up -d
+#
+# PostgreSQL is Neon (aws-us-east-1); the web app is Vercel (iad1). See docs/DEPLOYMENT.md.
+name: stratosfera
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '5'
+
+x-app: &app
+  restart: unless-stopped
+  env_file: .env.production
+  environment:
+    NODE_ENV: production
+    # Redis is private to the compose network; the password comes from --env-file.
+    REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
+  depends_on:
+    redis:
+      condition: service_healthy
+  stop_grace_period: 30s
+  logging: *logging
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      API_DOMAIN: ${API_DOMAIN:-api.stratosfera.io}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [edge]
+    stop_grace_period: 30s
+    logging: *logging
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    # The password is written to a private config file instead of argv, so it
+    # never shows up in `ps`. AOF persistence; `noeviction` keeps BullMQ safe.
+    command:
+      - sh
+      - -c
+      - |
+        umask 077
+        printf 'requirepass "%s"\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
+        exec redis-server /tmp/redis.conf \
+          --appendonly yes --appendfsync everysec \
+          --maxmemory 256mb --maxmemory-policy noeviction \
+          --protected-mode yes
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      # redis-cli reads the password from the environment (not from argv).
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    volumes:
+      - redis_data:/data
+    # Internal network only: no published ports, no egress.
+    networks: [backend]
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    stop_grace_period: 30s
+    logging: *logging
+
+  api:
+    <<: *app
+    image: ${STRATOSFERA_REGISTRY:-stratosfera}/api:${STRATOSFERA_TAG:-latest}
+    build:
+      context: .
+      target: api
+    environment:
+      NODE_ENV: production
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
+      PORT: '4000'
+      # Exactly one reverse-proxy hop (Caddy) in front of the API.
+      TRUST_PROXY: '1'
+    expose:
+      - '4000'
+    networks: [edge, backend]
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4000/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  worker:
+    <<: *app
+    image: ${STRATOSFERA_REGISTRY:-stratosfera}/worker:${STRATOSFERA_TAG:-latest}
+    build:
+      context: .
+      target: worker
+    # Needs egress (OpenAI, Meta Graph, Resend, Google, Neon) + Redis.
+    networks: [edge, backend]
+
+  # One-shot schema migration (migrator role via DIRECT_URL). Run before `up -d`.
+  migrate:
+    image: ${STRATOSFERA_REGISTRY:-stratosfera}/migrate:${STRATOSFERA_TAG:-latest}
+    build:
+      context: .
+      target: migrate
+    env_file: .env.production
+    profiles: [migrate]
+    restart: 'no'
+    networks: [edge]
+    logging: *logging
+
+networks:
+  # Public-facing + egress (Caddy, API, worker).
+  edge: {}
+  # Private: Redis is reachable only from the API and the worker.
+  backend:
+    internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  redis_data:

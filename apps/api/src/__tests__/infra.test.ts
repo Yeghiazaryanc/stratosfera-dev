@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EnvValidationError } from '@stratosfera/shared';
 import { Redis } from 'ioredis';
 import { afterAll, describe, expect, it } from 'vitest';
-import { loadApiEnv } from '../config/env';
+import { loadApiEnv, resolveBillingMode } from '../config/env';
 import { createRedisRateLimiter } from '../lib/rate-limiter';
 import { signAccessToken, verifyAccessToken } from '../modules/auth/tokens';
 import { TEST_ACCESS_SECRET } from './helpers/test-app';
@@ -37,6 +37,44 @@ describe('loadApiEnv', () => {
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.LLM_PROVIDER).toBeUndefined();
     expect(env.WEB_ORIGIN).toBe('http://localhost:3000');
+  });
+
+  it('parses TRUST_PROXY as loopback (default) or a hop count', () => {
+    const base = { ...BASE_ENV, JWT_ACCESS_SECRET: 'y'.repeat(32) };
+    expect(loadApiEnv(base).TRUST_PROXY).toBe('loopback');
+    expect(loadApiEnv({ ...base, TRUST_PROXY: '' }).TRUST_PROXY).toBe('loopback');
+    expect(loadApiEnv({ ...base, TRUST_PROXY: 'loopback' }).TRUST_PROXY).toBe('loopback');
+    expect(loadApiEnv({ ...base, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
+    for (const bad of ['true', '-1', '6', '1.5', '10.0.0.0/8']) {
+      expect(() => loadApiEnv({ ...base, TRUST_PROXY: bad })).toThrow(EnvValidationError);
+    }
+  });
+
+  it('selects paddle billing only with credentials and then requires every PADDLE_* value', () => {
+    const base = { ...BASE_ENV, JWT_ACCESS_SECRET: 'y'.repeat(32) };
+    const env = loadApiEnv(base);
+    expect(resolveBillingMode(env)).toBe('mock');
+    expect(env.PADDLE_ENV).toBe('sandbox');
+    let caught: unknown;
+    try {
+      loadApiEnv({ ...base, PADDLE_API_KEY: 'pdl_key', PADDLE_WEBHOOK_SECRET: 'pdl_whsec' });
+    } catch (err: unknown) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(EnvValidationError);
+    if (!(caught instanceof EnvValidationError)) return;
+    expect(caught.invalidKeys).toEqual(
+      expect.arrayContaining([
+        'PADDLE_CLIENT_TOKEN',
+        'PADDLE_PRICE_STARTER',
+        'PADDLE_PRICE_PRO',
+        'PADDLE_PRICE_BUSINESS_VIP',
+      ]),
+    );
+    expect(caught.message).not.toContain('pdl_key');
+    expect(() => loadApiEnv({ ...base, FEEDBACK_TO_EMAIL: 'not-an-email' })).toThrow(
+      EnvValidationError,
+    );
   });
 });
 
