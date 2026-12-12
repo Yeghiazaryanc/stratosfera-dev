@@ -176,6 +176,14 @@ export const CustomerPhoneSchema = z
   .transform((v) => v.replace(/[\s()-]/g, ''))
   .pipe(z.string().regex(/^\+?\d{7,15}$/, { error: 'Enter a valid phone number' }));
 
+/** Customer email for reminders / Review Booster (normalized: trimmed + lowercase). */
+export const CustomerEmailSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(254)
+  .pipe(z.email({ error: 'Enter a valid email address' }));
+
 export const IdempotencyKeySchema = z
   .string()
   .min(8)
@@ -194,6 +202,7 @@ export const BookingSchema = z.object({
   contactId: z.uuid(),
   customerName: z.string().nullable(),
   customerPhone: z.string().nullable(),
+  customerEmail: z.string().nullable(),
   conversationId: z.uuid().nullable(),
   startAt: z.string(),
   endAt: z.string(),
@@ -226,6 +235,7 @@ export const CreateBookingRequestSchema = z
     childrenCount: z.number().int().min(0).max(BOOKING_RESOURCE_MAX_CAPACITY).optional(),
     customerName: z.string().trim().min(1, { error: 'Enter the customer name' }).max(120),
     customerPhone: CustomerPhoneSchema.optional(),
+    customerEmail: CustomerEmailSchema.optional(),
     notes: z.string().trim().max(1000).optional(),
     idempotencyKey: IdempotencyKeySchema.optional(),
   })
@@ -281,6 +291,7 @@ export const BookingActionKindSchema = z.enum([
   'rescheduled',
   'cancelled',
   'conflict',
+  'waitlisted',
 ]);
 export type BookingActionKind = z.infer<typeof BookingActionKindSchema>;
 

@@ -101,11 +101,24 @@ export function toZonedWeekTime(date: Date, timezone: string): ZonedWeekTime {
   return { weekday, minutes: hour * 60 + minute };
 }
 
+/** Schedule modifiers shared by the working-hours helpers. */
+export interface ScheduleOptions {
+  /** 24/7 businesses (hotels, round-the-clock services) are always open. */
+  is24x7?: boolean;
+}
+
 /**
  * True when `date` falls outside the tenant's working hours in `timezone`.
  * Opening time is inclusive, closing time exclusive: `[open, close)`.
+ * Always `false` in 24/7 mode.
  */
-export function isAfterHours(date: Date, timezone: string, businessHours: BusinessHours): boolean {
+export function isAfterHours(
+  date: Date,
+  timezone: string,
+  businessHours: BusinessHours,
+  options: ScheduleOptions = {},
+): boolean {
+  if (options.is24x7 === true) return false;
   const { weekday, minutes } = toZonedWeekTime(date, timezone);
   const day = businessHours[weekday];
   if (!day.enabled) return true;

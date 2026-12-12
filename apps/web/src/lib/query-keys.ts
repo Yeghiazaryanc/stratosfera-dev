@@ -13,6 +13,8 @@ export const queryKeys = {
   bookingList: (filter: string) => ['bookings', 'list', filter] as const,
   availability: (query: string) => ['bookings', 'availability', query] as const,
   bookingResources: ['booking-resources'] as const,
+  waitlist: ['waitlist'] as const,
+  waitlistList: (status: string) => ['waitlist', 'list', status] as const,
   calendarStatus: ['calendar', 'status'] as const,
   calendarList: ['calendar', 'calendars'] as const,
   publicSession: ['public-session'] as const,

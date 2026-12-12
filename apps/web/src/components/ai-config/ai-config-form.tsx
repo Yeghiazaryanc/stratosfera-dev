@@ -2,19 +2,20 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
+  AI_LANGUAGE_LABELS,
   type AiConfig,
+  AiLanguageSchema,
   BOOKING_BUFFER_MAX_MINUTES,
+  BOOKING_WEBHOOK_SECRET_MIN_LENGTH,
   BOOKING_MODES,
   BookingModeSchema,
   DayHoursSchema,
   FOLLOW_UP_DELAY_MAX_MINUTES,
   FOLLOW_UP_DELAY_MIN_MINUTES,
   HttpUrlSchema,
-  LANGUAGE_CODES,
-  LANGUAGE_LABELS,
   LLM_MODELS,
-  LanguageCodeSchema,
   LlmModelSchema,
+  SUPPORTED_AI_LANGUAGES,
   TONES_OF_VOICE,
   TTS_VOICE_IDS,
   TimeOfDaySchema,
@@ -25,16 +26,19 @@ import {
 } from '@stratosfera/shared';
 import {
   AudioLinesIcon,
+  ClockFadingIcon,
   EyeIcon,
   Loader2Icon,
   type LucideIcon,
   MessageCircleHeartIcon,
+  SendIcon,
   StarIcon,
 } from 'lucide-react';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import { z } from 'zod';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { FormField, fieldA11y } from '@/components/ui/form-field';
@@ -49,11 +53,12 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { useUpdateAiConfig } from '@/hooks/use-ai-config';
+import { useSendTestWebhook, useUpdateAiConfig } from '@/hooks/use-ai-config';
 import { errorMessage } from '@/lib/api-client';
 import { formatInteger } from '@/lib/format';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
+import { cn } from '@/lib/utils';
 
 const optionalHttpUrl = z
   .string()
@@ -63,6 +68,17 @@ const optionalHttpUrl = z
   });
 
 const AiConfigFormSchema = z.object({
+  is24x7: z.boolean(),
+  depositPaymentUrl: optionalHttpUrl,
+  bookingWebhookUrl: optionalHttpUrl,
+  /** Write-only: empty keeps the stored secret; it is never read back. */
+  bookingWebhookSecret: z
+    .string()
+    .trim()
+    .refine((v) => v === '' || v.length >= BOOKING_WEBHOOK_SECRET_MIN_LENGTH, {
+      error: `At least ${String(BOOKING_WEBHOOK_SECRET_MIN_LENGTH)} characters`,
+    })
+    .refine((v) => v.length <= 256, { error: 'At most 256 characters' }),
   voiceReplyEnabled: z.boolean(),
   voiceId: TtsVoiceSchema,
   smartFollowUpEnabled: z.boolean(),
@@ -91,7 +107,7 @@ const AiConfigFormSchema = z.object({
   googleMapsUrl: optionalHttpUrl,
   personaName: z.string().trim().min(1, { error: 'Give your assistant a name' }).max(60),
   toneOfVoice: ToneOfVoiceSchema,
-  supportedLanguages: z.array(LanguageCodeSchema).min(1, { error: 'Select at least one language' }),
+  supportedLanguages: z.array(AiLanguageSchema).min(1, { error: 'Select at least one language' }),
   systemPromptOverride: z.string().max(4000),
   fallbackMessage: z.string().max(1000),
   visionEnabled: z.boolean(),
@@ -113,6 +129,10 @@ function toFormValues(config: AiConfig): AiConfigFormValues {
   const llmModel = LlmModelSchema.safeParse(config.llmModel);
   const voiceId = TtsVoiceSchema.safeParse(config.voiceId);
   return {
+    is24x7: config.is24x7,
+    depositPaymentUrl: config.depositPaymentUrl ?? '',
+    bookingWebhookUrl: config.bookingWebhookUrl ?? '',
+    bookingWebhookSecret: '',
     personaName: config.personaName,
     toneOfVoice: config.toneOfVoice,
     supportedLanguages: config.supportedLanguages,
@@ -183,6 +203,9 @@ export function AiConfigForm({
   const { t } = useI18n();
   const DAY_NAMES: Readonly<Record<Weekday, string>> = t.aiConfig.days;
   const update = useUpdateAiConfig();
+  const testWebhook = useSendTestWebhook();
+  /** Explicit "remove secret" intent, sent as `bookingWebhookSecret: null`. */
+  const [clearSecret, setClearSecret] = useState(false);
   const values = useMemo(() => toFormValues(config), [config]);
   const form = useForm<AiConfigFormValues>({
     resolver: zodResolver(AiConfigFormSchema),
@@ -194,8 +217,14 @@ export function AiConfigForm({
   const voiceReplyEnabled = form.watch('voiceReplyEnabled');
   const smartFollowUpEnabled = form.watch('smartFollowUpEnabled');
   const reviewBoosterEnabled = form.watch('reviewBoosterEnabled');
+  const is24x7 = form.watch('is24x7');
   const switchField = (
-    name: 'visionEnabled' | 'voiceReplyEnabled' | 'smartFollowUpEnabled' | 'reviewBoosterEnabled',
+    name:
+      | 'is24x7'
+      | 'visionEnabled'
+      | 'voiceReplyEnabled'
+      | 'smartFollowUpEnabled'
+      | 'reviewBoosterEnabled',
   ) => (
     <Controller
       control={form.control}
@@ -212,10 +241,19 @@ export function AiConfigForm({
     />
   );
 
-  const onSubmit = (values: AiConfigFormValues) => {
+  const onSubmit = ({ bookingWebhookSecret, ...values }: AiConfigFormValues) => {
+    const secretPatch =
+      bookingWebhookSecret !== ''
+        ? { bookingWebhookSecret }
+        : clearSecret
+          ? { bookingWebhookSecret: null }
+          : {};
     update.mutate(
       {
         ...values,
+        ...secretPatch,
+        depositPaymentUrl: values.depositPaymentUrl === '' ? null : values.depositPaymentUrl,
+        bookingWebhookUrl: values.bookingWebhookUrl === '' ? null : values.bookingWebhookUrl,
         systemPromptOverride:
           values.systemPromptOverride.trim() === '' ? null : values.systemPromptOverride,
         fallbackMessage: values.fallbackMessage.trim() === '' ? null : values.fallbackMessage,
@@ -225,6 +263,7 @@ export function AiConfigForm({
       },
       {
         onSuccess: () => {
+          setClearSecret(false);
           toast.success(t.aiConfig.saved, { description: t.aiConfig.savedBody });
         },
         onError: (err) => {
@@ -285,8 +324,8 @@ export function AiConfigForm({
               control={form.control}
               name="supportedLanguages"
               render={({ field }) => (
-                <div className="grid gap-2">
-                  {LANGUAGE_CODES.map((code) => {
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 2xl:grid-cols-3">
+                  {SUPPORTED_AI_LANGUAGES.map((code) => {
                     const checked = field.value.includes(code);
                     return (
                       <div
@@ -294,7 +333,7 @@ export function AiConfigForm({
                         className="flex min-w-0 items-center justify-between gap-3 rounded-md border px-3 py-2"
                       >
                         <Label htmlFor={`lang-${code}`} className="min-w-0">
-                          {LANGUAGE_LABELS[code]}
+                          {AI_LANGUAGE_LABELS[code]}
                         </Label>
                         <Switch
                           id={`lang-${code}`}
@@ -303,7 +342,7 @@ export function AiConfigForm({
                           onCheckedChange={(next) => {
                             field.onChange(
                               next
-                                ? LANGUAGE_CODES.filter(
+                                ? SUPPORTED_AI_LANGUAGES.filter(
                                     (c) => c === code || field.value.includes(c),
                                   )
                                 : field.value.filter((c) => c !== code),
@@ -359,63 +398,83 @@ export function AiConfigForm({
             <CardDescription>{t.aiConfig.hoursDescription}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-2">
-            {WEEKDAYS.map((day) => {
-              const enabled = form.watch(`businessHours.${day}.enabled`);
-              const dayErrors = errors.businessHours?.[day];
-              const message =
-                dayErrors?.close?.message ?? dayErrors?.open?.message ?? dayErrors?.message;
-              return (
-                <div key={day} className="grid min-w-0 gap-1">
-                  <div className="flex min-w-0 flex-col gap-2 rounded-md border px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <Controller
-                        control={form.control}
-                        name={`businessHours.${day}.enabled`}
-                        render={({ field }) => (
-                          <Switch
-                            id={`hours-${day}`}
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                            disabled={readOnly}
-                            aria-label={fmt(t.aiConfig.dayOpen, { day: DAY_NAMES[day] })}
-                          />
-                        )}
-                      />
-                      <Label htmlFor={`hours-${day}`} className="min-w-0 truncate sm:w-24">
-                        {DAY_NAMES[day]}
-                      </Label>
-                    </div>
-                    {enabled ? (
-                      <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto">
-                        <Input
-                          type="time"
-                          className="w-full min-w-0 sm:w-28"
-                          aria-label={fmt(t.aiConfig.opensAt, { day: DAY_NAMES[day] })}
-                          disabled={readOnly}
-                          {...form.register(`businessHours.${day}.open`)}
+            <ToggleRow
+              id="is24x7"
+              icon={ClockFadingIcon}
+              label={t.aiConfig.is24x7Label}
+              hint={t.aiConfig.is24x7Hint}
+              control={switchField('is24x7')}
+            />
+            {is24x7 && (
+              <p role="status" className="text-xs text-muted-foreground">
+                {t.aiConfig.is24x7Bypass}
+              </p>
+            )}
+            <div
+              className={cn('grid gap-2', is24x7 && 'pointer-events-none opacity-50')}
+              aria-disabled={is24x7}
+              inert={is24x7}
+            >
+              {WEEKDAYS.map((day) => {
+                const enabled = form.watch(`businessHours.${day}.enabled`);
+                const dayErrors = errors.businessHours?.[day];
+                const message =
+                  dayErrors?.close?.message ?? dayErrors?.open?.message ?? dayErrors?.message;
+                return (
+                  <div key={day} className="grid min-w-0 gap-1">
+                    <div className="flex min-w-0 flex-col gap-2 rounded-md border px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <Controller
+                          control={form.control}
+                          name={`businessHours.${day}.enabled`}
+                          render={({ field }) => (
+                            <Switch
+                              id={`hours-${day}`}
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                              disabled={readOnly}
+                              aria-label={fmt(t.aiConfig.dayOpen, { day: DAY_NAMES[day] })}
+                            />
+                          )}
                         />
-                        <span aria-hidden="true">–</span>
-                        <Input
-                          type="time"
-                          className="w-full min-w-0 sm:w-28"
-                          aria-label={fmt(t.aiConfig.closesAt, { day: DAY_NAMES[day] })}
-                          aria-invalid={message !== undefined}
-                          disabled={readOnly}
-                          {...form.register(`businessHours.${day}.close`)}
-                        />
+                        <Label htmlFor={`hours-${day}`} className="min-w-0 truncate sm:w-24">
+                          {DAY_NAMES[day]}
+                        </Label>
                       </div>
-                    ) : (
-                      <span className="text-sm text-muted-foreground sm:ml-auto">Closed</span>
+                      {enabled ? (
+                        <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto">
+                          <Input
+                            type="time"
+                            className="w-full min-w-0 sm:w-28"
+                            aria-label={fmt(t.aiConfig.opensAt, { day: DAY_NAMES[day] })}
+                            disabled={readOnly}
+                            {...form.register(`businessHours.${day}.open`)}
+                          />
+                          <span aria-hidden="true">–</span>
+                          <Input
+                            type="time"
+                            className="w-full min-w-0 sm:w-28"
+                            aria-label={fmt(t.aiConfig.closesAt, { day: DAY_NAMES[day] })}
+                            aria-invalid={message !== undefined}
+                            disabled={readOnly}
+                            {...form.register(`businessHours.${day}.close`)}
+                          />
+                        </div>
+                      ) : (
+                        <span className="text-sm text-muted-foreground sm:ml-auto">
+                          {t.aiConfig.closed}
+                        </span>
+                      )}
+                    </div>
+                    {message !== undefined && (
+                      <p role="alert" className="text-xs font-medium text-destructive">
+                        {DAY_NAMES[day]}: {message}
+                      </p>
                     )}
                   </div>
-                  {message !== undefined && (
-                    <p role="alert" className="text-xs font-medium text-destructive">
-                      {DAY_NAMES[day]}: {message}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </CardContent>
         </Card>
 
@@ -523,6 +582,141 @@ export function AiConfigForm({
                 {...form.register('googleMapsUrl')}
               />
             </FormField>
+            <FormField
+              id="depositPaymentUrl"
+              label={t.aiConfig.depositUrl}
+              error={errors.depositPaymentUrl === undefined ? undefined : t.aiConfig.invalidMapsUrl}
+              description={t.aiConfig.depositUrlHint}
+            >
+              <Input
+                {...fieldA11y(
+                  'depositPaymentUrl',
+                  errors.depositPaymentUrl === undefined ? undefined : t.aiConfig.invalidMapsUrl,
+                )}
+                type="url"
+                inputMode="url"
+                placeholder="https://pay.example.com/deposit"
+                disabled={readOnly}
+                {...form.register('depositPaymentUrl')}
+              />
+            </FormField>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>{t.aiConfig.webhookTitle}</CardTitle>
+            <CardDescription>{t.aiConfig.webhookDescription}</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <FormField
+              id="bookingWebhookUrl"
+              label={t.aiConfig.webhookUrl}
+              error={errors.bookingWebhookUrl === undefined ? undefined : t.aiConfig.invalidMapsUrl}
+              description={t.aiConfig.webhookUrlHint}
+            >
+              <Input
+                {...fieldA11y(
+                  'bookingWebhookUrl',
+                  errors.bookingWebhookUrl === undefined ? undefined : t.aiConfig.invalidMapsUrl,
+                )}
+                type="url"
+                inputMode="url"
+                placeholder="https://hooks.example.com/bookings"
+                disabled={readOnly}
+                {...form.register('bookingWebhookUrl')}
+              />
+            </FormField>
+            <FormField
+              id="bookingWebhookSecret"
+              label={
+                <span className="flex flex-wrap items-center gap-2">
+                  {t.aiConfig.webhookSecret}
+                  {config.hasBookingWebhookSecret && !clearSecret && (
+                    <Badge variant="success">{t.aiConfig.webhookSecretConfigured}</Badge>
+                  )}
+                </span>
+              }
+              error={errors.bookingWebhookSecret?.message}
+              description={
+                clearSecret ? t.aiConfig.webhookSecretWillClear : t.aiConfig.webhookSecretHint
+              }
+            >
+              <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                <Input
+                  {...fieldA11y('bookingWebhookSecret', errors.bookingWebhookSecret?.message)}
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={config.hasBookingWebhookSecret ? '••••••••••••••••' : 'whsec_…'}
+                  disabled={readOnly}
+                  {...form.register('bookingWebhookSecret', {
+                    onChange: () => {
+                      setClearSecret(false);
+                    },
+                  })}
+                />
+                {config.hasBookingWebhookSecret && canManage && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full shrink-0 sm:w-auto"
+                    disabled={readOnly || clearSecret}
+                    onClick={() => {
+                      setClearSecret(true);
+                      form.setValue('bookingWebhookSecret', '', { shouldDirty: true });
+                    }}
+                  >
+                    {t.aiConfig.webhookSecretClear}
+                  </Button>
+                )}
+              </div>
+            </FormField>
+            {canManage && (
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-muted-foreground">{t.aiConfig.webhookTestHint}</p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-full shrink-0 sm:w-auto"
+                  disabled={
+                    testWebhook.isPending || update.isPending || config.bookingWebhookUrl === null
+                  }
+                  onClick={() => {
+                    if (testWebhook.isPending) return;
+                    testWebhook.mutate(undefined, {
+                      onSuccess: (result) => {
+                        if (result.ok) {
+                          toast.success(t.aiConfig.webhookTestOk, {
+                            description: fmt(t.aiConfig.webhookTestStatus, {
+                              status: result.statusCode ?? '—',
+                            }),
+                          });
+                        } else {
+                          toast.error(t.aiConfig.webhookTestFailed, {
+                            description:
+                              result.statusCode === null
+                                ? (result.errorCode ?? '')
+                                : fmt(t.aiConfig.webhookTestStatus, { status: result.statusCode }),
+                          });
+                        }
+                      },
+                      onError: (err) => {
+                        toast.error(t.aiConfig.webhookTestFailed, {
+                          description: errorMessage(err),
+                        });
+                      },
+                    });
+                  }}
+                >
+                  {testWebhook.isPending ? (
+                    <Loader2Icon className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <SendIcon aria-hidden="true" />
+                  )}
+                  {testWebhook.isPending ? t.aiConfig.webhookTestSending : t.aiConfig.webhookTest}
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -687,6 +881,7 @@ export function AiConfigForm({
               className="w-full sm:w-auto"
               disabled={!isDirty || update.isPending}
               onClick={() => {
+                setClearSecret(false);
                 form.reset(values);
               }}
             >

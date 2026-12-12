@@ -19,6 +19,9 @@ import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto'
 import { createReminderScheduler } from './modules/bookings/reminder-queue';
 import { createRedisOAuthStateStore } from './modules/calendar/oauth-state';
 import { createCalendarProvider } from './modules/calendar/provider-factory';
+import { createEmailProvider } from './modules/notifications/email-provider';
+import { createWebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
+import { createOutboundWebhookScheduler } from './modules/webhooks/outbound-webhook-queue';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -40,6 +43,12 @@ const reminderScheduler = createReminderScheduler({
 });
 
 const engagementScheduler = createEngagementScheduler({
+  connection: queueConnection,
+  prefix: env.BULLMQ_PREFIX,
+  logger,
+});
+
+const outboundWebhookScheduler = createOutboundWebhookScheduler({
   connection: queueConnection,
   prefix: env.BULLMQ_PREFIX,
   logger,
@@ -67,6 +76,9 @@ const app = createApp({
   oauthStateStore: createRedisOAuthStateStore(redis),
   reminderScheduler,
   engagementScheduler,
+  outboundWebhookScheduler,
+  webhookDeliverer: createWebhookDeliverer(),
+  emailProvider: createEmailProvider(env, logger),
 });
 
 const server: Server = app.listen(env.PORT, () => {
@@ -116,6 +128,7 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
       indexingQueue.close(),
       reminderScheduler.close(),
       engagementScheduler.close(),
+      outboundWebhookScheduler.close(),
     ]).then(() => closeRedis(queueConnection)),
     closeRedis(redis),
   ]);

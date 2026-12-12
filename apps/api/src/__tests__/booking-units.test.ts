@@ -327,6 +327,7 @@ describe('booking tools', () => {
     contactId: '00000000-0000-4000-8000-000000000004',
     customerName: 'Anna',
     customerPhone: null,
+    customerEmail: null,
     conversationId: null,
     startAt: '2027-01-10T10:00:00.000Z',
     endAt: '2027-01-12T08:00:00.000Z',
@@ -362,13 +363,15 @@ describe('booking tools', () => {
             calendarSynced: false,
             businessAddress: null,
             googleMapsUrl: null,
+            depositPaymentUrl: 'https://pay.example.com/deposit',
           };
           return Promise.resolve(result);
         },
         reschedule: unexpected,
         cancel: unexpected,
       },
-      availabilityService: { getAvailability: unexpected },
+      availabilityService: { getAvailability: unexpected, findAlternativeDays: unexpected },
+      waitlistService: { create: unexpected },
     });
     return { tools, inputs };
   }

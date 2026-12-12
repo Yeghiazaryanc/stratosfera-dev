@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { BookingModeSchema } from './bookings';
 import { BusinessHoursSchema, TimeOfDaySchema } from './business-hours';
-import { LanguageCodeSchema, nonEmptyPatch } from './common';
+import { AiLanguageSchema, nonEmptyPatch } from './common';
 
 export const TONES_OF_VOICE = [
   'friendly_professional',
@@ -40,8 +40,8 @@ export const TTS_VOICE_IDS = [
 export const TtsVoiceSchema = z.enum(TTS_VOICE_IDS);
 export type TtsVoice = z.infer<typeof TtsVoiceSchema>;
 
-/** Reply languages voice replies are synthesized for in production channels. */
 export const BOOKING_BUFFER_MAX_MINUTES = 120;
+export const BOOKING_WEBHOOK_SECRET_MIN_LENGTH = 16;
 
 /**
  * Public map link: must parse as a URL whose protocol is exactly `http:` or
@@ -64,7 +64,7 @@ export const AiConfigSchema = z.object({
   personaName: z.string(),
   toneOfVoice: ToneOfVoiceSchema,
   systemPromptOverride: z.string().nullable(),
-  supportedLanguages: z.array(LanguageCodeSchema),
+  supportedLanguages: z.array(AiLanguageSchema),
   businessHours: BusinessHoursSchema,
   fallbackMessage: z.string().nullable(),
   visionEnabled: z.boolean(),
@@ -84,6 +84,11 @@ export const AiConfigSchema = z.object({
   followUpDelayMinutes: z.number().int(),
   reviewBoosterEnabled: z.boolean(),
   reviewUrl: z.string().nullable(),
+  is24x7: z.boolean(),
+  depositPaymentUrl: z.string().nullable(),
+  bookingWebhookUrl: z.string().nullable(),
+  /** The signing secret itself is write-only and never returned. */
+  hasBookingWebhookSecret: z.boolean(),
   updatedAt: z.string(),
 });
 export type AiConfig = z.infer<typeof AiConfigSchema>;
@@ -100,7 +105,7 @@ export const UpdateAiConfigRequestSchema = nonEmptyPatch(
     toneOfVoice: ToneOfVoiceSchema.optional(),
     systemPromptOverride: z.string().trim().max(4000).nullable().optional(),
     supportedLanguages: z
-      .array(LanguageCodeSchema)
+      .array(AiLanguageSchema)
       .min(1, { error: 'Select at least one language' })
       .refine((langs) => new Set(langs).size === langs.length, { error: 'Duplicate language' })
       .optional(),
@@ -128,6 +133,20 @@ export const UpdateAiConfigRequestSchema = nonEmptyPatch(
       .optional(),
     reviewBoosterEnabled: z.boolean().optional(),
     reviewUrl: HttpUrlSchema.nullable().optional(),
+    is24x7: z.boolean().optional(),
+    depositPaymentUrl: HttpUrlSchema.nullable().optional(),
+    /** SSRF rules (private IPs, localhost, ports, credentials) are enforced by the API. */
+    bookingWebhookUrl: HttpUrlSchema.nullable().optional(),
+    /** Write-only HMAC signing secret; `null` clears it. */
+    bookingWebhookSecret: z
+      .string()
+      .trim()
+      .min(BOOKING_WEBHOOK_SECRET_MIN_LENGTH, {
+        error: `Use at least ${String(BOOKING_WEBHOOK_SECRET_MIN_LENGTH)} characters`,
+      })
+      .max(256)
+      .nullable()
+      .optional(),
   }),
 );
 export type UpdateAiConfigRequest = z.infer<typeof UpdateAiConfigRequestSchema>;
@@ -135,7 +154,18 @@ export type UpdateAiConfigRequest = z.infer<typeof UpdateAiConfigRequestSchema>;
 export const DEFAULT_MEDIA_FALLBACK_MESSAGE =
   'Thanks for sending this! I can only read text messages for now — could you describe your request in a message?';
 
-export const TTS_LANGUAGES = ['en', 'ru', 'es', 'pt', 'ar'] as const;
+/** AI languages voice replies are synthesized for (OpenAI TTS; Armenian is not supported). */
+export const TTS_LANGUAGES = ['en', 'ru', 'de', 'fr', 'it', 'ar', 'es', 'pt'] as const;
+
+/** `POST /ai-config/webhook-test` result (synchronous delivery of a `webhook.test` ping). */
+export const WebhookTestResponseSchema = z.object({
+  ok: z.boolean(),
+  deliveryId: z.uuid(),
+  statusCode: z.number().int().nullable(),
+  /** Machine-readable failure reason when `ok` is false. */
+  errorCode: z.string().nullable(),
+});
+export type WebhookTestResponse = z.infer<typeof WebhookTestResponseSchema>;
 
 export const FOLLOW_UP_DELAY_MIN_MINUTES = 5;
 export const FOLLOW_UP_DELAY_MAX_MINUTES = 1440;

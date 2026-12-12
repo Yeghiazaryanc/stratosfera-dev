@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BusinessHoursSchema } from '../business-hours';
 import { PLAN_TIERS, PLAN_TIER_IDS, PLAN_TIER_LIST, TRIAL_DAYS, TRIAL_PLAN_TIER } from '../plans';
 import {
+  AUTO_SERVICE_QUALIFICATION_RULE,
   INDUSTRY_TEMPLATES,
   INDUSTRY_TEMPLATE_LIST,
   INDUSTRY_TEMPLATE_SLUGS,
@@ -49,9 +50,33 @@ describe('PLAN_TIERS', () => {
 });
 
 describe('INDUSTRY_TEMPLATES', () => {
-  it('defines exactly the 6 verticals', () => {
+  it('defines exactly the 7 verticals', () => {
     expect(Object.keys(INDUSTRY_TEMPLATES).sort()).toEqual([...INDUSTRY_TEMPLATE_SLUGS].sort());
-    expect(INDUSTRY_TEMPLATE_LIST).toHaveLength(6);
+    expect(INDUSTRY_TEMPLATE_LIST).toHaveLength(7);
+  });
+
+  it('auto-service-detailing enforces the 4-question qualification flow', () => {
+    const template = IndustryTemplateSpecSchema.parse(INDUSTRY_TEMPLATES['auto-service-detailing']);
+    expect(template.aiConfig.bookingMode).toBe('HOURLY');
+    expect(template.aiConfig.visionEnabled).toBe(true);
+    expect(template.services.map((s) => s.name.en)).toEqual(
+      expect.arrayContaining(['Full detailing', 'Ceramic coating', 'Brake inspection']),
+    );
+    const prompt = buildTemplateInstructions(template, 'hy');
+    expect(prompt).toContain(AUTO_SERVICE_QUALIFICATION_RULE);
+    for (const item of [
+      'make, model and year',
+      'մակնիշ / մոդել / տարեթիվ',
+      'sedan, SUV or pickup',
+      'send a photo',
+      'drop-off or wait on site',
+      'թողնելու է մեքենան, թե սպասելու է տեղում',
+    ]) {
+      expect(prompt).toContain(item);
+    }
+    expect(template.aiConfig.instructions.length).toBeLessThanOrEqual(3000);
+    const topics = template.faq.map((f) => f.en.q.toLowerCase()).join(' ');
+    for (const word of ['drop off', 'warranty', 'pay', 'located']) expect(topics).toContain(word);
   });
 
   it.each(INDUSTRY_TEMPLATE_SLUGS)('%s is schema-valid and self-consistent', (slug) => {

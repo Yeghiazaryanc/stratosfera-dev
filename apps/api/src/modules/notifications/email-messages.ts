@@ -1,0 +1,126 @@
+import type { LanguageCode, ReminderKind } from '@stratosfera/shared';
+
+export interface ComposedEmail {
+  subject: string;
+  text: string;
+}
+
+export interface ReminderEmailInput {
+  businessName: string;
+  serviceName: string | null;
+  /** Tenant-local `YYYY-MM-DD` and `HH:mm`. */
+  localDate: string;
+  localTime: string;
+  businessAddress: string | null;
+}
+
+function lines(parts: readonly (string | null)[]): string {
+  return parts.filter((p): p is string => p !== null).join('\n');
+}
+
+/** Localized pre-appointment reminder (24h / 2h). */
+export function reminderEmail(
+  locale: LanguageCode,
+  kind: ReminderKind,
+  input: ReminderEmailInput,
+): ComposedEmail {
+  const service = input.serviceName;
+  const when = `${input.localDate} ${input.localTime}`;
+  switch (locale) {
+    case 'hy':
+      return {
+        subject: `Հիշեցում․ Ձեր այցը ${input.businessName}-ում ${kind === '24h' ? 'վաղը' : 'շուտով'}`,
+        text: lines([
+          'Բարև Ձեզ 😊',
+          `Հիշեցնում ենք Ձեր այցի մասին ${input.businessName}-ում՝ ${when}${service === null ? '' : ` (${service})`}։`,
+          input.businessAddress === null ? null : `Հասցե՝ ${input.businessAddress}`,
+          'Եթե պլանները փոխվել են, խնդրում ենք տեղեկացնել մեզ։',
+        ]),
+      };
+    case 'ru':
+      return {
+        subject: `Напоминание: ваш визит в ${input.businessName} ${kind === '24h' ? 'завтра' : 'скоро'}`,
+        text: lines([
+          'Здравствуйте 😊',
+          `Напоминаем о вашем визите в ${input.businessName}: ${when}${service === null ? '' : ` (${service})`}.`,
+          input.businessAddress === null ? null : `Адрес: ${input.businessAddress}`,
+          'Если планы изменились, пожалуйста, сообщите нам.',
+        ]),
+      };
+    case 'en':
+      return {
+        subject: `Reminder: your visit to ${input.businessName} ${kind === '24h' ? 'tomorrow' : 'soon'}`,
+        text: lines([
+          'Hi 😊',
+          `This is a reminder of your visit to ${input.businessName} on ${when}${service === null ? '' : ` (${service})`}.`,
+          input.businessAddress === null ? null : `Address: ${input.businessAddress}`,
+          'If your plans changed, please let us know.',
+        ]),
+      };
+  }
+}
+
+/** Subject line for engagement emails (the body is the localized engagement text). */
+export function engagementEmailSubject(
+  locale: LanguageCode,
+  kind: 'follow_up' | 'review',
+  businessName: string,
+): string {
+  switch (locale) {
+    case 'hy':
+      return kind === 'review'
+        ? `Ինչպե՞ս անցավ Ձեր այցը ${businessName}-ում`
+        : `${businessName}․ ազատ ժամեր Ձեզ համար`;
+    case 'ru':
+      return kind === 'review'
+        ? `Как прошёл ваш визит в ${businessName}?`
+        : `${businessName}: свободное время для вас`;
+    case 'en':
+      return kind === 'review'
+        ? `How was your visit to ${businessName}?`
+        : `${businessName}: free slots for you`;
+  }
+}
+
+export interface WaitlistManagerEmailInput {
+  businessName: string;
+  customerName: string;
+  serviceName: string | null;
+  preferredDate: string | null;
+  preferredTimeNote: string | null;
+  /** Absolute dashboard URL of the waitlist tab. */
+  dashboardUrl: string;
+}
+
+/**
+ * Manager notification (EN or HY dashboard languages only). Carries the
+ * customer's name so staff can act, but never their phone / email.
+ */
+export function waitlistManagerEmail(
+  locale: 'en' | 'hy',
+  input: WaitlistManagerEmailInput,
+): ComposedEmail {
+  const service = input.serviceName ?? (locale === 'hy' ? 'ցանկացած ծառայություն' : 'any service');
+  const date = input.preferredDate ?? (locale === 'hy' ? 'ցանկացած օր' : 'any day');
+  const time = input.preferredTimeNote === null ? '' : `, ${input.preferredTimeNote}`;
+  if (locale === 'hy') {
+    return {
+      subject: `${input.businessName}․ նոր հաճախորդ սպասման ցուցակում`,
+      text: lines([
+        `${input.customerName}-ը միացել է սպասման ցուցակին։`,
+        `Ծառայություն՝ ${service}`,
+        `Նախընտրելի օր՝ ${date}${time}`,
+        `Դիտել և կառավարել՝ ${input.dashboardUrl}`,
+      ]),
+    };
+  }
+  return {
+    subject: `${input.businessName}: new customer on the waitlist`,
+    text: lines([
+      `${input.customerName} joined the waitlist.`,
+      `Service: ${service}`,
+      `Preferred day: ${date}${time}`,
+      `View and manage: ${input.dashboardUrl}`,
+    ]),
+  };
+}

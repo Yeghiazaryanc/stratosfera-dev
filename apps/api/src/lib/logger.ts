@@ -24,6 +24,12 @@ export const REDACT_PATHS = [
   'req.query.state',
   '*.phone',
   '*.email',
+  '*.customerPhone',
+  '*.customerEmail',
+  '*.secret',
+  '*.bookingWebhookSecret',
+  '*.bookingWebhookSecretEnc',
+  'req.body.bookingWebhookSecret',
 ] as const;
 
 export interface LoggerOptions {

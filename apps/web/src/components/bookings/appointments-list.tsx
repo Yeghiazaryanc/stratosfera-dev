@@ -252,6 +252,11 @@ export function AppointmentsList({
                               {b.customerPhone}
                             </p>
                           )}
+                          {b.customerEmail !== null && (
+                            <p className="text-xs break-all text-muted-foreground">
+                              {b.customerEmail}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <p>{b.serviceName ?? '—'}</p>

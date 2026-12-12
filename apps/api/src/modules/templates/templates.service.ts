@@ -236,6 +236,9 @@ export function createTemplatesService(deps: TemplatesServiceDeps) {
             fallbackMessage: aiConfig.fallbackMessage[locale],
             businessHours: aiConfig.businessHours,
             supportedLanguages: ['hy', 'ru', 'en'],
+            // Optional per-template engine settings (e.g. auto service: HOURLY + Vision on).
+            ...(aiConfig.bookingMode !== undefined && { bookingMode: aiConfig.bookingMode }),
+            ...(aiConfig.visionEnabled !== undefined && { visionEnabled: aiConfig.visionEnabled }),
           },
         });
 

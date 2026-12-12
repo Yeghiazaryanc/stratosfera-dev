@@ -53,6 +53,10 @@ export function toAiConfigDto(row: AiConfigRow): AiConfig {
     followUpDelayMinutes: row.followUpDelayMinutes,
     reviewBoosterEnabled: row.reviewBoosterEnabled,
     reviewUrl: row.reviewUrl,
+    is24x7: row.is24x7,
+    depositPaymentUrl: row.depositPaymentUrl,
+    bookingWebhookUrl: row.bookingWebhookUrl,
+    hasBookingWebhookSecret: row.bookingWebhookSecretEnc !== null,
     updatedAt: row.updatedAt.toISOString(),
   });
 }

@@ -53,6 +53,7 @@ export function createBookingsRouter(deps: BookingsRouterDeps): Router {
         ...(body.childrenCount !== undefined && { childrenCount: body.childrenCount }),
         customerName: body.customerName,
         ...(body.customerPhone !== undefined && { customerPhone: body.customerPhone }),
+        ...(body.customerEmail !== undefined && { customerEmail: body.customerEmail }),
         ...(body.notes !== undefined && body.notes !== '' && { notes: body.notes }),
         idempotencyKey: body.idempotencyKey ?? `api:${randomUUID()}`,
       },

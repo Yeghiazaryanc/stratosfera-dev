@@ -111,6 +111,13 @@ enum BookingActor {
   HUMAN
 }
 
+enum WaitlistStatus {
+  OPEN
+  NOTIFIED
+  BOOKED
+  CANCELLED
+}
+
 enum WebhookProvider {
   META_WHATSAPP
   META_INSTAGRAM
@@ -150,6 +157,7 @@ model Tenant {
   services           Service[]
   bookings           Booking[]
   bookingResources   BookingResource[]
+  waitlistEntries    WaitlistEntry[]
   aiUsageLogs        AiUsageLog[]
   webhookEvents      WebhookEvent[]
   auditLogs          AuditLog[]
@@ -239,37 +247,42 @@ model ChannelConnection {
 }
 
 model AiConfig {
-  id                   String      @id @default(uuid()) @db.Uuid
-  tenantId             String      @unique @map("tenant_id") @db.Uuid
-  personaName          String      @default("AI Assistant") @map("persona_name")
-  toneOfVoice          String      @default("friendly_professional") @map("tone_of_voice")
-  systemPromptOverride String?     @map("system_prompt_override")
-  supportedLanguages   String[]    @default(["hy", "ru", "en"]) @map("supported_languages")
+  id                      String      @id @default(uuid()) @db.Uuid
+  tenantId                String      @unique @map("tenant_id") @db.Uuid
+  personaName             String      @default("AI Assistant") @map("persona_name")
+  toneOfVoice             String      @default("friendly_professional") @map("tone_of_voice")
+  systemPromptOverride    String?     @map("system_prompt_override")
+  supportedLanguages      String[]    @default(["hy", "ru", "en"]) @map("supported_languages")
   // JSON schedule by weekday for After-Hours analytics & booking window
-  businessHours        Json        @default("{}") @map("business_hours")
-  handoffRules         Json        @default("{}") @map("handoff_rules")
-  fallbackMessage      String?     @map("fallback_message")
-  visionEnabled        Boolean     @default(false) @map("vision_enabled")
-  llmModel             String      @default("gpt-4o-mini") @map("llm_model")
-  temperature          Float       @default(0.3)
-  maxTokensPerReply    Int         @default(500) @map("max_tokens_per_reply")
-  monthlyTokenBudget   Int         @default(2000000) @map("monthly_token_budget")
+  businessHours           Json        @default("{}") @map("business_hours")
+  handoffRules            Json        @default("{}") @map("handoff_rules")
+  fallbackMessage         String?     @map("fallback_message")
+  visionEnabled           Boolean     @default(false) @map("vision_enabled")
+  llmModel                String      @default("gpt-4o-mini") @map("llm_model")
+  temperature             Float       @default(0.3)
+  maxTokensPerReply       Int         @default(500) @map("max_tokens_per_reply")
+  monthlyTokenBudget      Int         @default(2000000) @map("monthly_token_budget")
   // Booking engine settings (Sprint 2A)
-  bookingMode          BookingMode @default(HOURLY) @map("booking_mode")
-  bookingBufferMinutes Int         @default(0) @map("booking_buffer_minutes")
-  checkInTime          String      @default("14:00") @map("check_in_time")
-  checkOutTime         String      @default("12:00") @map("check_out_time")
-  businessAddress      String?     @map("business_address")
-  googleMapsUrl        String?     @map("google_maps_url")
+  bookingMode             BookingMode @default(HOURLY) @map("booking_mode")
+  bookingBufferMinutes    Int         @default(0) @map("booking_buffer_minutes")
+  checkInTime             String      @default("14:00") @map("check_in_time")
+  checkOutTime            String      @default("12:00") @map("check_out_time")
+  businessAddress         String?     @map("business_address")
+  googleMapsUrl           String?     @map("google_maps_url")
   // Voice replies & engagement automation (Sprint 2B)
-  voiceReplyEnabled    Boolean     @default(false) @map("voice_reply_enabled")
-  voiceId              String      @default("alloy") @map("voice_id")
-  smartFollowUpEnabled Boolean     @default(true) @map("smart_follow_up_enabled")
+  voiceReplyEnabled       Boolean     @default(false) @map("voice_reply_enabled")
+  voiceId                 String      @default("alloy") @map("voice_id")
+  smartFollowUpEnabled    Boolean     @default(true) @map("smart_follow_up_enabled")
   // CHECK 5..1440 in migration 0004
-  followUpDelayMinutes Int         @default(120) @map("follow_up_delay_minutes")
-  reviewBoosterEnabled Boolean     @default(true) @map("review_booster_enabled")
-  reviewUrl            String?     @map("review_url")
-  updatedAt            DateTime    @updatedAt @map("updated_at")
+  followUpDelayMinutes    Int         @default(120) @map("follow_up_delay_minutes")
+  reviewBoosterEnabled    Boolean     @default(true) @map("review_booster_enabled")
+  reviewUrl               String?     @map("review_url")
+  // Client addendum (Sprint 2C); URL CHECKs + secret encryption in migration 0005
+  is24x7                  Boolean     @default(false) @map("is_24_7")
+  depositPaymentUrl       String?     @map("deposit_payment_url")
+  bookingWebhookUrl       String?     @map("booking_webhook_url")
+  bookingWebhookSecretEnc String?     @map("booking_webhook_secret_enc")
+  updatedAt               DateTime    @updatedAt @map("updated_at")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
@@ -335,10 +348,12 @@ model Contact {
   createdAt        DateTime    @default(now()) @map("created_at")
   updatedAt        DateTime    @updatedAt @map("updated_at")
 
-  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  conversations Conversation[]
-  bookings      Booking[]
+  tenant          Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversations   Conversation[]
+  bookings        Booking[]
+  waitlistEntries WaitlistEntry[]
 
+  // Partial index (tenant_id, email) WHERE email IS NOT NULL lives in migration 0005.
   @@unique([tenantId, channelType, externalUserId])
   @@index([tenantId, phone])
   @@map("contacts")
@@ -425,11 +440,34 @@ model Service {
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  bookings Booking[]
+  tenant          Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  bookings        Booking[]
+  waitlistEntries WaitlistEntry[]
 
   @@index([tenantId, isActive])
   @@map("services")
+}
+
+model WaitlistEntry {
+  id                String         @id @default(uuid()) @db.Uuid
+  tenantId          String         @map("tenant_id") @db.Uuid
+  contactId         String         @map("contact_id") @db.Uuid
+  serviceId         String?        @map("service_id") @db.Uuid
+  // Tenant-local calendar date (YYYY-MM-DD, CHECK in migration 0005)
+  preferredDate     String?        @map("preferred_date")
+  preferredTimeNote String?        @map("preferred_time_note")
+  notes             String?
+  status            WaitlistStatus @default(OPEN)
+  createdAt         DateTime       @default(now()) @map("created_at")
+  updatedAt         DateTime       @updatedAt @map("updated_at")
+
+  tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  contact Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  service Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, status, createdAt(sort: Desc)])
+  @@index([contactId])
+  @@map("waitlist_entries")
 }
 
 model BookingResource {

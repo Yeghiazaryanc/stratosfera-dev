@@ -1,6 +1,6 @@
 /**
  * Background worker process: consumes the `knowledge-indexing`,
- * `booking-reminders` and `engagement-jobs` BullMQ queues.
+ * `booking-reminders`, `engagement-jobs` and `outbound-webhooks` BullMQ queues.
  *
  *   pnpm --filter @stratosfera/api dev:worker
  */
@@ -10,11 +10,15 @@ import { createLogger } from './lib/logger';
 import { closeRedis, createBullConnection } from './lib/redis';
 import { createObjectStorage } from './lib/storage/factory';
 import { createEmbeddingProvider } from './modules/ai/provider-factory';
+import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto';
 import {
   createBookingReminderWorker,
-  createLoggingReminderDispatcher,
+  createReminderDispatcher,
 } from './modules/bookings/reminder-worker';
-import { createLoggingEngagementDispatcher } from './modules/engagement/engagement-dispatcher';
+import { createEngagementDispatcher } from './modules/engagement/engagement-dispatcher';
+import { createEmailProvider } from './modules/notifications/email-provider';
+import { createWebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
+import { createOutboundWebhookWorker } from './modules/webhooks/outbound-webhook-worker';
 import { createEngagementWorker } from './modules/engagement/engagement-worker';
 import { createKnowledgeIndexingWorker } from './modules/knowledge/indexing-worker';
 
@@ -23,6 +27,7 @@ const SHUTDOWN_TIMEOUT_MS = 30_000;
 const env = loadWorkerEnv();
 const logger = createLogger({ level: env.LOG_LEVEL, service: 'stratosfera-worker' });
 const connection = createBullConnection(env.REDIS_URL, 'worker', logger);
+const emailProvider = createEmailProvider(env, logger);
 
 const indexing = createKnowledgeIndexingWorker({
   connection,
@@ -35,19 +40,27 @@ const indexing = createKnowledgeIndexingWorker({
 const reminders = createBookingReminderWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
-  dispatcher: createLoggingReminderDispatcher(logger),
+  dispatcher: createReminderDispatcher({ logger, emailProvider }),
   logger,
 });
 
-// Phase 3A swaps in WhatsApp / Instagram delivery behind EngagementDispatcher.
+// Email now; Phase 4 adds WhatsApp / Instagram delivery behind EngagementDispatcher.
 const engagement = createEngagementWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
-  dispatcher: createLoggingEngagementDispatcher(logger),
+  dispatcher: createEngagementDispatcher({ logger, emailProvider }),
   logger,
 });
 
-for (const w of [indexing.worker, reminders.worker, engagement.worker]) {
+const webhooks = createOutboundWebhookWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  deliver: createWebhookDeliverer(),
+  cipher: createTokenCipher(resolveTokenMasterSecret(env)),
+  logger,
+});
+
+for (const w of [indexing.worker, reminders.worker, engagement.worker, webhooks.worker]) {
   w.on('ready', () => {
     logger.info({ queue: w.name }, 'worker ready');
   });
@@ -72,6 +85,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     indexing.close(),
     reminders.close(),
     engagement.close(),
+    webhooks.close(),
   ]);
   for (const result of closed) {
     if (result.status === 'rejected') failures.push(result.reason);

@@ -2,19 +2,25 @@ import {
   AppError,
   type BookingActionTelemetry,
   BookingActionTelemetrySchema,
+  CustomerEmailSchema,
   CustomerPhoneSchema,
   IsoDateTimeSchema,
   LocalDateSchema,
   toLocalDate,
+  WAITLIST_TIME_NOTE_MAX_LENGTH,
+  type HourlySlot,
   toLocalTime,
 } from '@stratosfera/shared';
 import { z } from 'zod';
 import type { LlmToolDefinition, LlmToolResult, LlmToolset } from '../ai/llm-provider';
 import type { AvailabilityService } from './availability.service';
 import type { BookingActor, BookingResult, BookingService } from './booking.service';
+import type { WaitlistService } from './waitlist.service';
 
 /** Max slots echoed back to the model (keeps tool payloads and prompts small). */
 const MAX_SLOTS_RETURNED = 12;
+/** Max slots per alternative day echoed back to the model. */
+const MAX_ALTERNATIVE_SLOTS = 6;
 
 const CheckAvailabilityArgs = z
   .object({
@@ -43,12 +49,23 @@ const BookAppointmentArgs = z
     childrenCount: z.number().int().min(0).max(1000).optional(),
     customerName: z.string().trim().min(1).max(120),
     customerPhone: CustomerPhoneSchema.optional(),
+    customerEmail: CustomerEmailSchema.optional(),
     notes: z.string().trim().max(1000).optional(),
   })
   .refine(
     (a) => a.startAt !== undefined || (a.checkInDate !== undefined && a.checkOutDate !== undefined),
     { error: 'Provide startAt, or checkInDate and checkOutDate' },
   );
+
+const JoinWaitlistArgs = z.object({
+  serviceId: z.uuid().optional(),
+  preferredDate: LocalDateSchema.optional(),
+  preferredTimeNote: z.string().trim().min(1).max(WAITLIST_TIME_NOTE_MAX_LENGTH).optional(),
+  customerName: z.string().trim().min(1).max(120),
+  customerPhone: CustomerPhoneSchema.optional(),
+  customerEmail: CustomerEmailSchema.optional(),
+  notes: z.string().trim().max(1000).optional(),
+});
 
 const RescheduleArgs = z.object({
   bookingId: z.uuid(),
@@ -93,7 +110,14 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
         adultsCount: { type: 'integer', minimum: 1, description: 'Adults (multi-day stays)' },
         childrenCount: { type: 'integer', minimum: 0, description: 'Children (multi-day stays)' },
         customerName: { type: 'string' },
-        customerPhone: { type: 'string' },
+        customerPhone: {
+          type: 'string',
+          description: 'Phone / WhatsApp number for reminders, only if the customer shared it',
+        },
+        customerEmail: {
+          type: 'string',
+          description: 'Email for reminders, only if the customer shared it',
+        },
         notes: { type: 'string' },
       },
       required: ['serviceId', 'customerName'],
@@ -112,6 +136,28 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
         newCheckOutDate: { type: 'string' },
       },
       required: ['bookingId', 'newStartAt'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'join_waitlist',
+    description:
+      'Add this customer to the waitlist when no suitable time is free (fully booked or closed day) and they agree. The team is notified and will contact them when a slot opens.',
+    parameters: {
+      type: 'object',
+      properties: {
+        serviceId: { type: 'string', description: 'Service id from the SERVICE CATALOG, if known' },
+        preferredDate: { type: 'string', description: 'YYYY-MM-DD, if the customer has one' },
+        preferredTimeNote: {
+          type: 'string',
+          description: 'Free-text time preference, e.g. "after 18:00" or "weekend mornings"',
+        },
+        customerName: { type: 'string' },
+        customerPhone: { type: 'string' },
+        customerEmail: { type: 'string' },
+        notes: { type: 'string' },
+      },
+      required: ['customerName'],
       additionalProperties: false,
     },
   },
@@ -136,7 +182,8 @@ export interface BookingToolsetDeps {
   contactId: string;
   correlationId: string;
   bookingService: Pick<BookingService, 'create' | 'reschedule' | 'cancel'>;
-  availabilityService: Pick<AvailabilityService, 'getAvailability'>;
+  availabilityService: Pick<AvailabilityService, 'getAvailability' | 'findAlternativeDays'>;
+  waitlistService: Pick<WaitlistService, 'create'>;
 }
 
 export interface BookingToolset extends LlmToolset {
@@ -199,7 +246,19 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
         currency: b.currency,
         businessAddress: result.businessAddress,
         googleMapsUrl: result.googleMapsUrl,
+        depositPaymentUrl: result.depositPaymentUrl,
       },
+    };
+  }
+
+  function slotView(
+    slot: HourlySlot,
+    names: ReadonlyMap<string, string>,
+  ): { startAt: string; localTime: string; resources: { id: string; name: string }[] } {
+    return {
+      startAt: slot.startAt,
+      localTime: toLocalTime(new Date(slot.startAt), deps.timezone),
+      resources: slot.resourceIds.map((id) => ({ id, name: names.get(id) ?? '' })),
     };
   }
 
@@ -258,6 +317,19 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
           };
         }
         const names = new Map(result.resources.map((r) => [r.id, r.name]));
+        // Full or closed day: scan the nearest open days (one batched lookup).
+        const alternativeDays =
+          result.slots.length === 0
+            ? await deps.availabilityService.findAlternativeDays(
+                deps.tenantId,
+                {
+                  serviceId: a.serviceId,
+                  fromDate: result.date,
+                  ...(a.partySize !== undefined && { partySize: a.partySize }),
+                },
+                deps.correlationId,
+              )
+            : [];
         return {
           ok: true,
           data: {
@@ -265,11 +337,15 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
             date: result.date,
             closed: result.closed,
             totalFreeSlots: result.slots.length,
-            slots: result.slots.slice(0, MAX_SLOTS_RETURNED).map((s) => ({
-              startAt: s.startAt,
-              localTime: toLocalTime(new Date(s.startAt), deps.timezone),
-              resources: s.resourceIds.map((id) => ({ id, name: names.get(id) ?? '' })),
-            })),
+            slots: result.slots.slice(0, MAX_SLOTS_RETURNED).map((s) => slotView(s, names)),
+            ...(result.slots.length === 0 && {
+              alternativeDays: alternativeDays.map((d) => ({
+                date: d.date,
+                totalFreeSlots: d.slots.length,
+                slots: d.slots.slice(0, MAX_ALTERNATIVE_SLOTS).map((s) => slotView(s, names)),
+              })),
+              waitlistAvailable: true,
+            }),
           },
         };
       });
@@ -295,6 +371,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
               ...(a.childrenCount !== undefined && { childrenCount: a.childrenCount }),
               customerName: a.customerName,
               ...(a.customerPhone !== undefined && { customerPhone: a.customerPhone }),
+              ...(a.customerEmail !== undefined && { customerEmail: a.customerEmail }),
               ...(a.notes !== undefined && a.notes !== '' && { notes: a.notes }),
               // Deterministic: a retried turn can never double-book.
               idempotencyKey: `chat:${deps.conversationId}:${deps.messageId}:${a.serviceId}:${anchor}`,
@@ -338,6 +415,44 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
         },
         { bookingId: a.bookingId, ...(!isDate && { startAt: a.newStartAt }) },
       );
+    },
+
+    async join_waitlist(raw) {
+      const parsed = JoinWaitlistArgs.safeParse(raw);
+      if (!parsed.success) return invalidArgs(parsed.error);
+      const a = parsed.data;
+      return guard(async () => {
+        const { entry, created } = await deps.waitlistService.create(
+          deps.tenantId,
+          {
+            contact: {
+              name: a.customerName,
+              phone: a.customerPhone,
+              email: a.customerEmail,
+            },
+            ...(a.serviceId !== undefined && { serviceId: a.serviceId }),
+            ...(a.preferredDate !== undefined && { preferredDate: a.preferredDate }),
+            ...(a.preferredTimeNote !== undefined && { preferredTimeNote: a.preferredTimeNote }),
+            ...(a.notes !== undefined && a.notes !== '' && { notes: a.notes }),
+          },
+          actor,
+          deps.correlationId,
+        );
+        record({
+          action: 'waitlisted',
+          ...(entry.serviceName !== null && { serviceName: entry.serviceName }),
+        });
+        return {
+          ok: true,
+          data: {
+            status: created ? 'waitlisted' : 'already_waitlisted',
+            waitlistEntryId: entry.id,
+            serviceName: entry.serviceName,
+            preferredDate: entry.preferredDate,
+            preferredTimeNote: entry.preferredTimeNote,
+          },
+        };
+      });
     },
 
     async cancel_appointment(raw) {

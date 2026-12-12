@@ -1,13 +1,19 @@
 import { withTenantContext } from '@stratosfera/db';
 import {
   BOOKING_REMINDERS_QUEUE,
+  type LanguageCode,
   type ReminderJobPayload,
   ReminderJobPayloadSchema,
   type ReminderKind,
+  toLocalDate,
+  toLocalTime,
 } from '@stratosfera/shared';
 import { type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from '../../lib/logger';
+import { messageLocale } from '../ai/language';
+import { reminderEmail } from '../notifications/email-messages';
+import { type EmailProvider, prefersEmailDelivery } from '../notifications/email-provider';
 import { writeAudit } from '../shared/audit';
 
 export interface ReminderMessage {
@@ -17,20 +23,49 @@ export interface ReminderMessage {
   startAt: Date;
   contactId: string;
   channelType: string;
+  /** Contact email; reminders go by email while no Meta channel is connected. */
+  email: string | null;
+  locale: LanguageCode;
+  businessName: string;
+  serviceName: string | null;
+  businessAddress: string | null;
+  timezone: string;
   correlationId: string;
 }
 
 /**
- * Delivery seam for reminders. Sprint 2A logs + audits; Phase 4 plugs in
- * WhatsApp / Instagram template messaging behind this interface.
+ * Delivery seam for reminders. Always called strictly OUTSIDE any DB
+ * transaction. Sprint 2C delivers by email when the contact has one, else
+ * logs + audits; Phase 4 plugs in WhatsApp / Instagram template messaging.
  */
 export interface ReminderDispatcher {
   dispatch(message: ReminderMessage): Promise<void>;
 }
 
 export function createLoggingReminderDispatcher(logger: Logger): ReminderDispatcher {
+  return createReminderDispatcher({ logger });
+}
+
+export function createReminderDispatcher(deps: {
+  logger: Logger;
+  emailProvider?: EmailProvider;
+}): ReminderDispatcher {
+  const { logger, emailProvider } = deps;
   return {
     async dispatch(message) {
+      let delivery: 'email' | 'log' = 'log';
+      if (emailProvider !== undefined && prefersEmailDelivery(message.email, message.channelType)) {
+        // Outside any TX; a failure throws so BullMQ retries the reminder.
+        const email = reminderEmail(message.locale, message.kind, {
+          businessName: message.businessName,
+          serviceName: message.serviceName,
+          localDate: toLocalDate(message.startAt, message.timezone),
+          localTime: toLocalTime(message.startAt, message.timezone),
+          businessAddress: message.businessAddress,
+        });
+        await emailProvider.send({ to: message.email, ...email });
+        delivery = 'email';
+      }
       await withTenantContext(message.tenantId, (tx) =>
         writeAudit(tx, {
           tenantId: message.tenantId,
@@ -41,7 +76,8 @@ export function createLoggingReminderDispatcher(logger: Logger): ReminderDispatc
           metadata: {
             kind: message.kind,
             channel: message.channelType,
-            delivery: 'log',
+            delivery,
+            locale: message.locale,
             startAt: message.startAt.toISOString(),
           },
           correlationId: message.correlationId,
@@ -54,9 +90,10 @@ export function createLoggingReminderDispatcher(logger: Logger): ReminderDispatc
           bookingId: message.bookingId,
           contactId: message.contactId,
           kind: message.kind,
+          delivery,
           correlationId: message.correlationId,
         },
-        'booking reminder dispatched (log delivery)',
+        'booking reminder dispatched',
       );
     },
   };
@@ -74,17 +111,36 @@ export async function processReminderJob(
   payload: ReminderJobPayload,
   deps: { dispatcher: ReminderDispatcher },
 ): Promise<ReminderOutcome> {
-  const booking = await withTenantContext(payload.tenantId, (tx) =>
-    tx.booking.findFirst({
+  const loaded = await withTenantContext(payload.tenantId, async (tx) => {
+    const row = await tx.booking.findFirst({
       where: { id: payload.bookingId, tenantId: payload.tenantId },
       select: {
         status: true,
         startAt: true,
         contactId: true,
-        contact: { select: { channelType: true } },
+        conversationId: true,
+        contact: { select: { channelType: true, email: true } },
+        service: { select: { name: true } },
+        tenant: { select: { name: true, timezone: true, defaultLanguage: true } },
       },
-    }),
-  );
+    });
+    if (row === null) return null;
+    const [config, lastCustomer] = await Promise.all([
+      tx.aiConfig.findUnique({
+        where: { tenantId: payload.tenantId },
+        select: { businessAddress: true },
+      }),
+      row.conversationId === null
+        ? Promise.resolve(null)
+        : tx.message.findFirst({
+            where: { conversationId: row.conversationId, senderType: 'CUSTOMER' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            select: { body: true, mediaTranscript: true },
+          }),
+    ]);
+    return { row, config, lastCustomer };
+  });
+  const booking = loaded?.row ?? null;
   if (booking === null) return { status: 'skipped', reason: 'not_found' };
   if (booking.status !== 'CONFIRMED') return { status: 'skipped', reason: 'not_confirmed' };
   if (booking.startAt.getTime() !== Date.parse(payload.startAt)) {
@@ -97,6 +153,15 @@ export async function processReminderJob(
     startAt: booking.startAt,
     contactId: booking.contactId,
     channelType: booking.contact.channelType,
+    email: booking.contact.email,
+    locale: messageLocale(
+      loaded?.lastCustomer?.mediaTranscript ?? loaded?.lastCustomer?.body,
+      booking.tenant.defaultLanguage,
+    ),
+    businessName: booking.tenant.name,
+    serviceName: booking.service?.name ?? null,
+    businessAddress: loaded?.config?.businessAddress ?? null,
+    timezone: booking.tenant.timezone,
     correlationId: payload.correlationId,
   });
   return { status: 'sent' };

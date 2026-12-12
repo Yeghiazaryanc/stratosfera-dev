@@ -47,7 +47,50 @@ const CommonEnvShape = {
     .optional()
     .transform((v) => v === 'true'),
   LOCAL_STORAGE_DIR: z.string().min(1).default('.tmp/stratosfera-storage'),
+  // ---- Transactional email (booking reminders, Review Booster, waitlist alerts) ----
+  /** unset → Resend when RESEND_API_KEY is set, otherwise the mock (log) provider. */
+  EMAIL_PROVIDER: optionalEnum(['resend', 'mock']),
+  RESEND_API_KEY: optionalNonEmpty,
+  EMAIL_FROM: z.string().trim().min(3).max(200).default('Stratosfera <noreply@stratosfera.io>'),
+  // ---- Secrets at rest (OAuth tokens, outbound webhook signing secrets) ----
+  JWT_ACCESS_SECRET: z.string().min(JWT_SECRET_MIN_LENGTH, {
+    error: `Must be at least ${String(JWT_SECRET_MIN_LENGTH)} characters`,
+  }),
+  /** AES-256-GCM master secret for secrets at rest (required in production). */
+  OAUTH_TOKEN_ENCRYPTION_KEY: optionalNonEmpty.pipe(
+    z
+      .string()
+      .min(OAUTH_TOKEN_KEY_MIN_LENGTH, {
+        error: `Must be at least ${String(OAUTH_TOKEN_KEY_MIN_LENGTH)} characters`,
+      })
+      .optional(),
+  ),
 };
+
+function requireProductionSecrets(
+  env: {
+    NODE_ENV: string;
+    OAUTH_TOKEN_ENCRYPTION_KEY?: string | undefined;
+    EMAIL_PROVIDER?: 'resend' | 'mock' | undefined;
+    RESEND_API_KEY?: string | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (env.NODE_ENV === 'production' && env.OAUTH_TOKEN_ENCRYPTION_KEY === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['OAUTH_TOKEN_ENCRYPTION_KEY'],
+      message: 'Required in production',
+    });
+  }
+  if (env.EMAIL_PROVIDER === 'resend' && env.RESEND_API_KEY === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['RESEND_API_KEY'],
+      message: 'Required when EMAIL_PROVIDER=resend',
+    });
+  }
+}
 
 function requireS3WhenBucketSet(
   env: {
@@ -70,9 +113,6 @@ export const ApiEnvSchema = z
   .object({
     ...CommonEnvShape,
     PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
-    JWT_ACCESS_SECRET: z.string().min(JWT_SECRET_MIN_LENGTH, {
-      error: `Must be at least ${String(JWT_SECRET_MIN_LENGTH)} characters`,
-    }),
     WEB_ORIGIN: z.url().default('http://localhost:3000'),
     // ---- Google Calendar (mock provider when client id / secret are unset) ----
     CALENDAR_PROVIDER: optionalEnum(['google', 'mock']),
@@ -80,25 +120,10 @@ export const ApiEnvSchema = z
     GOOGLE_CLIENT_SECRET: optionalNonEmpty,
     /** Must match the OAuth client's authorized redirect URI (…/api/v1/integrations/google/callback). */
     GOOGLE_REDIRECT_URI: optionalNonEmpty.pipe(z.url().optional()),
-    /** AES-256-GCM master secret for OAuth tokens at rest (required in production). */
-    OAUTH_TOKEN_ENCRYPTION_KEY: optionalNonEmpty.pipe(
-      z
-        .string()
-        .min(OAUTH_TOKEN_KEY_MIN_LENGTH, {
-          error: `Must be at least ${String(OAUTH_TOKEN_KEY_MIN_LENGTH)} characters`,
-        })
-        .optional(),
-    ),
   })
   .superRefine(requireS3WhenBucketSet)
+  .superRefine(requireProductionSecrets)
   .superRefine((env, ctx) => {
-    if (env.NODE_ENV === 'production' && env.OAUTH_TOKEN_ENCRYPTION_KEY === undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['OAUTH_TOKEN_ENCRYPTION_KEY'],
-        message: 'Required in production',
-      });
-    }
     if (env.CALENDAR_PROVIDER === 'google') {
       for (const key of [
         'GOOGLE_CLIENT_ID',
@@ -122,7 +147,10 @@ export function loadApiEnv(source?: Readonly<Record<string, string | undefined>>
   return parseEnv(ApiEnvSchema, source);
 }
 
-export const WorkerEnvSchema = z.object(CommonEnvShape).superRefine(requireS3WhenBucketSet);
+export const WorkerEnvSchema = z
+  .object(CommonEnvShape)
+  .superRefine(requireS3WhenBucketSet)
+  .superRefine(requireProductionSecrets);
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;
 

@@ -45,6 +45,7 @@ import { isPriceOrAvailabilityInquiry } from '../engagement/intent';
 import type { AvailabilityService } from '../bookings/availability.service';
 import type { BookingService } from '../bookings/booking.service';
 import { type BookingToolset, createBookingToolset } from '../bookings/booking-tools';
+import type { WaitlistService } from '../bookings/waitlist.service';
 import {
   type BookingChatContext,
   type CatalogService,
@@ -85,6 +86,7 @@ export interface SandboxServiceDeps {
   embeddingProvider: EmbeddingProvider;
   bookingService: BookingService;
   availabilityService: AvailabilityService;
+  waitlistService: WaitlistService;
   logger: Logger;
   now: () => Date;
   llmTimeoutMs?: number;
@@ -229,7 +231,7 @@ interface FinishOptions {
 export function createSandboxService(deps: SandboxServiceDeps) {
   const { llmProvider, mediaPreprocessor, embeddingProvider, logger, now } = deps;
   const { mediaProvider, storage, engagement } = deps;
-  const { bookingService, availabilityService } = deps;
+  const { bookingService, availabilityService, waitlistService } = deps;
   const timeoutMs = deps.llmTimeoutMs ?? LLM_TIMEOUT_MS;
 
   /** Phase 1 (short TX): validate, enforce budget, load context, persist the customer message. */
@@ -322,7 +324,9 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         googleMapsUrl: config.googleMapsUrl,
       };
 
-      const afterHours = isAfterHours(current, tenant.timezone, config.businessHours);
+      const afterHours = isAfterHours(current, tenant.timezone, config.businessHours, {
+        is24x7: config.is24x7,
+      });
       const userMessage = await tx.message.create({
         data: {
           tenantId: auth.tenantId,
@@ -425,6 +429,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       services: turn.services,
       timezone: turn.tenant.timezone,
       businessHours: turn.config.businessHours,
+      is24x7: turn.config.is24x7,
       isAfterHours: turn.afterHours,
       fallbackMessage: turn.config.fallbackMessage,
       booking: turn.booking,
@@ -466,6 +471,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       correlationId,
       bookingService,
       availabilityService,
+      waitlistService,
     });
   }
 

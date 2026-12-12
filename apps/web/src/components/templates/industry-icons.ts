@@ -1,6 +1,7 @@
 import type { IndustryTemplateSlug } from '@stratosfera/shared';
 import {
   BedDoubleIcon,
+  CarIcon,
   DumbbellIcon,
   type LucideIcon,
   PartyPopperIcon,
@@ -16,4 +17,5 @@ export const INDUSTRY_ICONS: Readonly<Record<IndustryTemplateSlug, LucideIcon>> 
   restaurant: UtensilsIcon,
   'sports-club': DumbbellIcon,
   entertainment: PartyPopperIcon,
+  'auto-service-detailing': CarIcon,
 };

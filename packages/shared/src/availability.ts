@@ -4,7 +4,12 @@
  * the tenant's IANA timezone, so it runs identically in the API, the web app
  * and unit tests.
  */
-import { type BusinessHours, type Weekday, toMinutes } from './business-hours';
+import {
+  type BusinessHours,
+  type ScheduleOptions,
+  type Weekday,
+  toMinutes,
+} from './business-hours';
 
 export interface TimeInterval {
   start: Date;
@@ -192,12 +197,15 @@ export function isIntervalFree(
 /**
  * True when `[start, end)` lies inside the opening hours of the local day on
  * which it starts (opening inclusive, closing inclusive for the end instant).
+ * In 24/7 mode every non-empty interval qualifies.
  */
 export function isWithinBusinessHours(
   interval: TimeInterval,
   timezone: string,
   businessHours: BusinessHours,
+  options: ScheduleOptions = {},
 ): boolean {
+  if (options.is24x7 === true) return interval.end.getTime() > interval.start.getTime();
   const date = toLocalDate(interval.start, timezone);
   const day = businessHours[weekdayOfLocalDate(date)];
   if (!day.enabled) return false;
@@ -243,6 +251,12 @@ export interface HourlyAvailabilityInput {
   busyIntervalsByResource: ReadonlyMap<string, readonly TimeInterval[]>;
   /** TABLE mode: only resources with `capacity >= partySize` are offered. */
   partySize?: number;
+  /**
+   * 24/7 mode: ignores `businessHours` and offers starts across the whole
+   * local day (00:00 → next 00:00); busy blocks, buffer, lead time and
+   * capacity still apply.
+   */
+  is24x7?: boolean;
   slotStepMinutes?: number;
   minLeadMinutes?: number;
 }
@@ -268,19 +282,12 @@ export function computeHourlyAvailability(
   if (input.durationMinutes <= 0 || step <= 0) {
     throw new RangeError('durationMinutes and slotStepMinutes must be positive');
   }
-  const day = input.businessHours[weekdayOfLocalDate(input.date)];
-  if (!day.enabled) return { date: input.date, closed: true, slots: [] };
-
   const candidates = eligibleResources(input.resources, input.partySize);
   const earliestStart = input.now.getTime() + lead * MINUTE_MS;
-  const openMin = toMinutes(day.open);
-  const closeMin = toMinutes(day.close);
   const slots: HourlySlot[] = [];
 
-  for (let m = openMin; m + input.durationMinutes <= closeMin; m += step) {
-    const time = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-    const start = zonedDateTimeToUtc(input.date, time, input.timezone);
-    if (start.getTime() < earliestStart) continue;
+  const tryStart = (start: Date): void => {
+    if (start.getTime() < earliestStart) return;
     const slot = { start, end: new Date(start.getTime() + input.durationMinutes * MINUTE_MS) };
     const resourceIds = candidates
       .filter((r) =>
@@ -290,6 +297,28 @@ export function computeHourlyAvailability(
     if (resourceIds.length > 0) {
       slots.push({ startAt: slot.start.toISOString(), endAt: slot.end.toISOString(), resourceIds });
     }
+  };
+
+  if (input.is24x7 === true) {
+    // Step real instants from local midnight to the next local midnight, so a
+    // 23h / 25h DST day yields exactly the hours that exist on that day.
+    const dayStart = zonedDateTimeToUtc(input.date, '00:00', input.timezone).getTime();
+    const dayEnd = zonedDateTimeToUtc(
+      addLocalDays(input.date, 1),
+      '00:00',
+      input.timezone,
+    ).getTime();
+    for (let t = dayStart; t < dayEnd; t += step * MINUTE_MS) tryStart(new Date(t));
+    return { date: input.date, closed: false, slots };
+  }
+
+  const day = input.businessHours[weekdayOfLocalDate(input.date)];
+  if (!day.enabled) return { date: input.date, closed: true, slots: [] };
+  const openMin = toMinutes(day.open);
+  const closeMin = toMinutes(day.close);
+  for (let m = openMin; m + input.durationMinutes <= closeMin; m += step) {
+    const time = `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    tryStart(zonedDateTimeToUtc(input.date, time, input.timezone));
   }
   return { date: input.date, closed: false, slots };
 }

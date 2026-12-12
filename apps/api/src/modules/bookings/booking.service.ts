@@ -40,6 +40,7 @@ import {
 import { multiDayRejection, slotUnavailable } from './booking-errors';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
 import type { ReminderScheduler } from './reminder-queue';
+import type { OutboundWebhookScheduler } from '../webhooks/outbound-webhook-queue';
 
 type Tx = Prisma.TransactionClient;
 
@@ -49,7 +50,7 @@ const NO_OVERLAP_CONSTRAINT = 'bookings_no_overlap_confirmed';
 const BOOKING_INCLUDE = {
   service: { select: { name: true } },
   resource: { select: { name: true, kind: true, googleCalendarId: true } },
-  contact: { select: { displayName: true, phone: true } },
+  contact: { select: { displayName: true, phone: true, email: true } },
 } as const;
 type BookingWithRelations = Prisma.BookingGetPayload<{ include: typeof BOOKING_INCLUDE }>;
 
@@ -66,6 +67,7 @@ export function toBookingDto(row: BookingWithRelations): BookingDto {
     contactId: row.contactId,
     customerName: row.contact.displayName,
     customerPhone: row.contact.phone,
+    customerEmail: row.contact.email,
     conversationId: row.conversationId,
     startAt: row.startAt.toISOString(),
     endAt: row.endAt.toISOString(),
@@ -105,6 +107,8 @@ export interface CreateBookingInput extends BookingTime {
   childrenCount?: number;
   customerName: string;
   customerPhone?: string;
+  /** Normalized (lowercase) email for reminders / Review Booster. */
+  customerEmail?: string;
   notes?: string;
   idempotencyKey: string;
 }
@@ -120,6 +124,8 @@ export interface BookingResult {
   calendarSynced: boolean;
   businessAddress: string | null;
   googleMapsUrl: string | null;
+  /** Tenant deposit link, returned after a confirmed booking. */
+  depositPaymentUrl: string | null;
 }
 
 export interface BookingServiceDeps {
@@ -128,6 +134,8 @@ export interface BookingServiceDeps {
   reminders: ReminderScheduler;
   /** Review Booster + follow-up cancellation (absent → engagement jobs are not touched). */
   engagement?: EngagementScheduler;
+  /** Outbound booking webhooks (absent → no events are enqueued). */
+  outboundWebhooks?: OutboundWebhookScheduler;
   logger: Logger;
   now: () => Date;
 }
@@ -224,7 +232,11 @@ function planInterval(
       fieldErrors: { startAt: ['Choose a later time'] },
     });
   }
-  if (!isWithinBusinessHours(interval, ctx.timezone, ctx.settings.businessHours)) {
+  if (
+    !isWithinBusinessHours(interval, ctx.timezone, ctx.settings.businessHours, {
+      is24x7: ctx.settings.is24x7,
+    })
+  ) {
     throw slotUnavailable('This time is outside working hours');
   }
   const mode: BookingMode = ctx.settings.bookingMode === 'TABLE' ? 'TABLE' : 'HOURLY';
@@ -284,22 +296,44 @@ async function lockTenantBookings(tx: Tx, tenantId: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId} || ':booking'))`;
 }
 
-async function resolveContact(
+export interface ContactDetails {
+  name: string;
+  phone?: string | undefined;
+  /** Already normalized (trimmed + lowercase) by `CustomerEmailSchema`. */
+  email?: string | undefined;
+}
+
+/**
+ * Stable identity of a staff-created (MANUAL) contact: phone first, then
+ * email, otherwise a fresh name-only contact.
+ */
+export function manualExternalUserId(details: ContactDetails, uuid: () => string): string {
+  if (details.phone !== undefined) return `phone:${details.phone}`;
+  if (details.email !== undefined) return `email:${details.email}`;
+  return `manual:${uuid()}`;
+}
+
+/** Contact of the booking / waitlist entry; AI actors always use their own conversation contact. */
+export async function resolveContact(
   tx: Tx,
   tenantId: string,
   actor: BookingActor,
-  name: string,
-  phone: string | undefined,
+  details: ContactDetails,
 ): Promise<string> {
+  const { name, phone, email } = details;
   if (actor.kind === 'AI') {
     // Keep the chat contact's details fresh with what the customer told the AI.
     await tx.contact.update({
       where: { id: actor.contactId },
-      data: { displayName: name, ...(phone !== undefined && { phone }) },
+      data: {
+        displayName: name,
+        ...(phone !== undefined && { phone }),
+        ...(email !== undefined && { email }),
+      },
     });
     return actor.contactId;
   }
-  const externalUserId = phone === undefined ? `manual:${randomUUID()}` : `phone:${phone}`;
+  const externalUserId = manualExternalUserId(details, randomUUID);
   const contact = await tx.contact.upsert({
     where: {
       tenantId_channelType_externalUserId: { tenantId, channelType: 'MANUAL', externalUserId },
@@ -310,8 +344,13 @@ async function resolveContact(
       externalUserId,
       displayName: name,
       phone: phone ?? null,
+      email: email ?? null,
     },
-    update: { displayName: name },
+    update: {
+      displayName: name,
+      ...(phone !== undefined && { phone }),
+      ...(email !== undefined && { email }),
+    },
     select: { id: true },
   });
   return contact.id;
@@ -340,7 +379,15 @@ function mapConstraintError(err: unknown): unknown {
 // ---------------------------------------------------------------------------
 
 export function createBookingService(deps: BookingServiceDeps) {
-  const { calendarService, calendarProvider, reminders, engagement, logger, now } = deps;
+  const {
+    calendarService,
+    calendarProvider,
+    reminders,
+    engagement,
+    outboundWebhooks,
+    logger,
+    now,
+  } = deps;
 
   function eventFor(row: BookingWithRelations, timezone: string): CalendarEventInput {
     const who = row.contact.displayName ?? 'Customer';
@@ -546,6 +593,34 @@ export function createBookingService(deps: BookingServiceDeps) {
     }
   }
 
+  /** Best-effort, after commit: a Redis outage never undoes a booking change. */
+  async function emitWebhook(
+    tenantId: string,
+    event: 'booking.created' | 'booking.rescheduled' | 'booking.cancelled',
+    webhookUrl: string | null,
+    booking: BookingDto,
+    correlationId: string,
+  ): Promise<void> {
+    if (outboundWebhooks === undefined || webhookUrl === null) return;
+    try {
+      const deliveryId = await outboundWebhooks.enqueue({
+        tenantId,
+        event,
+        booking,
+        correlationId,
+      });
+      logger.info(
+        { tenantId, bookingId: booking.id, deliveryId, event, correlationId },
+        'outbound webhook enqueued',
+      );
+    } catch (err: unknown) {
+      logger.error(
+        { err, tenantId, bookingId: booking.id, event, correlationId },
+        'outbound webhook enqueue failed',
+      );
+    }
+  }
+
   async function reload(tenantId: string, id: string): Promise<BookingWithRelations> {
     return withTenantContext(tenantId, (tx) =>
       tx.booking.findUniqueOrThrow({ where: { id }, include: BOOKING_INCLUDE }),
@@ -650,13 +725,11 @@ export function createBookingService(deps: BookingServiceDeps) {
           );
           if (resource === null) throw slotUnavailable();
 
-          const contactId = await resolveContact(
-            tx,
-            tenantId,
-            actor,
-            input.customerName,
-            input.customerPhone,
-          );
+          const contactId = await resolveContact(tx, tenantId, actor, {
+            name: input.customerName,
+            phone: input.customerPhone,
+            email: input.customerEmail,
+          });
           const row = await tx.booking.create({
             data: {
               tenantId,
@@ -675,7 +748,9 @@ export function createBookingService(deps: BookingServiceDeps) {
               currency: ctx.service.currency,
               // "After-hours booking" = captured while the business was closed
               // (creation time), not an appointment outside working hours.
-              isAfterHoursBooking: isAfterHours(now(), ctx.timezone, ctx.settings.businessHours),
+              isAfterHoursBooking: isAfterHours(now(), ctx.timezone, ctx.settings.businessHours, {
+                is24x7: ctx.settings.is24x7,
+              }),
               bookedBy: actor.kind,
               calendarSyncStatus: connected ? 'PENDING_SYNC' : 'NOT_CONNECTED',
               idempotencyKey: input.idempotencyKey,
@@ -710,12 +785,23 @@ export function createBookingService(deps: BookingServiceDeps) {
         await scheduleEngagement(tenantId, outcome.row, correlationId);
       }
       const final = outcome.created ? await reload(tenantId, outcome.row.id) : outcome.row;
+      const booking = toBookingDto(final);
+      if (outcome.created) {
+        await emitWebhook(
+          tenantId,
+          'booking.created',
+          ctx.settings.bookingWebhookUrl,
+          booking,
+          correlationId,
+        );
+      }
       return {
-        booking: toBookingDto(final),
+        booking,
         created: outcome.created,
         calendarSynced,
         businessAddress: ctx.settings.businessAddress,
         googleMapsUrl: ctx.settings.googleMapsUrl,
+        depositPaymentUrl: ctx.settings.depositPaymentUrl,
       };
     },
 
@@ -837,12 +923,21 @@ export function createBookingService(deps: BookingServiceDeps) {
       const calendarSynced = await syncMove(tenantId, before, after, ctx.timezone, correlationId);
       await scheduleReminders(tenantId, after, correlationId);
       await scheduleEngagement(tenantId, after, correlationId);
+      const booking = toBookingDto(await reload(tenantId, bookingId));
+      await emitWebhook(
+        tenantId,
+        'booking.rescheduled',
+        ctx.settings.bookingWebhookUrl,
+        booking,
+        correlationId,
+      );
       return {
-        booking: toBookingDto(await reload(tenantId, bookingId)),
+        booking,
         created: false,
         calendarSynced,
         businessAddress: ctx.settings.businessAddress,
         googleMapsUrl: ctx.settings.googleMapsUrl,
+        depositPaymentUrl: ctx.settings.depositPaymentUrl,
       };
     },
 
@@ -854,10 +949,17 @@ export function createBookingService(deps: BookingServiceDeps) {
       reason: string | undefined,
       correlationId: string,
     ): Promise<BookingDto> {
-      const { row, changed } = await withTenantContext(tenantId, async (tx) => {
+      const { row, changed, webhookUrl } = await withTenantContext(tenantId, async (tx) => {
         await lockTenantBookings(tx, tenantId);
         const current = await findOwnBooking(tx, tenantId, bookingId, actor);
-        if (current.status === 'CANCELLED') return { row: current, changed: false };
+        if (current.status === 'CANCELLED') {
+          return { row: current, changed: false, webhookUrl: null };
+        }
+        // cancel() skips loadBookingContext: read the webhook target here.
+        const config = await tx.aiConfig.findUnique({
+          where: { tenantId },
+          select: { bookingWebhookUrl: true },
+        });
         // CANCELLED rows fall outside the partial GiST constraint: the slot frees immediately.
         const updated = await tx.booking.update({
           where: { id: bookingId },
@@ -873,13 +975,15 @@ export function createBookingService(deps: BookingServiceDeps) {
           metadata: { by: actor.kind, ...(reason !== undefined && { reason }) },
           correlationId,
         });
-        return { row: updated, changed: true };
+        return { row: updated, changed: true, webhookUrl: config?.bookingWebhookUrl ?? null };
       });
       if (!changed) return toBookingDto(row);
       await cancelReminders(tenantId, bookingId, correlationId);
       await cancelEngagement(tenantId, bookingId, correlationId);
       await syncDelete(tenantId, row, correlationId);
-      return toBookingDto(await reload(tenantId, bookingId));
+      const booking = toBookingDto(await reload(tenantId, bookingId));
+      await emitWebhook(tenantId, 'booking.cancelled', webhookUrl, booking, correlationId);
+      return booking;
     },
   };
 }

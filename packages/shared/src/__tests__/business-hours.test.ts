@@ -66,6 +66,14 @@ describe('isAfterHours (Asia/Yerevan)', () => {
   });
 });
 
+describe('isAfterHours in 24/7 mode', () => {
+  it('is never after hours, even on a closed day at night', () => {
+    const sundayNight = new Date('2026-12-12T23:30:00Z'); // Sun 03:30 local
+    expect(isAfterHours(sundayNight, YEREVAN, SALON)).toBe(true);
+    expect(isAfterHours(sundayNight, YEREVAN, SALON, { is24x7: true })).toBe(false);
+  });
+});
+
 describe('BusinessHoursSchema', () => {
   it('treats missing days in stored JSON ({} default) as closed', () => {
     const parsed = parseBusinessHours({});

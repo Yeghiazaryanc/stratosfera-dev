@@ -44,6 +44,11 @@ import {
   deriveOAuthStateKey,
 } from './modules/calendar/oauth-state';
 import { createHealthRouter, type HealthChecks } from './routes/health';
+import { createWaitlistRouter } from './modules/bookings/waitlist.routes';
+import { createWaitlistService } from './modules/bookings/waitlist.service';
+import type { EmailProvider } from './modules/notifications/email-provider';
+import type { WebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
+import type { OutboundWebhookScheduler } from './modules/webhooks/outbound-webhook-queue';
 
 export interface AppDeps {
   logger: Logger;
@@ -73,6 +78,12 @@ export interface AppDeps {
   reminderScheduler: ReminderScheduler;
   /** Smart Follow-Up + Review Booster producer. */
   engagementScheduler: EngagementScheduler;
+  /** Outbound booking webhooks producer (Zapier / Make). */
+  outboundWebhookScheduler: OutboundWebhookScheduler;
+  /** SSRF-safe single POST (used synchronously by "Send test webhook"). */
+  webhookDeliverer: WebhookDeliverer;
+  /** Transactional email (waitlist manager alerts). */
+  emailProvider: EmailProvider;
   now?: () => Date;
 }
 
@@ -134,8 +145,14 @@ export function createApp(deps: AppDeps): Express {
     calendarProvider: deps.calendarProvider,
     reminders: deps.reminderScheduler,
     engagement: deps.engagementScheduler,
+    outboundWebhooks: deps.outboundWebhookScheduler,
     logger,
     now,
+  });
+  const waitlistService = createWaitlistService({
+    emailProvider: deps.emailProvider,
+    webOrigin: deps.webOrigin,
+    logger,
   });
 
   const sandboxService = createSandboxService({
@@ -147,6 +164,7 @@ export function createApp(deps: AppDeps): Express {
     embeddingProvider: deps.embeddingProvider,
     bookingService,
     availabilityService,
+    waitlistService,
     logger,
     now,
   });
@@ -169,7 +187,18 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
   v1.use('/workspace', createWorkspaceRouter(authenticate));
-  v1.use('/ai-config', createAiConfigRouter(authenticate, now));
+  v1.use(
+    '/ai-config',
+    createAiConfigRouter({
+      authenticate,
+      now,
+      tokenCipher: deps.tokenCipher,
+      deliverWebhook: deps.webhookDeliverer,
+      rateLimiter: deps.rateLimiter,
+      webhookTestRateLimit: rateLimits.webhookTest,
+      logger,
+    }),
+  );
   v1.use(
     '/services',
     createServicesRouter({
@@ -215,6 +244,7 @@ export function createApp(deps: AppDeps): Express {
   v1.use('/templates', createTemplatesRouter({ authenticate, templatesService }));
   v1.use('/booking-resources', createBookingResourcesRouter(authenticate));
   v1.use('/bookings', createBookingsRouter({ authenticate, bookingService, availabilityService }));
+  v1.use('/waitlist', createWaitlistRouter({ authenticate, waitlistService }));
   v1.use(
     '/integrations/google',
     createCalendarRouter({

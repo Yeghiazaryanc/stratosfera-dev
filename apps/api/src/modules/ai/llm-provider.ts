@@ -1,8 +1,8 @@
 import type {
+  AiLanguage,
   BookingMode,
   BusinessHours,
   DetectedLanguage,
-  LanguageCode,
   LlmProviderName,
   SupportedCurrency,
 } from '@stratosfera/shared';
@@ -56,10 +56,12 @@ export interface BookingChatContext {
 export interface LlmTenantContext {
   businessName: string;
   personaName: string;
-  supportedLanguages: readonly LanguageCode[];
+  supportedLanguages: readonly AiLanguage[];
   services: readonly CatalogService[];
   timezone: string;
   businessHours: BusinessHours;
+  /** 24/7 businesses are always open (working hours are bypassed). */
+  is24x7?: boolean;
   isAfterHours: boolean;
   fallbackMessage: string | null;
   /** Hybrid-RAG hits, best first (empty when the KB has nothing relevant). */

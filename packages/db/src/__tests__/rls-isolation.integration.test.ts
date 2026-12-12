@@ -239,6 +239,54 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
     expect(await prisma.bookingResource.count()).toBe(0);
   });
 
+  it('8. waitlist_entries has ENABLE + FORCE row-level security and isolates tenants', async () => {
+    const [flags] = await prisma.$queryRaw<{ rls: boolean; force: boolean }[]>`
+      SELECT relrowsecurity AS rls, relforcerowsecurity AS force
+      FROM pg_class WHERE relname = 'waitlist_entries'`;
+    expect(flags).toEqual({ rls: true, force: true });
+
+    const contactB = tenantB.contactIds[0] ?? '';
+    const entry = await withTenantContext(tenantB.id, (tx) =>
+      tx.waitlistEntry.create({
+        data: {
+          tenantId: tenantB.id,
+          contactId: contactB,
+          serviceId: tenantB.serviceIds[0] ?? null,
+          preferredDate: '2027-01-15',
+          preferredTimeNote: 'after 18:00',
+        },
+      }),
+    );
+
+    // Tenant A cannot read, update or delete Tenant B's entry.
+    const seenByA = await withTenantContext(tenantA.id, (tx) =>
+      tx.waitlistEntry.findMany({ where: { id: entry.id } }),
+    );
+    expect(seenByA).toHaveLength(0);
+    const updatedByA = await withTenantContext(tenantA.id, (tx) =>
+      tx.waitlistEntry.updateMany({ where: { id: entry.id }, data: { status: 'CANCELLED' } }),
+    );
+    expect(updatedByA.count).toBe(0);
+    const deletedByA = await withTenantContext(tenantA.id, (tx) =>
+      tx.waitlistEntry.deleteMany({ where: { id: entry.id } }),
+    );
+    expect(deletedByA.count).toBe(0);
+
+    // No tenant context → fails closed.
+    expect(await prisma.waitlistEntry.count()).toBe(0);
+
+    // WITH CHECK: Tenant A cannot insert a row for Tenant B.
+    const attempt = withTenantContext(tenantA.id, (tx) =>
+      tx.waitlistEntry.create({ data: { tenantId: tenantB.id, contactId: contactB } }),
+    );
+    await expect(attempt).rejects.toThrow(/row-level security/i);
+
+    const stillOpen = await withTenantContext(tenantB.id, (tx) =>
+      tx.waitlistEntry.findUniqueOrThrow({ where: { id: entry.id } }),
+    );
+    expect(stillOpen.status).toBe('OPEN');
+  });
+
   it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {
     const attempt = runInDbContext(prisma, 'app.current_tenant_id', "x' OR '1'='1", (tx) =>
       tx.contact.count(),
