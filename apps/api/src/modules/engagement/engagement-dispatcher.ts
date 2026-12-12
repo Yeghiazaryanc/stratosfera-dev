@@ -1,7 +1,8 @@
 import type { LanguageCode } from '@stratosfera/shared';
 import type { Logger } from '../../lib/logger';
 import { engagementEmailSubject } from '../notifications/email-messages';
-import { type EmailProvider, prefersEmailDelivery } from '../notifications/email-provider';
+import type { MetaOutbound } from '../meta/meta-outbound';
+import { type EmailProvider, emailTarget } from '../notifications/email-provider';
 
 export type EngagementKind = 'follow_up' | 'review';
 
@@ -19,11 +20,13 @@ export interface EngagementMessage {
   isSandbox: boolean;
   locale: LanguageCode;
   text: string;
+  /** Review Booster link (WhatsApp template parameter outside the 24h window). */
+  reviewLink: string | null;
   correlationId: string;
 }
 
 export interface EngagementDelivery {
-  /** `email`, `log` (no channel yet), `sandbox` (shown in the test chat), or a channel name in Phase 4. */
+  /** `email`, `log`, `sandbox` (test chat), `whatsapp`, `whatsapp_template` or `instagram`. */
   delivery: string;
 }
 
@@ -46,20 +49,59 @@ export function createLoggingEngagementDispatcher(logger: Logger): EngagementDis
 }
 
 /**
- * Sprint 2C dispatcher: contacts with an email and no Meta channel get the
- * localized text by email (a failure throws, so the worker releases the claim
- * and BullMQ retries). Everyone else keeps the log / sandbox delivery.
+ * WhatsApp / Instagram contacts of a connected channel get the text through
+ * Meta (WhatsApp review requests use a Utility template outside the 24h
+ * window). Contacts with an email and no usable Meta route get the localized
+ * text by email (a failure throws, so the worker releases the claim and
+ * BullMQ retries). Everyone else keeps the log / sandbox delivery.
  */
 export function createEngagementDispatcher(deps: {
   logger: Logger;
   emailProvider?: EmailProvider;
+  meta?: MetaOutbound;
 }): EngagementDispatcher {
-  const { logger, emailProvider } = deps;
+  const { logger, emailProvider, meta } = deps;
   return {
     async dispatch(message) {
-      if (emailProvider !== undefined && prefersEmailDelivery(message.email, message.channelType)) {
+      let metaFallback = false;
+      if (
+        meta !== undefined &&
+        !message.isSandbox &&
+        (message.channelType === 'WHATSAPP' || message.channelType === 'INSTAGRAM')
+      ) {
+        const result = await meta.deliver({
+          tenantId: message.tenantId,
+          contactId: message.contactId,
+          channelType: message.channelType,
+          kind: message.kind,
+          text: message.text,
+          templateParams:
+            message.kind === 'review' && message.reviewLink !== null
+              ? [message.businessName, message.reviewLink]
+              : null,
+          locale: message.locale,
+          correlationId: message.correlationId,
+        });
+        if (result.delivery !== 'fallback') {
+          logger.info(
+            {
+              kind: message.kind,
+              tenantId: message.tenantId,
+              conversationId: message.conversationId,
+              contactId: message.contactId,
+              delivery: result.delivery,
+              correlationId: message.correlationId,
+            },
+            'engagement message dispatched',
+          );
+          return { delivery: result.delivery };
+        }
+        metaFallback = true;
+      }
+      const emailTo = emailTarget(message.email, message.channelType, metaFallback);
+      if (emailProvider !== undefined && emailTo !== null) {
         const { id } = await emailProvider.send({
-          to: message.email,
+          to: emailTo,
           subject: engagementEmailSubject(message.locale, message.kind, message.businessName),
           text: message.text,
         });

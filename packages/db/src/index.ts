@@ -1,7 +1,9 @@
 export { prisma, disconnectPrisma, pingDatabase } from './client';
 export { withTenantContext, withUserContext, runInDbContext } from './tenant-context';
 export type { TransactionFn } from './tenant-context';
-export { isExclusionViolation, isUniqueViolation } from './errors';
+export { isExclusionViolation, isUniqueViolation, isUniqueViolationOnModel } from './errors';
+export { resolveChannelConnectionTenant } from './channel-resolver';
+export type { ResolvableChannelType, ResolvedChannelConnection } from './channel-resolver';
 export { Prisma } from '@prisma/client';
 export type {
   AiConfig as AiConfigRow,
@@ -9,6 +11,8 @@ export type {
   BookingResource as BookingResourceRow,
   BookingMode as DbBookingMode,
   ResourceKind as DbResourceKind,
+  ChannelConnection as ChannelConnectionRow,
+  Contact as ContactRow,
   Conversation as ConversationRow,
   Message as MessageRow,
   Service as ServiceRow,

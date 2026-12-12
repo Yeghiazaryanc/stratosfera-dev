@@ -245,6 +245,7 @@ async function claimFollowUp(
         isSandbox: conversation.isSandbox,
         locale,
         text: followUpText(locale, conversation.tenant.name),
+        reviewLink: null,
         correlationId: payload.correlationId,
       },
     };
@@ -327,6 +328,7 @@ async function claimReview(
         isSandbox: booking.conversation?.isSandbox ?? false,
         locale,
         text: reviewText(locale, booking.tenant.name, decision.reviewLink),
+        reviewLink: decision.reviewLink,
         correlationId: payload.correlationId,
       },
     };

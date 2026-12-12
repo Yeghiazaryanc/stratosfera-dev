@@ -6,6 +6,7 @@ import {
   CalendarCheckIcon,
   CalendarDaysIcon,
   CameraIcon,
+  InboxIcon,
   LayoutDashboardIcon,
   Loader2Icon,
   LogOutIcon,
@@ -34,7 +35,9 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useDashboardSummary } from '@/hooks/use-dashboard';
+import { useChannels } from '@/hooks/use-channels';
+import { useInboxSummary } from '@/hooks/use-inbox';
+import { useInboxStream } from '@/hooks/use-inbox-stream';
 import { useLogout, useMe } from '@/hooks/use-session';
 import { isApiError } from '@/lib/api-client';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
@@ -44,11 +47,19 @@ import { cn } from '@/lib/utils';
 
 type NavKey = keyof Pick<
   Dictionary['nav'],
-  'dashboard' | 'sandbox' | 'bookings' | 'knowledge' | 'aiConfig' | 'services' | 'settings'
+  | 'dashboard'
+  | 'inbox'
+  | 'sandbox'
+  | 'bookings'
+  | 'knowledge'
+  | 'aiConfig'
+  | 'services'
+  | 'settings'
 >;
 
 const NAV: readonly { href: Route; key: NavKey; icon: LucideIcon }[] = [
   { href: '/dashboard', key: 'dashboard', icon: LayoutDashboardIcon },
+  { href: '/inbox', key: 'inbox', icon: InboxIcon },
   { href: '/sandbox', key: 'sandbox', icon: MessagesSquareIcon },
   { href: '/bookings', key: 'bookings', icon: CalendarCheckIcon },
   { href: '/knowledge', key: 'knowledge', icon: BookOpenIcon },
@@ -57,23 +68,39 @@ const NAV: readonly { href: Route; key: NavKey; icon: LucideIcon }[] = [
   { href: '/settings', key: 'settings', icon: SettingsIcon },
 ];
 
-type ChannelFlag = 'whatsappConnected' | 'instagramConnected' | 'googleCalendarConnected';
-
 const CHANNELS: readonly {
   key: 'whatsapp' | 'instagram' | 'googleCalendar';
-  flag: ChannelFlag;
+  type: 'WHATSAPP' | 'INSTAGRAM' | 'GOOGLE_CALENDAR';
   icon: LucideIcon;
-  phase: string;
+  href: Route;
 }[] = [
-  { key: 'whatsapp', flag: 'whatsappConnected', icon: MessageCircleIcon, phase: 'Phase 4' },
-  { key: 'instagram', flag: 'instagramConnected', icon: CameraIcon, phase: 'Phase 4' },
-  {
-    key: 'googleCalendar',
-    flag: 'googleCalendarConnected',
-    icon: CalendarDaysIcon,
-    phase: 'Phase 3',
-  },
+  { key: 'whatsapp', type: 'WHATSAPP', icon: MessageCircleIcon, href: '/channels' },
+  { key: 'instagram', type: 'INSTAGRAM', icon: CameraIcon, href: '/channels' },
+  { key: 'googleCalendar', type: 'GOOGLE_CALENDAR', icon: CalendarDaysIcon, href: '/channels' },
 ];
+
+/** Live Inbox badge: conversations waiting for a human win over plain unread. */
+function InboxBadge() {
+  const { t } = useI18n();
+  const summary = useInboxSummary();
+  if (summary.data === undefined) return null;
+  const { needsHuman, unreadTotal } = summary.data;
+  if (needsHuman > 0) {
+    return (
+      <Badge variant="destructive" title={fmt(t.nav.needsHuman, { n: needsHuman })}>
+        {needsHuman > 99 ? '99+' : needsHuman}
+        <span className="sr-only">{fmt(t.nav.needsHuman, { n: needsHuman })}</span>
+      </Badge>
+    );
+  }
+  if (unreadTotal === 0) return null;
+  return (
+    <Badge variant="info" title={fmt(t.inbox.unread, { n: unreadTotal })}>
+      {unreadTotal > 99 ? '99+' : unreadTotal}
+      <span className="sr-only">{fmt(t.inbox.unread, { n: unreadTotal })}</span>
+    </Badge>
+  );
+}
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
@@ -97,7 +124,8 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
               )}
             >
               <Icon className="size-4 shrink-0" aria-hidden="true" />
-              <span className="truncate">{label}</span>
+              <span className="min-w-0 flex-1 truncate">{label}</span>
+              {key === 'inbox' && <InboxBadge />}
             </Link>
           </li>
         );
@@ -106,9 +134,9 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function ChannelsBlock() {
+function ChannelsBlock({ onNavigate }: { onNavigate?: () => void }) {
   const { t } = useI18n();
-  const summary = useDashboardSummary({ staleTime: 5 * 60_000 });
+  const channels = useChannels({ staleTime: 60_000 });
   return (
     <section aria-labelledby="channels-heading" className="space-y-2">
       <h2
@@ -118,22 +146,24 @@ function ChannelsBlock() {
         {t.nav.channels}
       </h2>
       <ul className="space-y-1">
-        {CHANNELS.map(({ key, flag, icon: Icon, phase }) => {
-          const connected = summary.data?.channels[flag] === true;
+        {CHANNELS.map(({ key, type, icon: Icon, href }) => {
+          const item = channels.data?.items.find((i) => i.type === type);
+          const connected = item?.connected === true;
           return (
-            <li
-              key={key}
-              className="flex min-h-10 items-center gap-3 rounded-md px-3 text-sm text-muted-foreground"
-            >
-              <Icon className="size-4 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate">{t.nav[key]}</span>
-              {connected ? (
-                <Badge variant="success">{t.common.connected}</Badge>
-              ) : (
-                <Badge variant="muted" title={fmt(t.common.comingSoon, { phase })}>
-                  {t.common.soon}
-                </Badge>
-              )}
+            <li key={key}>
+              <Link
+                href={href}
+                {...(onNavigate !== undefined && { onClick: onNavigate })}
+                className="flex min-h-10 items-center gap-3 rounded-md px-3 text-sm text-muted-foreground transition-colors outline-none hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                <Icon className="size-4 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate">{t.nav[key]}</span>
+                {channels.data === undefined ? null : connected ? (
+                  <Badge variant="success">{t.common.connected}</Badge>
+                ) : (
+                  <Badge variant="muted">{t.nav.setUp}</Badge>
+                )}
+              </Link>
             </li>
           );
         })}
@@ -174,7 +204,7 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
         <NavLinks {...(onNavigate !== undefined && { onNavigate })} />
       </nav>
       <div className="border-t px-3 py-4">
-        <ChannelsBlock />
+        <ChannelsBlock {...(onNavigate !== undefined && { onNavigate })} />
         <LegalLinks />
       </div>
     </div>
@@ -208,6 +238,8 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   const logout = useLogout();
   const pathname = usePathname();
   const [navOpen, setNavOpen] = useState(false);
+  // One Live Inbox SSE stream per tab, opened once the session is known.
+  useInboxStream(me.isSuccess);
 
   if (me.isPending) return <ShellSkeleton />;
   if (me.isError) {
@@ -228,7 +260,11 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   }
 
   const { user, tenant, role } = me.data;
-  const fullBleed = pathname === '/sandbox' || pathname.startsWith('/sandbox/');
+  const fullBleed =
+    pathname === '/sandbox' ||
+    pathname.startsWith('/sandbox/') ||
+    pathname === '/inbox' ||
+    pathname.startsWith('/inbox/');
 
   return (
     <div className="flex min-h-dvh overflow-x-hidden">

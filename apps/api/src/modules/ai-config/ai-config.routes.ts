@@ -128,6 +128,9 @@ export function createAiConfigRouter(deps: AiConfigRouterDeps): Router {
           ...(p.depositPaymentUrl !== undefined && { depositPaymentUrl: p.depositPaymentUrl }),
           ...(p.bookingWebhookUrl !== undefined && { bookingWebhookUrl: p.bookingWebhookUrl }),
           ...(secretEnc !== undefined && { bookingWebhookSecretEnc: secretEnc }),
+          ...(p.messageDebounceSeconds !== undefined && {
+            messageDebounceSeconds: p.messageDebounceSeconds,
+          }),
         },
       });
       await writeAudit(tx, {

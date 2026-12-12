@@ -19,4 +19,11 @@ export const queryKeys = {
   calendarList: ['calendar', 'calendars'] as const,
   publicSession: ['public-session'] as const,
   onboardingStatus: ['onboarding', 'status'] as const,
+  channels: ['channels'] as const,
+  inbox: ['inbox'] as const,
+  inboxLists: ['inbox', 'list'] as const,
+  inboxList: (filter: string) => ['inbox', 'list', filter] as const,
+  inboxConversation: (id: string) => ['inbox', 'conversation', id] as const,
+  inboxMessages: (id: string) => ['inbox', 'messages', id] as const,
+  inboxSummary: ['inbox', 'summary'] as const,
 };

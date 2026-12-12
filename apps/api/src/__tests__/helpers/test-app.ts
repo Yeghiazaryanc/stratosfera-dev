@@ -40,6 +40,60 @@ import {
   type UrlFetcher,
   createUrlFetcher,
 } from '../../modules/knowledge/url-fetcher';
+import type { MetaInboundJobPayload } from '@stratosfera/shared';
+import { createRecordingInboxPublisher } from '../../modules/inbox/inbox-events';
+import { type PubSubSubscriber, createSseBroker } from '../../modules/inbox/sse-broker';
+import { createMemoryDebounceStore } from '../../modules/meta/debounce-store';
+import type { MetaInboundQueue } from '../../modules/meta/meta-inbound-queue';
+import { MockMetaProvider } from '../../modules/meta/mock-meta-provider';
+import type { MetaWebhookSecrets } from '../../modules/meta/meta-signature';
+
+export const TEST_META_SECRETS: MetaWebhookSecrets = {
+  appSecret: 'test-meta-app-secret-0123456789abcdef',
+  verifyToken: 'test-meta-verify-token',
+};
+
+/** Inbound queue stub that records payloads (suites needing the worker pass their own). */
+export function createRecordingMetaInboundQueue(): MetaInboundQueue & {
+  payloads: MetaInboundJobPayload[];
+} {
+  const payloads: MetaInboundJobPayload[] = [];
+  return {
+    payloads,
+    enqueue(payload) {
+      payloads.push(payload);
+      return Promise.resolve();
+    },
+    close: () => Promise.resolve(),
+  };
+}
+
+/** In-process Pub/Sub: `publish` delivers synchronously to the broker's handler. */
+export function createFakePubSub(): PubSubSubscriber & {
+  channels: Set<string>;
+  publish(channel: string, message: string): void;
+} {
+  const channels = new Set<string>();
+  const handlers: ((channel: string, message: string) => void)[] = [];
+  return {
+    channels,
+    subscribe(channel) {
+      channels.add(channel);
+      return Promise.resolve();
+    },
+    unsubscribe(channel) {
+      channels.delete(channel);
+      return Promise.resolve();
+    },
+    onMessage(handler) {
+      handlers.push(handler);
+    },
+    publish(channel, message) {
+      if (!channels.has(channel)) return;
+      for (const handler of handlers) handler(channel, message);
+    },
+  };
+}
 
 export const TEST_ACCESS_SECRET = new TextEncoder().encode(
   'test-secret-test-secret-test-secret-0123',
@@ -265,6 +319,8 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
       knowledgeUrlImport: { limit: 1_000, windowSec: 300 },
       servicesImport: { limit: 1_000, windowSec: 300 },
       webhookTest: { limit: 1_000, windowSec: 60 },
+      metaSimulate: { limit: 1_000, windowSec: 60 },
+      inboxSend: { limit: 1_000, windowSec: 60 },
     },
     llmProvider: new MockLlmProvider(),
     mediaPreprocessor: createMediaPreprocessor(),
@@ -281,6 +337,16 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     outboundWebhookScheduler: createRecordingWebhookScheduler(),
     webhookDeliverer: createFakeWebhookDeliverer().deliver,
     emailProvider: new MockEmailProvider(),
+    metaProvider: new MockMetaProvider(),
+    metaWebhookSecrets: TEST_META_SECRETS,
+    metaInboundQueue: createRecordingMetaInboundQueue(),
+    metaEmbeddedSignup: null,
+    inboxPublisher: createRecordingInboxPublisher(),
+    debounceStore: createMemoryDebounceStore(),
+    sseBroker: createSseBroker({
+      subscriber: createFakePubSub(),
+      logger: createLogger({ level: 'silent' }),
+    }),
     ...overrides,
   });
 }

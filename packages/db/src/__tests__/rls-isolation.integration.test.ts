@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { resolveChannelConnectionTenant } from '../channel-resolver';
 import { disconnectPrisma, prisma } from '../client';
+import { isUniqueViolationOnModel } from '../errors';
 import { runInDbContext, withTenantContext } from '../tenant-context';
 
 /**
@@ -285,6 +287,54 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
       tx.waitlistEntry.findUniqueOrThrow({ where: { id: entry.id } }),
     );
     expect(stillOpen.status).toBe('OPEN');
+  });
+
+  it('9. channel_connections keeps FORCE RLS; resolve_channel_connection_tenant routes webhooks without leaking secrets', async () => {
+    const [flags] = await prisma.$queryRaw<{ rls: boolean; force: boolean }[]>`
+      SELECT relrowsecurity AS rls, relforcerowsecurity AS force
+      FROM pg_class WHERE relname = 'channel_connections'`;
+    expect(flags).toEqual({ rls: true, force: true });
+
+    const accountId = `rls-wa-${randomUUID()}`;
+    const conn = await withTenantContext(tenantA.id, (tx) =>
+      tx.channelConnection.create({
+        data: {
+          tenantId: tenantA.id,
+          type: 'WHATSAPP',
+          status: 'CONNECTED',
+          externalAccountId: accountId,
+          encryptedCredentials: 'v1:secret-blob',
+        },
+      }),
+    );
+
+    // No tenant context: the table itself stays invisible (fails closed)…
+    expect(await prisma.channelConnection.count()).toBe(0);
+    // …but the narrow resolver returns exactly ids + status.
+    const resolved = await resolveChannelConnectionTenant('WHATSAPP', accountId);
+    expect(resolved).toEqual({ tenantId: tenantA.id, connectionId: conn.id, status: 'CONNECTED' });
+    const [raw] = await prisma.$queryRaw<Record<string, unknown>[]>`
+      SELECT * FROM resolve_channel_connection_tenant('WHATSAPP'::"ChannelType", ${accountId})`;
+    expect(Object.keys(raw ?? {}).sort()).toEqual(['connection_id', 'status', 'tenant_id']);
+    expect(await resolveChannelConnectionTenant('INSTAGRAM', accountId)).toBeNull();
+    expect(await resolveChannelConnectionTenant('WHATSAPP', `${accountId}-unknown`)).toBeNull();
+
+    // Tenant B cannot see it, and (type, external_account_id) is globally unique.
+    const seenByB = await withTenantContext(tenantB.id, (tx) =>
+      tx.channelConnection.findMany({ where: { externalAccountId: accountId } }),
+    );
+    expect(seenByB).toHaveLength(0);
+    const duplicate = withTenantContext(tenantB.id, (tx) =>
+      tx.channelConnection.create({
+        data: { tenantId: tenantB.id, type: 'WHATSAPP', externalAccountId: accountId },
+      }),
+    );
+    await expect(duplicate).rejects.toMatchObject({ code: 'P2002' });
+    // Under RLS Postgres hides the key detail (target = null), so callers must
+    // match the violation by model rather than by field.
+    const caught = await duplicate.catch((err: unknown) => err);
+    expect(isUniqueViolationOnModel(caught, 'ChannelConnection')).toBe(true);
+    expect(isUniqueViolationOnModel(caught, 'Message')).toBe(false);
   });
 
   it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {

@@ -14,6 +14,8 @@ import {
   FOLLOW_UP_DELAY_MIN_MINUTES,
   HttpUrlSchema,
   LLM_MODELS,
+  MESSAGE_DEBOUNCE_MAX_SECONDS,
+  MESSAGE_DEBOUNCE_MIN_SECONDS,
   LlmModelSchema,
   SUPPORTED_AI_LANGUAGES,
   TONES_OF_VOICE,
@@ -31,6 +33,7 @@ import {
   Loader2Icon,
   type LucideIcon,
   MessageCircleHeartIcon,
+  MessagesSquareIcon,
   SendIcon,
   StarIcon,
 } from 'lucide-react';
@@ -93,6 +96,13 @@ const AiConfigFormSchema = z.object({
     }),
   reviewBoosterEnabled: z.boolean(),
   reviewUrl: optionalHttpUrl,
+  messageDebounceSeconds: z
+    .number({ error: 'Enter seconds' })
+    .int({ error: 'Whole seconds only' })
+    .min(MESSAGE_DEBOUNCE_MIN_SECONDS)
+    .max(MESSAGE_DEBOUNCE_MAX_SECONDS, {
+      error: `Maximum ${String(MESSAGE_DEBOUNCE_MAX_SECONDS)} seconds`,
+    }),
   bookingMode: BookingModeSchema,
   bookingBufferMinutes: z
     .number({ error: 'Enter minutes' })
@@ -154,6 +164,7 @@ function toFormValues(config: AiConfig): AiConfigFormValues {
     followUpDelayMinutes: config.followUpDelayMinutes,
     reviewBoosterEnabled: config.reviewBoosterEnabled,
     reviewUrl: config.reviewUrl ?? '',
+    messageDebounceSeconds: config.messageDebounceSeconds,
   };
 }
 
@@ -774,6 +785,33 @@ export function AiConfigForm({
             <CardDescription>{t.aiConfig.automationDescription}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3">
+            <div className="grid min-w-0 gap-3 rounded-md border px-3 py-2">
+              <FormField
+                id="messageDebounceSeconds"
+                label={t.aiConfig.debounceLabel}
+                error={errors.messageDebounceSeconds?.message}
+                description={t.aiConfig.debounceHint}
+              >
+                <div className="flex items-center gap-2">
+                  <MessagesSquareIcon
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    {...fieldA11y('messageDebounceSeconds', errors.messageDebounceSeconds?.message)}
+                    type="number"
+                    inputMode="numeric"
+                    min={MESSAGE_DEBOUNCE_MIN_SECONDS}
+                    max={MESSAGE_DEBOUNCE_MAX_SECONDS}
+                    step={1}
+                    className="w-full sm:w-32"
+                    disabled={readOnly}
+                    {...form.register('messageDebounceSeconds', { valueAsNumber: true })}
+                  />
+                  <span className="text-sm text-muted-foreground">{t.aiConfig.debounceUnit}</span>
+                </div>
+              </FormField>
+            </div>
             <ToggleRow
               id="visionEnabled"
               icon={EyeIcon}

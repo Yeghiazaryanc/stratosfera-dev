@@ -16,6 +16,21 @@ export function isUniqueViolation(err: unknown, field: string): boolean {
   return typeof target === 'string' && target.includes(field);
 }
 
+/**
+ * True when `err` is a unique violation (P2002) raised while writing `model`.
+ *
+ * On RLS-enabled tables PostgreSQL omits the key detail from the error, so
+ * Prisma reports `meta.target = null` and `isUniqueViolation(err, field)`
+ * cannot match. Use this only for models whose single non-primary-key unique
+ * constraint is the one being handled (ids are server-generated UUIDs).
+ */
+export function isUniqueViolationOnModel(err: unknown, model: string): boolean {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== 'P2002') {
+    return false;
+  }
+  return err.meta?.modelName === model;
+}
+
 const EXCLUSION_VIOLATION_SQLSTATE = '23P01';
 
 function hasSqlState(value: unknown, code: string): boolean {

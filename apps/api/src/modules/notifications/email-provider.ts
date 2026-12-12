@@ -169,6 +169,20 @@ export function createEmailProvider(env: RuntimeEnv, logger: Logger): EmailProvi
 }
 
 /** Contacts on Meta channels get native messages in Phase 4; everyone else gets email. */
+/**
+ * Where to email a customer notification: email-first contacts always; a
+ * WhatsApp / Instagram contact only when the Meta route fell back (channel
+ * disconnected, 24h window closed without a template, or send rejected).
+ */
+export function emailTarget(
+  email: string | null,
+  channelType: string,
+  metaFallback: boolean,
+): string | null {
+  if (email === null || email === '') return null;
+  return metaFallback || prefersEmailDelivery(email, channelType) ? email : null;
+}
+
 export function prefersEmailDelivery(email: string | null, channelType: string): email is string {
   return (
     email !== null && email !== '' && channelType !== 'WHATSAPP' && channelType !== 'INSTAGRAM'

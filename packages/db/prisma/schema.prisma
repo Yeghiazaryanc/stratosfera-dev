@@ -282,6 +282,8 @@ model AiConfig {
   depositPaymentUrl       String?     @map("deposit_payment_url")
   bookingWebhookUrl       String?     @map("booking_webhook_url")
   bookingWebhookSecretEnc String?     @map("booking_webhook_secret_enc")
+  // Sprint 3A: burst debounce window for omnichannel AI replies (CHECK 0..30 in migration 0006)
+  messageDebounceSeconds  Int         @default(12) @map("message_debounce_seconds")
   updatedAt               DateTime    @updatedAt @map("updated_at")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -360,19 +362,25 @@ model Contact {
 }
 
 model Conversation {
-  id                  String             @id @default(uuid()) @db.Uuid
-  tenantId            String             @map("tenant_id") @db.Uuid
-  contactId           String             @map("contact_id") @db.Uuid
-  channelConnectionId String?            @map("channel_connection_id") @db.Uuid
-  isSandbox           Boolean            @default(false) @map("is_sandbox")
-  mode                ConversationMode   @default(AI)
-  status              ConversationStatus @default(OPEN)
-  assignedAgentId     String?            @map("assigned_agent_id") @db.Uuid
-  unreadCount         Int                @default(0) @map("unread_count")
-  humanTakeoverAt     DateTime?          @map("human_takeover_at")
-  lastMessageAt       DateTime           @default(now()) @map("last_message_at")
-  createdAt           DateTime           @default(now()) @map("created_at")
-  updatedAt           DateTime           @updatedAt @map("updated_at")
+  id                    String             @id @default(uuid()) @db.Uuid
+  tenantId              String             @map("tenant_id") @db.Uuid
+  contactId             String             @map("contact_id") @db.Uuid
+  channelConnectionId   String?            @map("channel_connection_id") @db.Uuid
+  isSandbox             Boolean            @default(false) @map("is_sandbox")
+  mode                  ConversationMode   @default(AI)
+  status                ConversationStatus @default(OPEN)
+  assignedAgentId       String?            @map("assigned_agent_id") @db.Uuid
+  // CHECK (unread_count >= 0) in migration 0006
+  unreadCount           Int                @default(0) @map("unread_count")
+  // Handoff timestamp (AI -> HUMAN); exposed as `handoffAt` in DTOs
+  humanTakeoverAt       DateTime?          @map("human_takeover_at") @db.Timestamptz(3)
+  // 'manual_takeover' | 'coexistence_phone_reply' | 'ai_escalation'
+  handoffReason         String?            @map("handoff_reason")
+  // Meta 24h customer-service window
+  lastCustomerMessageAt DateTime?          @map("last_customer_message_at") @db.Timestamptz(3)
+  lastMessageAt         DateTime           @default(now()) @map("last_message_at")
+  createdAt             DateTime           @default(now()) @map("created_at")
+  updatedAt             DateTime           @updatedAt @map("updated_at")
 
   tenant            Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   contact           Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
@@ -384,6 +392,8 @@ model Conversation {
 
   // Cursor pagination for Inbox (excluding sandbox)
   @@index([tenantId, isSandbox, status, lastMessageAt(sort: Desc), id(sort: Desc)])
+  // Live Inbox filters (All / Needs Human / AI Active)
+  @@index([tenantId, isSandbox, mode, lastMessageAt(sort: Desc)])
   @@index([tenantId, contactId])
   @@map("conversations")
 }
