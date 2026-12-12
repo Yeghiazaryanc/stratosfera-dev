@@ -128,11 +128,29 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
     );
   }
 
-  async function refresh(
-    tenantId: string,
-    connectionId: string,
-    credentials: StoredCredentials,
-  ): Promise<string> {
+  function isFresh(credentials: StoredCredentials): boolean {
+    return Date.parse(credentials.expiresAt) - now().getTime() > TOKEN_REFRESH_SKEW_MS;
+  }
+
+  /**
+   * Single-flight body. Re-reads the row first: a caller holding a stale
+   * snapshot may arrive after another caller already refreshed and cleared
+   * the in-flight entry, so the stored token can already be fresh again.
+   */
+  async function refresh(tenantId: string, connectionId: string): Promise<string> {
+    const row = await withTenantContext(tenantId, (tx) =>
+      tx.channelConnection.findUnique({ where: { id: connectionId } }),
+    );
+    if (row?.status === 'REVOKED') {
+      throw new AppError('CONFLICT', 'Google Calendar access was revoked. Please reconnect it.');
+    }
+    if (row?.status === 'TOKEN_EXPIRED') {
+      throw new AppError('CONFLICT', 'Google Calendar access expired. Please reconnect it.');
+    }
+    if (row?.status !== 'CONNECTED' || row.encryptedCredentials === null) throw notConnected();
+    const credentials = decryptCredentials(row.encryptedCredentials);
+    if (isFresh(credentials)) return credentials.accessToken;
+
     if (credentials.refreshToken === null) {
       await markStatus(tenantId, connectionId, 'TOKEN_EXPIRED');
       throw new AppError('CONFLICT', 'Google Calendar access expired. Please reconnect it.');
@@ -160,14 +178,10 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
     return tokens.accessToken;
   }
 
-  function refreshOnce(
-    tenantId: string,
-    connectionId: string,
-    credentials: StoredCredentials,
-  ): Promise<string> {
+  function refreshOnce(tenantId: string, connectionId: string): Promise<string> {
     const existing = inflightRefreshes.get(tenantId);
     if (existing !== undefined) return existing;
-    const pending = refresh(tenantId, connectionId, credentials).finally(() => {
+    const pending = refresh(tenantId, connectionId).finally(() => {
       inflightRefreshes.delete(tenantId);
     });
     inflightRefreshes.set(tenantId, pending);
@@ -199,10 +213,9 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
       calendarId: parseMetadata(row.metadata).calendarId ?? DEFAULT_CALENDAR_ID,
     };
     const credentials = decryptCredentials(row.encryptedCredentials);
-    const fresh = Date.parse(credentials.expiresAt) - now().getTime() > TOKEN_REFRESH_SKEW_MS;
-    const accessToken = fresh
+    const accessToken = isFresh(credentials)
       ? credentials.accessToken
-      : await refreshOnce(tenantId, row.id, credentials);
+      : await refreshOnce(tenantId, row.id);
     return fn(accessToken, connection);
   }
 

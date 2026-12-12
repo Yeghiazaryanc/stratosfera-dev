@@ -21,6 +21,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createLogger } from '../lib/logger';
+import type { TokenCipher } from '../lib/token-crypto';
 import { closeRedis, createRedisClient } from '../lib/redis';
 import {
   createLoggingReminderDispatcher,
@@ -616,6 +617,59 @@ describe('token refresh lifecycle', () => {
     );
     await service.saveConnection(actor, tokens('access-3', null), null, 'corr-reauth-3');
     expect(await stored()).toEqual({ accessToken: 'access-3', refreshToken: null });
+  });
+
+  it('skips the provider refresh when another caller already refreshed (stale snapshot)', async () => {
+    const tenantId = salon.me.tenant.id;
+    const staleCredentials = JSON.stringify({
+      accessToken: 'stale',
+      refreshToken: 'refresh-1',
+      expiresAt: new Date(Date.now() - 1_000).toISOString(),
+      scope: null,
+    });
+    await withTenantContext(tenantId, (tx) =>
+      tx.channelConnection.updateMany({
+        where: { type: 'GOOGLE_CALENDAR' },
+        data: { encryptedCredentials: TEST_TOKEN_CIPHER.encrypt(staleCredentials) },
+      }),
+    );
+    // Caller A refreshes and commits the new token.
+    const first = createCalendarConnectionService({
+      provider: new MockCalendarProvider(),
+      cipher: TEST_TOKEN_CIPHER,
+      logger,
+      now: () => new Date(),
+    });
+    const fresh = await first.withValidGoogleAccessToken(tenantId, (t) => Promise.resolve(t));
+    expect(fresh).toMatch(/^mock-access-/);
+
+    // Caller B read the row before A committed: its first decrypt yields the
+    // stale snapshot, and no refresh is in flight any more. The single-flight
+    // body must re-read the row and reuse A's token instead of refreshing again.
+    let decrypts = 0;
+    const snapshotCipher: TokenCipher = {
+      encrypt: (plaintext) => TEST_TOKEN_CIPHER.encrypt(plaintext),
+      decrypt: (payload) => {
+        decrypts += 1;
+        return decrypts === 1 ? staleCredentials : TEST_TOKEN_CIPHER.decrypt(payload);
+      },
+    };
+    let refreshCalls = 0;
+    const counting = new MockCalendarProvider();
+    const originalRefresh = counting.refreshAccessToken.bind(counting);
+    counting.refreshAccessToken = async () => {
+      refreshCalls += 1;
+      return originalRefresh();
+    };
+    const late = createCalendarConnectionService({
+      provider: counting,
+      cipher: snapshotCipher,
+      logger,
+      now: () => new Date(),
+    });
+    const token = await late.withValidGoogleAccessToken(tenantId, (t) => Promise.resolve(t));
+    expect(refreshCalls).toBe(0);
+    expect(token).toBe(fresh);
   });
 
   it('deduplicates concurrent refreshes and marks REVOKED on invalid_grant', async () => {
