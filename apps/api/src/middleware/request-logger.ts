@@ -4,8 +4,11 @@ import type { Logger } from '../lib/logger';
 import { CORRELATION_ID_HEADER } from './correlation-id';
 
 const UPLOAD_TOKEN_PATH = /(\/knowledge\/uploads\/)[^/?#]+/;
-/** OAuth redirect credentials (`?code=…&state=…`) are single-use secrets. */
-const OAUTH_QUERY_PARAM = /([?&](?:code|state)=)[^&#]*/g;
+/**
+ * OAuth redirect credentials (`?code=…&state=…`) are single-use secrets; the
+ * Meta webhook verify token (`hub.verify_token`) is a shared secret.
+ */
+const OAUTH_QUERY_PARAM = /([?&](?:code|state|hub\.verify_token|hub\.challenge)=)[^&#]*/g;
 
 /** Signed upload tokens and OAuth codes / states are bearer credentials: never log them. */
 export function redactUrl(url: string): string {

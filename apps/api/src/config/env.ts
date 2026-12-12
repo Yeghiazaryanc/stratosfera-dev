@@ -22,6 +22,8 @@ const CommonEnvShape = {
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   DATABASE_URL: PostgresUrlSchema,
   REDIS_URL: RedisUrlSchema,
+  /** Public web origin (CORS; absolute dashboard links in notification emails). */
+  WEB_ORIGIN: z.url().default('http://localhost:3000'),
   LLM_PROVIDER: optionalEnum(['openai', 'mock']),
   EMBEDDING_PROVIDER: optionalEnum(['openai', 'mock']),
   OPENAI_API_KEY: optionalNonEmpty,
@@ -48,6 +50,12 @@ const CommonEnvShape = {
     .transform((v) => v === 'true'),
   LOCAL_STORAGE_DIR: z.string().min(1).default('.tmp/stratosfera-storage'),
   // ---- Transactional email (booking reminders, Review Booster, waitlist alerts) ----
+  // ---- Google Calendar (API: OAuth; worker: AI booking over WhatsApp / Instagram) ----
+  CALENDAR_PROVIDER: optionalEnum(['google', 'mock']),
+  GOOGLE_CLIENT_ID: optionalNonEmpty,
+  GOOGLE_CLIENT_SECRET: optionalNonEmpty,
+  /** Must match the OAuth client's authorized redirect URI (…/api/v1/integrations/google/callback). */
+  GOOGLE_REDIRECT_URI: optionalNonEmpty.pipe(z.url().optional()),
   /** unset → Resend when RESEND_API_KEY is set, otherwise the mock (log) provider. */
   EMAIL_PROVIDER: optionalEnum(['resend', 'mock']),
   RESEND_API_KEY: optionalNonEmpty,
@@ -65,7 +73,53 @@ const CommonEnvShape = {
       })
       .optional(),
   ),
+  // ---- Meta (WhatsApp Cloud API + Coexistence, Instagram Direct) ----
+  /** unset → graph when META_APP_ID + META_APP_SECRET are set, otherwise the mock provider. */
+  META_PROVIDER: optionalEnum(['graph', 'mock']),
+  META_APP_ID: optionalNonEmpty,
+  META_APP_SECRET: optionalNonEmpty,
+  META_WEBHOOK_VERIFY_TOKEN: optionalNonEmpty,
+  META_GRAPH_API_VERSION: z
+    .string()
+    .regex(/^v\d{1,3}\.\d{1,2}$/u)
+    .default('v22.0'),
+  META_WHATSAPP_EMBEDDED_CONFIG_ID: optionalNonEmpty,
+  META_REMINDER_TEMPLATE_NAME: z
+    .string()
+    .regex(/^[a-z0-9_]{1,512}$/u)
+    .default('appointment_reminder_v1'),
+  META_REVIEW_TEMPLATE_NAME: z
+    .string()
+    .regex(/^[a-z0-9_]{1,512}$/u)
+    .default('visit_feedback_v1'),
 };
+
+/** Resolved Meta mode (same rule as LLM / media providers). */
+export function resolveMetaMode(env: {
+  META_PROVIDER?: 'graph' | 'mock' | undefined;
+  META_APP_ID?: string | undefined;
+  META_APP_SECRET?: string | undefined;
+}): 'graph' | 'mock' {
+  if (env.META_PROVIDER !== undefined) return env.META_PROVIDER;
+  return env.META_APP_ID !== undefined && env.META_APP_SECRET !== undefined ? 'graph' : 'mock';
+}
+
+function requireMetaGraphSecrets(
+  env: {
+    META_PROVIDER?: 'graph' | 'mock' | undefined;
+    META_APP_ID?: string | undefined;
+    META_APP_SECRET?: string | undefined;
+    META_WEBHOOK_VERIFY_TOKEN?: string | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (resolveMetaMode(env) !== 'graph') return;
+  for (const key of ['META_APP_ID', 'META_APP_SECRET', 'META_WEBHOOK_VERIFY_TOKEN'] as const) {
+    if (env[key] === undefined) {
+      ctx.addIssue({ code: 'custom', path: [key], message: 'Required when META_PROVIDER=graph' });
+    }
+  }
+}
 
 function requireProductionSecrets(
   env: {
@@ -109,37 +163,36 @@ function requireS3WhenBucketSet(
   }
 }
 
+function requireGoogleWhenSelected(
+  env: {
+    CALENDAR_PROVIDER?: 'google' | 'mock' | undefined;
+    GOOGLE_CLIENT_ID?: string | undefined;
+    GOOGLE_CLIENT_SECRET?: string | undefined;
+    GOOGLE_REDIRECT_URI?: string | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (env.CALENDAR_PROVIDER !== 'google') return;
+  for (const key of ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI'] as const) {
+    if (env[key] === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: 'Required when CALENDAR_PROVIDER=google',
+      });
+    }
+  }
+}
+
 export const ApiEnvSchema = z
   .object({
     ...CommonEnvShape,
     PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
-    WEB_ORIGIN: z.url().default('http://localhost:3000'),
-    // ---- Google Calendar (mock provider when client id / secret are unset) ----
-    CALENDAR_PROVIDER: optionalEnum(['google', 'mock']),
-    GOOGLE_CLIENT_ID: optionalNonEmpty,
-    GOOGLE_CLIENT_SECRET: optionalNonEmpty,
-    /** Must match the OAuth client's authorized redirect URI (…/api/v1/integrations/google/callback). */
-    GOOGLE_REDIRECT_URI: optionalNonEmpty.pipe(z.url().optional()),
   })
   .superRefine(requireS3WhenBucketSet)
   .superRefine(requireProductionSecrets)
-  .superRefine((env, ctx) => {
-    if (env.CALENDAR_PROVIDER === 'google') {
-      for (const key of [
-        'GOOGLE_CLIENT_ID',
-        'GOOGLE_CLIENT_SECRET',
-        'GOOGLE_REDIRECT_URI',
-      ] as const) {
-        if (env[key] === undefined) {
-          ctx.addIssue({
-            code: 'custom',
-            path: [key],
-            message: 'Required when CALENDAR_PROVIDER=google',
-          });
-        }
-      }
-    }
-  });
+  .superRefine(requireMetaGraphSecrets)
+  .superRefine(requireGoogleWhenSelected);
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;
 
@@ -150,7 +203,9 @@ export function loadApiEnv(source?: Readonly<Record<string, string | undefined>>
 export const WorkerEnvSchema = z
   .object(CommonEnvShape)
   .superRefine(requireS3WhenBucketSet)
-  .superRefine(requireProductionSecrets);
+  .superRefine(requireProductionSecrets)
+  .superRefine(requireMetaGraphSecrets)
+  .superRefine(requireGoogleWhenSelected);
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;
 

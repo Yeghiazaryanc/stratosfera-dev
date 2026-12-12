@@ -30,6 +30,10 @@ export interface RateLimitConfig {
   servicesImport: RateLimitRule;
   /** POST /ai-config/webhook-test (synchronous outbound POST), per tenant. */
   webhookTest: RateLimitRule;
+  /** POST /channels/meta/simulate (demo only), per tenant. */
+  metaSimulate: RateLimitRule;
+  /** POST /inbox/conversations/:id/messages (manual agent replies), per tenant. */
+  inboxSend: RateLimitRule;
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
@@ -39,6 +43,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   knowledgeUrlImport: { limit: 10, windowSec: 10 * 60 },
   servicesImport: { limit: 10, windowSec: 10 * 60 },
   webhookTest: { limit: 10, windowSec: 60 },
+  metaSimulate: { limit: 30, windowSec: 60 },
+  inboxSend: { limit: 120, windowSec: 60 },
 };
 
 /**

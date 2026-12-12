@@ -23,3 +23,6 @@ export * from './onboarding';
 export * from './engagement';
 export * from './waitlist';
 export * from './webhooks';
+export * from './meta';
+export * from './channels';
+export * from './inbox';

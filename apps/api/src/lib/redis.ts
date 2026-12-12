@@ -61,3 +61,26 @@ export function createBullConnection(
   });
   return client;
 }
+
+/**
+ * Long-lived command client for background work (worker debounce scripts,
+ * Pub/Sub publishing, the SSE subscriber): commands queue while connecting or
+ * reconnecting instead of failing, and ioredis re-subscribes after a
+ * reconnect. Not for readiness probes (use the fail-fast client there).
+ */
+export function createQueuedRedisClient(url: string, logger: Logger, role: string): Redis {
+  const client = new Redis(url, {
+    maxRetriesPerRequest: null,
+    enableOfflineQueue: true,
+    connectTimeout: 2_000,
+  });
+  client.on('error', (err: Error) => {
+    logger.warn({ role, err: { name: err.name, message: err.message } }, 'redis connection error');
+  });
+  return client;
+}
+
+/** Dedicated Pub/Sub subscriber (a subscribed client cannot run other commands). */
+export function createRedisSubscriber(url: string, logger: Logger): Redis {
+  return createQueuedRedisClient(url, logger, 'sse-subscriber');
+}

@@ -1,4 +1,4 @@
-import type { ApiEnv } from '../../config/env';
+import type { RuntimeEnv } from '../../config/env';
 import type { Logger } from '../../lib/logger';
 import type { CalendarProvider } from './calendar-provider';
 import { GoogleCalendarProvider } from './google-provider';
@@ -9,7 +9,7 @@ import { MockCalendarProvider } from './mock-provider';
  * required by the env schema); unset → Google when client id + secret +
  * redirect URI are present, otherwise the deterministic mock.
  */
-export function createCalendarProvider(env: ApiEnv, logger: Logger): CalendarProvider {
+export function createCalendarProvider(env: RuntimeEnv, logger: Logger): CalendarProvider {
   const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret } = env;
   const redirectUri = env.GOOGLE_REDIRECT_URI;
   const wantsGoogle =

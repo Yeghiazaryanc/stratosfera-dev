@@ -1,10 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { type MessageRow, type Prisma, withTenantContext } from '@stratosfera/db';
 import {
-  type AiConfig,
   AppError,
   type CursorPaginationQuery,
-  type DetectedLanguage,
   type KnowledgeCitation,
   type KnowledgeSearchHit,
   type MediaKind,
@@ -20,61 +17,49 @@ import {
   type SendSandboxMediaFields,
   type SendSandboxMessageRequest,
   type SendSandboxMessageResponse,
-  TTS_LANGUAGES,
   type Telemetry,
-  isAfterHours,
-  isSupportedCurrency,
-  toLocalDate,
 } from '@stratosfera/shared';
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
 import type { Logger } from '../../lib/logger';
 import { ObjectNotFoundError, type ObjectStorage } from '../../lib/storage/object-storage';
 import type { AuthContext } from '../auth/auth-context';
 import type { EmbeddingProvider } from '../ai/embedding-provider';
-import { detectLanguage, replyLanguage } from '../ai/language';
-import {
-  MEDIA_TIMEOUT_MS,
-  type MediaProvider,
-  MediaProviderError,
-  type MediaTokenUsage,
-} from '../ai/media-provider';
+import { type MediaProvider, MediaProviderError, type MediaTokenUsage } from '../ai/media-provider';
 import { MEDIA_EXT_BY_MIME, normalizeDeclaredMime, sniffMediaType } from '../ai/media-sniff';
-import { AUDIO_PRICING } from '../ai/pricing';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
-import { isPriceOrAvailabilityInquiry } from '../engagement/intent';
 import type { AvailabilityService } from '../bookings/availability.service';
 import type { BookingService } from '../bookings/booking.service';
-import { type BookingToolset, createBookingToolset } from '../bookings/booking-tools';
+import type { BookingToolset } from '../bookings/booking-tools';
 import type { WaitlistService } from '../bookings/waitlist.service';
-import {
-  type BookingChatContext,
-  type CatalogService,
-  type ChatTurn,
-  LLM_TIMEOUT_MS,
-  type LlmGenerateOutput,
-  type LlmProvider,
-  LlmProviderError,
-} from '../ai/llm-provider';
+import { type LlmProvider, LlmProviderError } from '../ai/llm-provider';
 import type { MediaPreprocessor } from '../ai/media-preprocessor';
-import { buildSystemPrompt } from '../ai/prompt-builder';
-import { retrieveKnowledge } from '../knowledge/rag-retriever';
-import { ensureAiConfig, toAiConfigDto, toMessageDto } from '../shared/dto';
-import { monthTokensUsed } from '../shared/usage';
+import {
+  type GenerateResult,
+  type MediaUnderstanding,
+  TURN_HISTORY_LIMIT,
+  TURN_RAG_TOP_N,
+  TokenBudgetExceededError,
+  type TurnContext,
+  buildMediaKey,
+  createAiTurnEngine,
+  detectedLanguageOf,
+  loadTurnContext,
+  persistUsage,
+  replyTextOf,
+} from '../conversation/ai-turn-engine';
+import { toMessageDto } from '../shared/dto';
 
 type Tx = Prisma.TransactionClient;
 
-export const SANDBOX_HISTORY_LIMIT = 15;
+export const SANDBOX_HISTORY_LIMIT = TURN_HISTORY_LIMIT;
 export const SANDBOX_LIST_LIMIT = 50;
-export const SANDBOX_RAG_TOP_N = 4;
-/** Upcoming bookings of the chat contact exposed to booking tools. */
-const UPCOMING_BOOKINGS_LIMIT = 5;
+export const SANDBOX_RAG_TOP_N = TURN_RAG_TOP_N;
 const CITATION_SNIPPET_MAX_CHARS = 240;
 
 const PROVIDER_FAILURE_NOTE =
   'AI provider is unavailable right now. The message was saved — please retry.';
 /** Read ceiling for serving stored media (uploads ≤ 10 MB, TTS replies smaller). */
 const MEDIA_READ_MAX_BYTES = 12 * 1024 * 1024;
-const VOICE_LANGUAGES: readonly string[] = TTS_LANGUAGES;
 
 export interface SandboxServiceDeps {
   llmProvider: LlmProvider;
@@ -120,30 +105,8 @@ async function assertSandboxConversation(tx: Tx, id: string): Promise<{ contactI
   return conv;
 }
 
-function toHistory(rows: readonly { senderType: string; body: string }[]): ChatTurn[] {
-  const turns: ChatTurn[] = [];
-  for (const row of rows) {
-    if (row.senderType === 'CUSTOMER') turns.push({ role: 'user', content: row.body });
-    else if (row.senderType === 'AI' || row.senderType === 'AGENT') {
-      turns.push({ role: 'assistant', content: row.body });
-    }
-  }
-  return turns;
-}
-
-interface PreparedTurn {
-  config: AiConfig;
-  tenant: { name: string; timezone: string };
-  services: CatalogService[];
-  history: ChatTurn[];
-  userMessage: MessageRow;
-  monthUsed: number;
-  afterHours: boolean;
-  /** Cheap check in TX1 so tenants without a ready KB never pay for retrieval. */
-  hasReadyKnowledge: boolean;
-  contactId: string;
-  booking: BookingChatContext;
-}
+/** A turn context plus the customer message persisted in phase 1. */
+type PreparedTurn = TurnContext & { userMessage: MessageRow };
 
 /** The customer message persisted in phase 1. */
 interface CustomerInput {
@@ -212,7 +175,7 @@ export function validateSandboxUpload(file: UploadedFileInput): ValidatedUpload 
 }
 
 export function buildSandboxMediaKey(tenantId: string, ext: string): string {
-  return `tenants/${tenantId}/media/${randomUUID()}.${ext}`;
+  return buildMediaKey(tenantId, ext);
 }
 
 /** What phase 3 needs besides the LLM result. */
@@ -229,10 +192,21 @@ interface FinishOptions {
 }
 
 export function createSandboxService(deps: SandboxServiceDeps) {
-  const { llmProvider, mediaPreprocessor, embeddingProvider, logger, now } = deps;
-  const { mediaProvider, storage, engagement } = deps;
-  const { bookingService, availabilityService, waitlistService } = deps;
-  const timeoutMs = deps.llmTimeoutMs ?? LLM_TIMEOUT_MS;
+  const { llmProvider, logger, now } = deps;
+  const { mediaProvider, storage } = deps;
+  const engine = createAiTurnEngine({
+    llmProvider,
+    mediaPreprocessor: deps.mediaPreprocessor,
+    mediaProvider,
+    storage,
+    embeddingProvider: deps.embeddingProvider,
+    bookingService: deps.bookingService,
+    availabilityService: deps.availabilityService,
+    waitlistService: deps.waitlistService,
+    ...(deps.engagement !== undefined && { engagement: deps.engagement }),
+    logger,
+    ...(deps.llmTimeoutMs !== undefined && { llmTimeoutMs: deps.llmTimeoutMs }),
+  });
 
   /** Phase 1 (short TX): validate, enforce budget, load context, persist the customer message. */
   async function prepareTurn(
@@ -244,89 +218,23 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     return withTenantContext(auth.tenantId, async (tx) => {
       const { contactId } = await assertSandboxConversation(tx, conversationId);
       const current = now();
-      const config = toAiConfigDto(await ensureAiConfig(tx, auth.tenantId));
-      const monthUsed = await monthTokensUsed(tx, auth.tenantId, current);
-      if (monthUsed >= config.monthlyTokenBudget) {
-        throw new AppError(
-          'TOKEN_BUDGET_EXCEEDED',
-          'Monthly AI token budget exhausted. Increase the budget in AI settings to continue.',
-        );
+      let ctx: TurnContext;
+      try {
+        ctx = await loadTurnContext(tx, {
+          tenantId: auth.tenantId,
+          conversationId,
+          contactId,
+          now: current,
+        });
+      } catch (err: unknown) {
+        if (err instanceof TokenBudgetExceededError) {
+          throw new AppError(
+            'TOKEN_BUDGET_EXCEEDED',
+            'Monthly AI token budget exhausted. Increase the budget in AI settings to continue.',
+          );
+        }
+        throw err;
       }
-      const tenant = await tx.tenant.findUnique({
-        where: { id: auth.tenantId },
-        select: { name: true, timezone: true },
-      });
-      if (tenant === null) throw new AppError('NOT_FOUND', 'Workspace not found');
-
-      const serviceRows = await tx.service.findMany({
-        where: { isActive: true },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        take: 100,
-      });
-      const services: CatalogService[] = serviceRows.flatMap((s) =>
-        isSupportedCurrency(s.currency)
-          ? [
-              {
-                id: s.id,
-                name: s.name,
-                description: s.description,
-                durationMinutes: s.durationMinutes,
-                priceMinor: s.priceMinor,
-                currency: s.currency,
-              },
-            ]
-          : [],
-      );
-
-      const recent = await tx.message.findMany({
-        where: { conversationId },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: SANDBOX_HISTORY_LIMIT,
-        select: { senderType: true, body: true },
-      });
-
-      const readySource = await tx.knowledgeSource.findFirst({
-        where: { status: 'READY' },
-        select: { id: true },
-      });
-
-      const contact = await tx.contact.findUniqueOrThrow({
-        where: { id: contactId },
-        select: { displayName: true },
-      });
-      const upcoming = await tx.booking.findMany({
-        where: { contactId, status: 'CONFIRMED', endAt: { gt: current } },
-        orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
-        take: UPCOMING_BOOKINGS_LIMIT,
-        select: {
-          id: true,
-          startAt: true,
-          endAt: true,
-          bookingMode: true,
-          service: { select: { name: true } },
-          resource: { select: { name: true } },
-        },
-      });
-      const booking: BookingChatContext = {
-        bookingMode: config.bookingMode,
-        today: toLocalDate(current, tenant.timezone),
-        nowIso: current.toISOString(),
-        customerName: contact.displayName,
-        upcomingBookings: upcoming.map((b) => ({
-          id: b.id,
-          serviceName: b.service?.name ?? null,
-          resourceName: b.resource.name,
-          startAt: b.startAt.toISOString(),
-          endAt: b.endAt.toISOString(),
-          bookingMode: b.bookingMode,
-        })),
-        businessAddress: config.businessAddress,
-        googleMapsUrl: config.googleMapsUrl,
-      };
-
-      const afterHours = isAfterHours(current, tenant.timezone, config.businessHours, {
-        is24x7: config.is24x7,
-      });
       const userMessage = await tx.message.create({
         data: {
           tenantId: auth.tenantId,
@@ -335,7 +243,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
           senderUserId: auth.userId,
           contentType: input.contentType,
           body: input.body,
-          isAfterHours: afterHours,
+          isAfterHours: ctx.afterHours,
           correlationId,
           deliveryStatus: 'RECEIVED',
           ...(input.media !== undefined && {
@@ -346,132 +254,12 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       });
       await tx.conversation.update({
         where: { id: conversationId },
-        data: { lastMessageAt: userMessage.createdAt },
+        data: {
+          lastMessageAt: userMessage.createdAt,
+          lastCustomerMessageAt: userMessage.createdAt,
+        },
       });
-
-      return {
-        config,
-        tenant,
-        services,
-        history: toHistory(recent.reverse()),
-        userMessage,
-        monthUsed,
-        afterHours,
-        hasReadyKnowledge: readySource !== null,
-        contactId,
-        booking,
-      };
-    });
-  }
-
-  /**
-   * Graceful degradation: a retrieval failure or timeout is logged and the
-   * chat continues without knowledge context instead of failing the turn.
-   */
-  async function retrieveForTurn(
-    tenantId: string,
-    turn: PreparedTurn,
-    question: string,
-    signal: AbortSignal,
-    correlationId: string,
-  ): Promise<KnowledgeSearchHit[]> {
-    if (!turn.hasReadyKnowledge) return [];
-    try {
-      return await retrieveKnowledge(tenantId, question, {
-        embeddingProvider,
-        topN: SANDBOX_RAG_TOP_N,
-        signal,
-      });
-    } catch (err: unknown) {
-      logger.warn(
-        { err, correlationId, provider: embeddingProvider.name },
-        'sandbox knowledge retrieval failed; continuing without KB context',
-      );
-      return [];
-    }
-  }
-
-  /** Phase 2 (no TX): media preprocessing + LLM call with a hard timeout. */
-  async function generate(
-    tenantId: string,
-    turn: PreparedTurn,
-    input: { contentType: MessageContentType; body: string },
-    correlationId: string,
-    tools: BookingToolset,
-  ): Promise<
-    | { kind: 'llm'; output: LlmGenerateOutput; hits: KnowledgeSearchHit[] }
-    | { kind: 'media_fallback'; text: string; detectedLanguage: DetectedLanguage }
-  > {
-    const signal = AbortSignal.timeout(timeoutMs);
-    const media = await mediaPreprocessor.preprocess(
-      { contentType: input.contentType, body: input.body },
-      { visionEnabled: turn.config.visionEnabled },
-      signal,
-    );
-    if (media.kind === 'fallback') {
-      return {
-        kind: 'media_fallback',
-        text: media.text,
-        detectedLanguage: detectLanguage(input.body),
-      };
-    }
-    const hits = await retrieveForTurn(tenantId, turn, media.text, signal, correlationId);
-    const knowledgeChunks = hits.map((h) => ({
-      sourceTitle: h.sourceTitle,
-      content: h.content,
-      score: h.score,
-    }));
-    const context = {
-      knowledgeChunks,
-      businessName: turn.tenant.name,
-      personaName: turn.config.personaName,
-      supportedLanguages: turn.config.supportedLanguages,
-      services: turn.services,
-      timezone: turn.tenant.timezone,
-      businessHours: turn.config.businessHours,
-      is24x7: turn.config.is24x7,
-      isAfterHours: turn.afterHours,
-      fallbackMessage: turn.config.fallbackMessage,
-      booking: turn.booking,
-    };
-    const systemPrompt = buildSystemPrompt({
-      ...context,
-      toneOfVoice: turn.config.toneOfVoice,
-      systemPromptOverride: turn.config.systemPromptOverride,
-    });
-    const output = await llmProvider.generateReply(
-      {
-        model: turn.config.llmModel,
-        temperature: turn.config.temperature,
-        maxTokens: turn.config.maxTokensPerReply,
-        systemPrompt,
-        history: turn.history,
-        userMessage: media.text,
-        context,
-        // Tools run outside any DB transaction (each manages its own short TXs).
-        tools,
-      },
-      signal,
-    );
-    return { kind: 'llm', output, hits };
-  }
-
-  function toolsFor(
-    auth: AuthContext,
-    turn: PreparedTurn,
-    conversationId: string,
-    correlationId: string,
-  ): BookingToolset {
-    return createBookingToolset({
-      tenantId: auth.tenantId,
-      timezone: turn.tenant.timezone,
-      conversationId,
-      messageId: turn.userMessage.id,
-      contactId: turn.contactId,
-      correlationId,
-      bookingService,
-      availabilityService,
-      waitlistService,
+      return { ...ctx, userMessage };
     });
   }
 
@@ -551,18 +339,27 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     input: { contentType: MessageContentType; body: string },
     correlationId: string,
     tools: BookingToolset,
-  ): Promise<Awaited<ReturnType<typeof generate>>> {
+  ): Promise<GenerateResult> {
     try {
-      return await generate(auth.tenantId, turn, input, correlationId, tools);
+      return await engine.generate(auth.tenantId, turn, input, correlationId, tools);
     } catch (err: unknown) {
       return failTurn(auth, conversationId, turn, correlationId, err, 'llm');
     }
   }
 
-  /** Language the customer most likely wants (typed text, else the tenant's first language). */
-  function languageHintFor(turn: PreparedTurn, typed: string): string {
-    if (typed.trim() !== '') return replyLanguage(detectLanguage(typed));
-    return turn.config.supportedLanguages[0] ?? 'en';
+  function toolsFor(
+    auth: AuthContext,
+    turn: PreparedTurn,
+    conversationId: string,
+    correlationId: string,
+  ): BookingToolset {
+    return engine.bookingToolset({
+      tenantId: auth.tenantId,
+      ctx: turn,
+      conversationId,
+      messageId: turn.userMessage.id,
+      correlationId,
+    });
   }
 
   /** Phase 2a (no TX): Vision or STT with a hard timeout. */
@@ -573,139 +370,20 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     upload: ValidatedUpload,
     typed: string,
     correlationId: string,
-  ): Promise<{ summary: string; llmText: string; intentText: string; usage: MediaTokenUsage[] }> {
-    const signal = AbortSignal.timeout(MEDIA_TIMEOUT_MS);
+  ): Promise<MediaUnderstanding> {
     try {
-      if (upload.kind === 'AUDIO') {
-        const stt = await mediaProvider.transcribeAudio(
-          { audioBuffer: upload.bytes, mimeType: upload.mimeType, filename: upload.filename },
-          signal,
-        );
-        if (stt.transcript === '') {
-          throw new MediaProviderError('invalid_response', 'Empty transcript');
-        }
-        const llmText = typed === '' ? stt.transcript : `${typed}\n\n${stt.transcript}`;
-        const minutes = Math.max(1, Math.ceil((stt.durationSec ?? 60) / 60));
-        return {
-          summary: stt.transcript,
-          llmText,
-          intentText: llmText,
-          usage: [
-            {
-              model: mediaProvider.mode === 'mock' ? 'mock-stt' : 'stt',
-              promptTokens: 0,
-              completionTokens: 0,
-              estimatedCostUsdMicros:
-                mediaProvider.mode === 'mock' ? 0 : minutes * AUDIO_PRICING.sttMicrosPerMinute,
-            },
-          ],
-        };
-      }
-      const catalog = turn.services.map((svc) => svc.name).slice(0, 40);
-      const vision = await mediaProvider.analyzeImage(
+      return await engine.understandMedia(
+        turn,
         {
-          imageBuffer: upload.bytes,
+          kind: upload.kind,
+          bytes: upload.bytes,
           mimeType: upload.mimeType,
-          prompt:
-            `Describe what the customer is showing and which service they most likely want.` +
-            (catalog.length > 0 ? ` The business offers: ${catalog.join('; ')}.` : '') +
-            (typed === '' ? '' : ` The customer wrote: "${typed}".`),
-          languageHint: languageHintFor(turn, typed),
+          filename: upload.filename,
         },
-        signal,
+        typed,
       );
-      const photoNote = `[The customer sent a photo. Photo description: ${vision.description}]`;
-      const llmText = typed === '' ? photoNote : `${typed}\n\n${photoNote}`;
-      return {
-        summary: vision.description,
-        llmText,
-        // A bare photo is a "how much / can you do this?" inquiry by nature.
-        intentText: typed === '' ? 'price of the service in the photo' : typed,
-        usage: [vision.tokenUsage],
-      };
     } catch (err: unknown) {
       return failTurn(auth, conversationId, turn, correlationId, err, 'media');
-    }
-  }
-
-  /** Phase 2b (no TX): optional TTS reply, stored before TX2. Failures degrade to text-only. */
-  async function maybeSynthesizeVoice(
-    tenantId: string,
-    turn: PreparedTurn,
-    replyText: string,
-    detected: DetectedLanguage,
-    voicePreview: boolean,
-    correlationId: string,
-  ): Promise<{ storageKey: string; mimeType: string; usage: MediaTokenUsage } | null> {
-    const language = replyLanguage(detected);
-    const wanted =
-      voicePreview || (turn.config.voiceReplyEnabled && VOICE_LANGUAGES.includes(language));
-    if (!wanted || replyText.trim() === '') return null;
-    try {
-      const speech = await mediaProvider.synthesizeSpeech(
-        { text: replyText, voice: turn.config.voiceId, language },
-        AbortSignal.timeout(MEDIA_TIMEOUT_MS),
-      );
-      const ext = speech.mimeType === 'audio/wav' ? 'wav' : 'mp3';
-      const storageKey = buildSandboxMediaKey(tenantId, ext);
-      await storage.putObject({
-        key: storageKey,
-        contentType: speech.mimeType,
-        body: speech.audioBuffer,
-      });
-      return {
-        storageKey,
-        mimeType: speech.mimeType,
-        usage: {
-          model: mediaProvider.mode === 'mock' ? 'mock-tts' : 'tts',
-          promptTokens: 0,
-          completionTokens: 0,
-          estimatedCostUsdMicros:
-            mediaProvider.mode === 'mock'
-              ? 0
-              : Array.from(replyText).length * AUDIO_PRICING.ttsMicrosPerChar,
-        },
-      };
-    } catch (err: unknown) {
-      logger.warn(
-        {
-          err:
-            err instanceof MediaProviderError
-              ? { kind: err.kind, httpStatus: err.httpStatus }
-              : err,
-          correlationId,
-          provider: mediaProvider.mode,
-        },
-        'voice reply synthesis failed; replying with text only',
-      );
-      return null;
-    }
-  }
-
-  /** Best-effort Smart Follow-Up scheduling after an unbooked price / availability inquiry. */
-  async function maybeScheduleFollowUp(
-    tenantId: string,
-    conversationId: string,
-    turn: PreparedTurn,
-    customerText: string,
-    booked: boolean,
-    correlationId: string,
-  ): Promise<void> {
-    if (engagement === undefined || !turn.config.smartFollowUpEnabled || booked) return;
-    if (!isPriceOrAvailabilityInquiry(customerText)) return;
-    try {
-      await engagement.scheduleFollowUp(
-        {
-          tenantId,
-          conversationId,
-          triggerMessageId: turn.userMessage.id,
-          triggerAt: turn.userMessage.createdAt,
-          delayMinutes: turn.config.followUpDelayMinutes,
-        },
-        correlationId,
-      );
-    } catch (err: unknown) {
-      logger.error({ err, correlationId, conversationId }, 'follow-up scheduling failed');
     }
   }
 
@@ -714,15 +392,14 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     auth: AuthContext,
     conversationId: string,
     turn: PreparedTurn,
-    result: Awaited<ReturnType<typeof generate>>,
+    result: GenerateResult,
     correlationId: string,
     tools: BookingToolset,
     options: FinishOptions,
   ): Promise<SendSandboxMessageResponse> {
-    const replyText = result.kind === 'llm' ? result.output.text : result.text;
-    const detectedLanguage =
-      result.kind === 'llm' ? result.output.detectedLanguage : result.detectedLanguage;
-    const voice = await maybeSynthesizeVoice(
+    const replyText = replyTextOf(result);
+    const detectedLanguage = detectedLanguageOf(result);
+    const voice = await engine.synthesizeVoice(
       auth.tenantId,
       turn,
       replyText,
@@ -756,24 +433,13 @@ export function createSandboxService(deps: SandboxServiceDeps) {
           }),
         },
       });
-      const usageRows = [
-        ...(result.kind === 'llm' ? [result.output] : []),
-        ...mediaUsage.map((u) => ({ ...u, latencyMs: 0 })),
-      ];
-      for (const usage of usageRows) {
-        await tx.aiUsageLog.create({
-          data: {
-            tenantId: auth.tenantId,
-            conversationId,
-            model: usage.model,
-            promptTokens: usage.promptTokens,
-            completionTokens: usage.completionTokens,
-            estimatedCostUsdMicros: usage.estimatedCostUsdMicros,
-            latencyMs: usage.latencyMs,
-            correlationId,
-          },
-        });
-      }
+      await persistUsage(tx, {
+        tenantId: auth.tenantId,
+        conversationId,
+        result,
+        mediaUsage,
+        correlationId,
+      });
       await tx.conversation.update({
         where: { id: conversationId },
         data: { lastMessageAt: message.createdAt },
@@ -822,14 +488,15 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     }
 
     const booked = bookingAction?.action === 'booked' || bookingAction?.action === 'rescheduled';
-    await maybeScheduleFollowUp(
-      auth.tenantId,
+    await engine.maybeScheduleFollowUp({
+      tenantId: auth.tenantId,
       conversationId,
-      turn,
-      options.customerText,
+      ctx: turn,
+      trigger: { id: turn.userMessage.id, createdAt: turn.userMessage.createdAt },
+      customerText: options.customerText,
       booked,
       correlationId,
-    );
+    });
 
     return {
       userMessage: toMessageDto(customer),

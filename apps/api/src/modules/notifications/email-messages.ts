@@ -124,3 +124,38 @@ export function waitlistManagerEmail(
     ]),
   };
 }
+
+export interface HandoffManagerEmailInput {
+  businessName: string;
+  customerName: string;
+  channel: 'WHATSAPP' | 'INSTAGRAM';
+  /** Absolute dashboard URL of the conversation in the Live Inbox. */
+  inboxUrl: string;
+}
+
+/**
+ * "A customer asked for a human" alert for OWNER / ADMIN (EN or HY). Names the
+ * customer so staff can act, but never includes their phone, email or messages.
+ */
+export function handoffManagerEmail(
+  locale: 'en' | 'hy',
+  input: HandoffManagerEmailInput,
+): ComposedEmail {
+  const channel = input.channel === 'WHATSAPP' ? 'WhatsApp' : 'Instagram';
+  if (locale === 'hy') {
+    return {
+      subject: `${input.businessName}․ հաճախորդը խնդրում է մենեջերի օգնությունը`,
+      text: lines([
+        `${input.customerName}-ը (${channel}) խնդրել է խոսել աշխատակցի հետ։ AI-ը դադարեցրել է պատասխանելը այս զրույցում։`,
+        `Պատասխանել Live Inbox-ում՝ ${input.inboxUrl}`,
+      ]),
+    };
+  }
+  return {
+    subject: `${input.businessName}: a customer asked for a human`,
+    text: lines([
+      `${input.customerName} (${channel}) asked to talk to a team member. The AI has paused in this conversation.`,
+      `Reply in the Live Inbox: ${input.inboxUrl}`,
+    ]),
+  };
+}

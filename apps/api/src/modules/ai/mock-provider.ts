@@ -1,4 +1,5 @@
 import { type LanguageCode, formatMinorCurrency, tokenizeForEmbedding } from '@stratosfera/shared';
+import { HANDOFF_TOOL_NAME } from '../conversation/handoff-tool';
 import { formatBusinessHours } from './format';
 import { detectLanguage, replyLanguage } from './language';
 import {
@@ -96,7 +97,8 @@ type Phrase =
   | 'thanks'
   | 'help'
   | 'afterHours'
-  | 'knowledge';
+  | 'knowledge'
+  | 'handoff';
 
 const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> = {
   hy: {
@@ -113,6 +115,7 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     afterHours:
       'Այս պահին մենք փակ ենք, բայց աշխատանքային ժամերին անպայման կհաստատենք Ձեր հարցումը։',
     knowledge: 'Մեր տեղեկատվության համաձայն՝',
+    handoff: 'Իհարկե։ Միացնում եմ Ձեզ մեր մենեջերի հետ, նա շուտով կպատասխանի այստեղ։',
   },
   ru: {
     greet: 'Здравствуйте! 😊',
@@ -127,6 +130,7 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     help: 'Чем могу помочь? Могу рассказать об услугах, ценах и графике работы.',
     afterHours: 'Сейчас мы закрыты, но обязательно подтвердим ваш запрос в рабочее время.',
     knowledge: 'По нашей информации:',
+    handoff: 'Конечно! Передаю ваш вопрос менеджеру — он скоро ответит вам здесь.',
   },
   en: {
     greet: 'Hello! 😊',
@@ -141,8 +145,35 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     help: 'How can I help? I can tell you about our services, prices and working hours.',
     afterHours: "We're closed right now, but we'll confirm your request during working hours.",
     knowledge: 'According to our studio information:',
+    handoff: 'Of course! I am connecting you with our manager — they will reply here shortly.',
   },
 };
+
+/** "Talk to a human" requests (HY script / armeng, RU, EN) for the mock handoff tool. */
+const HANDOFF_KEYWORDS: readonly string[] = [
+  'manager',
+  'human',
+  'operator',
+  'real person',
+  'live agent',
+  'administrator',
+  'menejer',
+  'menedjer',
+  'mardu',
+  'менеджер',
+  'оператор',
+  'администратор',
+  'человек',
+  'մենեջեր',
+  'օպերատոր',
+  'ադմինիստրատոր',
+  'մարդու',
+];
+
+export function wantsHumanHandoff(raw: string): boolean {
+  const normalized = normalize(raw);
+  return HANDOFF_KEYWORDS.some((k) => matchesKeyword(normalized, k));
+}
 
 function detectIntents(input: NormalizedText): Set<Intent> {
   const intents = new Set<Intent>();
@@ -250,8 +281,13 @@ export class MockLlmProvider implements LlmProvider {
       throw new LlmProviderError('aborted', 'Mock generation aborted');
     }
     const plain = composeMockReply(input);
+    const handoffTurn =
+      input.tools?.definitions.some((d) => d.name === HANDOFF_TOOL_NAME) === true &&
+      wantsHumanHandoff(input.userMessage)
+        ? await input.tools.execute(HANDOFF_TOOL_NAME, { reason: 'customer_requested_human' })
+        : null;
     const bookingTurn =
-      input.tools !== undefined && input.context.booking !== undefined
+      handoffTurn === null && input.tools !== undefined && input.context.booking !== undefined
         ? await runMockBookingTurn(
             input.userMessage,
             input.context,
@@ -260,7 +296,9 @@ export class MockLlmProvider implements LlmProvider {
             plain.lang,
           )
         : null;
-    const text = bookingTurn?.text ?? plain.text;
+    const text =
+      handoffTurn !== null ? PHRASES[plain.lang].handoff : (bookingTurn?.text ?? plain.text);
+    const toolRounds = handoffTurn !== null ? 1 : (bookingTurn?.toolRounds ?? 0);
     const promptChars =
       input.systemPrompt.length +
       input.history.reduce((sum, t) => sum + t.content.length, 0) +
@@ -276,8 +314,8 @@ export class MockLlmProvider implements LlmProvider {
       estimatedCostUsdMicros:
         estimateCostUsdMicros(input.model, promptTokens, completionTokens) ?? 0,
       // Simulated (no real network call): base RTT + per-token generation time.
-      latencyMs: 320 + completionTokens * 9 + (bookingTurn?.toolRounds ?? 0) * 180,
-      toolRounds: bookingTurn?.toolRounds ?? 0,
+      latencyMs: 320 + completionTokens * 9 + toolRounds * 180,
+      toolRounds,
     };
   }
 }

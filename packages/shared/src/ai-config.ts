@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { BookingModeSchema } from './bookings';
 import { BusinessHoursSchema, TimeOfDaySchema } from './business-hours';
 import { AiLanguageSchema, nonEmptyPatch } from './common';
+import { MESSAGE_DEBOUNCE_MAX_SECONDS, MESSAGE_DEBOUNCE_MIN_SECONDS } from './meta';
 
 export const TONES_OF_VOICE = [
   'friendly_professional',
@@ -89,6 +90,8 @@ export const AiConfigSchema = z.object({
   bookingWebhookUrl: z.string().nullable(),
   /** The signing secret itself is write-only and never returned. */
   hasBookingWebhookSecret: z.boolean(),
+  /** Burst window before one batched omnichannel AI reply (0 = reply immediately). */
+  messageDebounceSeconds: z.number().int(),
   updatedAt: z.string(),
 });
 export type AiConfig = z.infer<typeof AiConfigSchema>;
@@ -146,6 +149,12 @@ export const UpdateAiConfigRequestSchema = nonEmptyPatch(
       })
       .max(256)
       .nullable()
+      .optional(),
+    messageDebounceSeconds: z
+      .number()
+      .int()
+      .min(MESSAGE_DEBOUNCE_MIN_SECONDS, { error: 'Minimum 0 seconds' })
+      .max(MESSAGE_DEBOUNCE_MAX_SECONDS, { error: 'Maximum 30 seconds' })
       .optional(),
   }),
 );

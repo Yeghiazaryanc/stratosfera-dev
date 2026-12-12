@@ -1,54 +1,146 @@
 /**
  * Background worker process: consumes the `knowledge-indexing`,
- * `booking-reminders`, `engagement-jobs` and `outbound-webhooks` BullMQ queues.
+ * `booking-reminders`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`
+ * and `ai-reply-debounce` BullMQ queues.
  *
  *   pnpm --filter @stratosfera/api dev:worker
  */
 import { disconnectPrisma } from '@stratosfera/db';
+import { createBookingDomain } from './composition';
 import { loadWorkerEnv } from './config/env';
 import { createLogger } from './lib/logger';
-import { closeRedis, createBullConnection } from './lib/redis';
+import { closeRedis, createBullConnection, createQueuedRedisClient } from './lib/redis';
 import { createObjectStorage } from './lib/storage/factory';
-import { createEmbeddingProvider } from './modules/ai/provider-factory';
 import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto';
+import { createMediaPreprocessor } from './modules/ai/media-preprocessor';
+import {
+  createEmbeddingProvider,
+  createLlmProvider,
+  createMediaProvider,
+} from './modules/ai/provider-factory';
+import { createReminderScheduler } from './modules/bookings/reminder-queue';
 import {
   createBookingReminderWorker,
   createReminderDispatcher,
 } from './modules/bookings/reminder-worker';
+import { createCalendarProvider } from './modules/calendar/provider-factory';
+import { createAiTurnEngine } from './modules/conversation/ai-turn-engine';
 import { createEngagementDispatcher } from './modules/engagement/engagement-dispatcher';
+import { createEngagementScheduler } from './modules/engagement/engagement-queue';
+import { createEngagementWorker } from './modules/engagement/engagement-worker';
+import { createRedisInboxPublisher } from './modules/inbox/inbox-events';
+import { createKnowledgeIndexingWorker } from './modules/knowledge/indexing-worker';
+import { createAiReplyScheduler } from './modules/meta/ai-reply-queue';
+import {
+  createDebouncedReplyProcessor,
+  createDebouncedReplyWorker,
+} from './modules/meta/debounce-worker';
+import { createRedisDebounceStore } from './modules/meta/debounce-store';
+import {
+  createMetaInboundProcessor,
+  createMetaInboundWorker,
+} from './modules/meta/meta-inbound-worker';
+import { createMetaOutbound } from './modules/meta/meta-outbound';
+import { createMetaProvider } from './modules/meta/provider-factory';
 import { createEmailProvider } from './modules/notifications/email-provider';
 import { createWebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
+import { createOutboundWebhookScheduler } from './modules/webhooks/outbound-webhook-queue';
 import { createOutboundWebhookWorker } from './modules/webhooks/outbound-webhook-worker';
-import { createEngagementWorker } from './modules/engagement/engagement-worker';
-import { createKnowledgeIndexingWorker } from './modules/knowledge/indexing-worker';
 
 const SHUTDOWN_TIMEOUT_MS = 30_000;
 
 const env = loadWorkerEnv();
 const logger = createLogger({ level: env.LOG_LEVEL, service: 'stratosfera-worker' });
 const connection = createBullConnection(env.REDIS_URL, 'worker', logger);
+// Producers (AI booking → reminders / engagement / webhooks; debounce scheduling).
+const producerConnection = createBullConnection(env.REDIS_URL, 'producer', logger);
+// Plain commands: debounce Lua scripts + Inbox Pub/Sub publishing.
+const redis = createQueuedRedisClient(env.REDIS_URL, logger, 'worker-commands');
+
+const now = (): Date => new Date();
 const emailProvider = createEmailProvider(env, logger);
+const storage = createObjectStorage(env, logger);
+const embeddingProvider = createEmbeddingProvider(env, logger);
+const cipher = createTokenCipher(resolveTokenMasterSecret(env));
+const metaProvider = createMetaProvider(env, logger);
+const publisher = createRedisInboxPublisher(redis, logger);
+const debounce = createRedisDebounceStore(redis);
+
+const producers = {
+  reminders: createReminderScheduler({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
+  engagement: createEngagementScheduler({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
+  outboundWebhooks: createOutboundWebhookScheduler({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
+  aiReplies: createAiReplyScheduler({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
+};
+
+const bookingDomain = createBookingDomain({
+  calendarProvider: createCalendarProvider(env, logger),
+  cipher,
+  reminders: producers.reminders,
+  engagement: producers.engagement,
+  outboundWebhooks: producers.outboundWebhooks,
+  emailProvider,
+  webOrigin: env.WEB_ORIGIN,
+  logger,
+  now,
+});
+
+const engine = createAiTurnEngine({
+  llmProvider: createLlmProvider(env, logger),
+  mediaPreprocessor: createMediaPreprocessor(),
+  mediaProvider: createMediaProvider(env, logger),
+  storage,
+  embeddingProvider,
+  bookingService: bookingDomain.bookingService,
+  availabilityService: bookingDomain.availabilityService,
+  waitlistService: bookingDomain.waitlistService,
+  engagement: producers.engagement,
+  logger,
+});
+
+const metaOutbound = createMetaOutbound({
+  metaProvider,
+  cipher,
+  publisher,
+  templates: { reminder: env.META_REMINDER_TEMPLATE_NAME, review: env.META_REVIEW_TEMPLATE_NAME },
+  logger,
+});
 
 const indexing = createKnowledgeIndexingWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
-  storage: createObjectStorage(env, logger),
-  embeddingProvider: createEmbeddingProvider(env, logger),
+  storage,
+  embeddingProvider,
   logger,
 });
 
 const reminders = createBookingReminderWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
-  dispatcher: createReminderDispatcher({ logger, emailProvider }),
+  dispatcher: createReminderDispatcher({ logger, emailProvider, meta: metaOutbound }),
   logger,
 });
 
-// Email now; Phase 4 adds WhatsApp / Instagram delivery behind EngagementDispatcher.
 const engagement = createEngagementWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
-  dispatcher: createEngagementDispatcher({ logger, emailProvider }),
+  dispatcher: createEngagementDispatcher({ logger, emailProvider, meta: metaOutbound }),
   logger,
 });
 
@@ -56,13 +148,50 @@ const webhooks = createOutboundWebhookWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
   deliver: createWebhookDeliverer(),
-  cipher: createTokenCipher(resolveTokenMasterSecret(env)),
+  cipher,
   logger,
 });
 
-for (const w of [indexing.worker, reminders.worker, engagement.worker, webhooks.worker]) {
-  w.on('ready', () => {
-    logger.info({ queue: w.name }, 'worker ready');
+const metaInbound = createMetaInboundWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  processor: createMetaInboundProcessor({
+    metaProvider,
+    cipher,
+    storage,
+    debounce,
+    aiReplies: producers.aiReplies,
+    engagement: producers.engagement,
+    publisher,
+    logger,
+    now,
+  }),
+  logger,
+});
+
+const aiReplies = createDebouncedReplyWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  processor: createDebouncedReplyProcessor({
+    engine,
+    debounce,
+    metaProvider,
+    cipher,
+    storage,
+    publisher,
+    emailProvider,
+    webOrigin: env.WEB_ORIGIN,
+    logger,
+    now,
+  }),
+  logger,
+});
+
+const consumers = [indexing, reminders, engagement, webhooks, metaInbound, aiReplies];
+
+for (const { worker } of consumers) {
+  worker.on('ready', () => {
+    logger.info({ queue: worker.name }, 'worker ready');
   });
 }
 
@@ -81,17 +210,21 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   const failures: unknown[] = [];
   // 1. Stop taking jobs and let active ones finish (worker.close waits for them).
-  const closed = await Promise.allSettled([
-    indexing.close(),
-    reminders.close(),
-    engagement.close(),
-    webhooks.close(),
-  ]);
+  const closed = await Promise.allSettled(consumers.map((c) => c.close()));
   for (const result of closed) {
     if (result.status === 'rejected') failures.push(result.reason);
   }
-  // 2. Release DB pool and Redis.
-  const cleanup = await Promise.allSettled([disconnectPrisma(), closeRedis(connection)]);
+  // 2. Producers, then DB pool and Redis.
+  const producersClosed = await Promise.allSettled(Object.values(producers).map((p) => p.close()));
+  for (const result of producersClosed) {
+    if (result.status === 'rejected') failures.push(result.reason);
+  }
+  const cleanup = await Promise.allSettled([
+    disconnectPrisma(),
+    closeRedis(connection),
+    closeRedis(producerConnection),
+    closeRedis(redis),
+  ]);
   for (const result of cleanup) {
     if (result.status === 'rejected') failures.push(result.reason);
   }

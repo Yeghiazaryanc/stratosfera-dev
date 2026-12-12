@@ -1,6 +1,7 @@
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express, Router } from 'express';
+import { createBookingDomain } from './composition';
 import type { Logger } from './lib/logger';
 import { DEFAULT_RATE_LIMITS, type RateLimitConfig, type RateLimiter } from './lib/rate-limiter';
 import { requireAuth } from './middleware/auth';
@@ -30,12 +31,9 @@ import { createTemplatesRouter } from './modules/templates/templates.routes';
 import { createTemplatesService } from './modules/templates/templates.service';
 import { createWorkspaceRouter } from './modules/workspace/workspace.routes';
 import type { TokenCipher } from './lib/token-crypto';
-import { createAvailabilityService } from './modules/bookings/availability.service';
-import { createBookingService } from './modules/bookings/booking.service';
 import { createBookingsRouter } from './modules/bookings/bookings.routes';
 import type { ReminderScheduler } from './modules/bookings/reminder-queue';
 import { createBookingResourcesRouter } from './modules/bookings/resources.routes';
-import { createCalendarConnectionService } from './modules/calendar/calendar-connection.service';
 import type { CalendarProvider } from './modules/calendar/calendar-provider';
 import { createCalendarRouter } from './modules/calendar/calendar.routes';
 import {
@@ -45,10 +43,21 @@ import {
 } from './modules/calendar/oauth-state';
 import { createHealthRouter, type HealthChecks } from './routes/health';
 import { createWaitlistRouter } from './modules/bookings/waitlist.routes';
-import { createWaitlistService } from './modules/bookings/waitlist.service';
 import type { EmailProvider } from './modules/notifications/email-provider';
 import type { WebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
 import type { OutboundWebhookScheduler } from './modules/webhooks/outbound-webhook-queue';
+import { createChannelsRouter } from './modules/channels/channels.routes';
+import { createChannelsService } from './modules/channels/channels.service';
+import type { InboxEventPublisher } from './modules/inbox/inbox-events';
+import { createInboxRouter } from './modules/inbox/inbox.routes';
+import { createInboxService } from './modules/inbox/inbox.service';
+import type { SseBroker } from './modules/inbox/sse-broker';
+import type { DebounceStore } from './modules/meta/debounce-store';
+import type { MetaInboundQueue } from './modules/meta/meta-inbound-queue';
+import type { MetaProvider } from './modules/meta/meta-provider';
+import type { MetaWebhookSecrets } from './modules/meta/meta-signature';
+import { createMetaWebhookIngestor } from './modules/meta/meta-webhook';
+import { createMetaWebhookRouter } from './modules/meta/meta-webhook.routes';
 
 export interface AppDeps {
   logger: Logger;
@@ -84,6 +93,16 @@ export interface AppDeps {
   webhookDeliverer: WebhookDeliverer;
   /** Transactional email (waitlist manager alerts). */
   emailProvider: EmailProvider;
+  /** WhatsApp Cloud API / Instagram Messaging (Graph or deterministic mock). */
+  metaProvider: MetaProvider;
+  /** App secret (HMAC) + verify token; HKDF-derived in mock mode. */
+  metaWebhookSecrets: MetaWebhookSecrets;
+  metaInboundQueue: MetaInboundQueue;
+  /** Embedded Signup popup config (`null` → manual / mock connect only). */
+  metaEmbeddedSignup: { appId: string; configId: string; graphApiVersion: string } | null;
+  inboxPublisher: InboxEventPublisher;
+  debounceStore: DebounceStore;
+  sseBroker: SseBroker;
   now?: () => Date;
 }
 
@@ -110,6 +129,23 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
   app.use(cookieParser());
+
+  // Meta webhooks parse their own raw body: HMAC must see the exact signed bytes,
+  // so this router is mounted BEFORE the global JSON parser.
+  const metaIngestor = createMetaWebhookIngestor({
+    appSecret: deps.metaWebhookSecrets.appSecret,
+    queue: deps.metaInboundQueue,
+    logger,
+  });
+  app.use(
+    '/api/v1/webhooks/meta',
+    createMetaWebhookRouter({
+      verifyToken: deps.metaWebhookSecrets.verifyToken,
+      ingestor: metaIngestor,
+      logger,
+    }),
+  );
+
   app.use(express.json({ limit: '1mb' }));
 
   app.use(
@@ -133,27 +169,18 @@ export function createApp(deps: AppDeps): Express {
     logger,
   });
 
-  const calendarService = createCalendarConnectionService({
-    provider: deps.calendarProvider,
-    cipher: deps.tokenCipher,
-    logger,
-    now,
-  });
-  const availabilityService = createAvailabilityService({ calendarService, logger, now });
-  const bookingService = createBookingService({
-    calendarService,
-    calendarProvider: deps.calendarProvider,
-    reminders: deps.reminderScheduler,
-    engagement: deps.engagementScheduler,
-    outboundWebhooks: deps.outboundWebhookScheduler,
-    logger,
-    now,
-  });
-  const waitlistService = createWaitlistService({
-    emailProvider: deps.emailProvider,
-    webOrigin: deps.webOrigin,
-    logger,
-  });
+  const { calendarService, availabilityService, bookingService, waitlistService } =
+    createBookingDomain({
+      calendarProvider: deps.calendarProvider,
+      cipher: deps.tokenCipher,
+      reminders: deps.reminderScheduler,
+      engagement: deps.engagementScheduler,
+      outboundWebhooks: deps.outboundWebhookScheduler,
+      emailProvider: deps.emailProvider,
+      webOrigin: deps.webOrigin,
+      logger,
+      now,
+    });
 
   const sandboxService = createSandboxService({
     llmProvider: deps.llmProvider,
@@ -165,6 +192,28 @@ export function createApp(deps: AppDeps): Express {
     bookingService,
     availabilityService,
     waitlistService,
+    logger,
+    now,
+  });
+
+  const channelsService = createChannelsService({
+    metaProvider: deps.metaProvider,
+    cipher: deps.tokenCipher,
+    calendarService,
+    publisher: deps.inboxPublisher,
+    ingestor: metaIngestor,
+    webhookSecret: deps.metaWebhookSecrets.appSecret,
+    embeddedSignup: deps.metaEmbeddedSignup,
+    logger,
+    now,
+  });
+  const inboxService = createInboxService({
+    metaProvider: deps.metaProvider,
+    cipher: deps.tokenCipher,
+    storage: deps.objectStorage,
+    debounce: deps.debounceStore,
+    engagement: deps.engagementScheduler,
+    publisher: deps.inboxPublisher,
     logger,
     now,
   });
@@ -255,6 +304,26 @@ export function createApp(deps: AppDeps): Express {
       stateStore: deps.oauthStateStore,
       webOrigin: deps.webOrigin,
       logger,
+    }),
+  );
+  v1.use(
+    '/channels',
+    createChannelsRouter({
+      authenticate,
+      channelsService,
+      metaMode: deps.metaProvider.mode,
+      rateLimiter: deps.rateLimiter,
+      simulateRateLimit: rateLimits.metaSimulate,
+    }),
+  );
+  v1.use(
+    '/inbox',
+    createInboxRouter({
+      authenticate,
+      inboxService,
+      sseBroker: deps.sseBroker,
+      rateLimiter: deps.rateLimiter,
+      sendRateLimit: rateLimits.inboxSend,
     }),
   );
   app.use('/api/v1', v1);

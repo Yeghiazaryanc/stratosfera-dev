@@ -25,6 +25,8 @@ export interface PromptInput {
   knowledgeChunks: readonly KnowledgeSnippet[];
   /** Present when booking tools are enabled for the turn. */
   booking?: BookingChatContext;
+  /** Omnichannel turns expose `request_human_handoff` (never the sandbox). */
+  humanHandoffAvailable?: boolean;
 }
 
 const MODE_HINT: Readonly<Record<BookingChatContext['bookingMode'], string>> = {
@@ -124,6 +126,11 @@ export function buildSystemPrompt(input: PromptInput): string {
     input.booking === undefined
       ? 'BOOKING: You cannot create bookings yet. Collect the desired service, date and time, and say an administrator will confirm.'
       : formatBookingRules(input.booking, input.timezone),
+    ...(input.humanHandoffAvailable === true
+      ? [
+          'HUMAN HANDOFF: if the customer explicitly asks for a human, a manager, an administrator or an operator, or is clearly upset and asks to complain, call request_human_handoff once with a short reason. Then tell the customer, in their language, that a team member will reply here shortly. Do not call it for ordinary questions you can answer.',
+        ]
+      : []),
     input.fallbackMessage === null
       ? 'If you cannot help, say a team member will follow up shortly.'
       : `If you cannot help, reply with this message (translated to the customer's language): "${input.fallbackMessage}"`,

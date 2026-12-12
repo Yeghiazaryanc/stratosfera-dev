@@ -1,0 +1,125 @@
+import { randomUUID } from 'node:crypto';
+import { AppError } from '@stratosfera/shared';
+import { describe, expect, it, vi } from 'vitest';
+import { createLogger } from '../lib/logger';
+import { sseTenantChannel } from '../modules/inbox/inbox-events';
+import { type SseSink, createSseBroker } from '../modules/inbox/sse-broker';
+import { createFakePubSub } from './helpers/test-app';
+
+const logger = createLogger({ level: 'silent' });
+
+function sink(): SseSink & { chunks: string[]; ended: boolean } {
+  const state = { chunks: [] as string[], ended: false };
+  return {
+    get chunks() {
+      return state.chunks;
+    },
+    get ended() {
+      return state.ended;
+    },
+    write(chunk: string) {
+      state.chunks.push(chunk);
+      return true;
+    },
+    end() {
+      state.ended = true;
+    },
+  };
+}
+
+function event(conversationId: string | null = randomUUID()) {
+  return JSON.stringify({ type: 'message.created', conversationId, at: new Date().toISOString() });
+}
+
+describe('SSE broker', () => {
+  it('fans out only to streams of the published tenant (one subscription per tenant)', () => {
+    const pubsub = createFakePubSub();
+    const broker = createSseBroker({ subscriber: pubsub, logger });
+    const tenantA = randomUUID();
+    const tenantB = randomUUID();
+    const a1 = sink();
+    const a2 = sink();
+    const b1 = sink();
+    broker.register({ tenantId: tenantA, userId: 'u1' }, a1);
+    broker.register({ tenantId: tenantA, userId: 'u2' }, a2);
+    broker.register({ tenantId: tenantB, userId: 'u3' }, b1);
+    expect(pubsub.channels).toEqual(
+      new Set([sseTenantChannel(tenantA), sseTenantChannel(tenantB)]),
+    );
+
+    const conversationId = randomUUID();
+    pubsub.publish(sseTenantChannel(tenantA), event(conversationId));
+    expect(a1.chunks).toHaveLength(1);
+    expect(a2.chunks).toHaveLength(1);
+    expect(b1.chunks).toHaveLength(0);
+    const frame = a1.chunks[0] ?? '';
+    expect(frame.startsWith('event: message.created\ndata: ')).toBe(true);
+    expect(frame.endsWith('\n\n')).toBe(true);
+    expect(JSON.parse(frame.slice(frame.indexOf('data: ') + 6))).toMatchObject({
+      type: 'message.created',
+      conversationId,
+    });
+  });
+
+  it('drops malformed / non-schema events instead of forwarding them', () => {
+    const pubsub = createFakePubSub();
+    const broker = createSseBroker({ subscriber: pubsub, logger });
+    const tenantId = randomUUID();
+    const s = sink();
+    broker.register({ tenantId, userId: 'u1' }, s);
+    pubsub.publish(sseTenantChannel(tenantId), 'not json');
+    pubsub.publish(sseTenantChannel(tenantId), JSON.stringify({ type: 'x', phone: '+374' }));
+    expect(s.chunks).toHaveLength(0);
+  });
+
+  it('caps open streams per user (RATE_LIMITED) and frees a slot on detach', () => {
+    const broker = createSseBroker({ subscriber: createFakePubSub(), logger, maxPerUser: 2 });
+    const auth = { tenantId: randomUUID(), userId: 'u1' };
+    const detach1 = broker.register(auth, sink());
+    broker.register(auth, sink());
+    let error: unknown;
+    try {
+      broker.register(auth, sink());
+    } catch (err: unknown) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(AppError);
+    expect(error).toMatchObject({ code: 'RATE_LIMITED' });
+    detach1();
+    expect(() => broker.register(auth, sink())).not.toThrow();
+  });
+
+  it('unsubscribes a tenant when its last stream closes', () => {
+    const pubsub = createFakePubSub();
+    const broker = createSseBroker({ subscriber: pubsub, logger });
+    const tenantId = randomUUID();
+    const d1 = broker.register({ tenantId, userId: 'u1' }, sink());
+    const d2 = broker.register({ tenantId, userId: 'u2' }, sink());
+    d1();
+    expect(pubsub.channels.has(sseTenantChannel(tenantId))).toBe(true);
+    d2();
+    d2(); // idempotent
+    expect(pubsub.channels.has(sseTenantChannel(tenantId))).toBe(false);
+    expect(broker.stats()).toEqual({ tenants: 0, clients: 0 });
+  });
+
+  it('sends keepalive comments and ends every stream on closeAll', async () => {
+    vi.useFakeTimers();
+    try {
+      const pubsub = createFakePubSub();
+      const broker = createSseBroker({ subscriber: pubsub, logger, keepaliveMs: 1_000 });
+      const s = sink();
+      broker.register({ tenantId: randomUUID(), userId: 'u1' }, s);
+      vi.advanceTimersByTime(2_100);
+      expect(s.chunks.filter((c) => c === ': keepalive\n\n')).toHaveLength(2);
+      await broker.closeAll();
+      expect(s.ended).toBe(true);
+      expect(pubsub.channels.size).toBe(0);
+      expect(() => broker.register({ tenantId: randomUUID(), userId: 'u2' }, sink())).toThrow(
+        AppError,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

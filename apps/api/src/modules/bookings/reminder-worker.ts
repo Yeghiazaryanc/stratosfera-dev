@@ -13,7 +13,8 @@ import type { Redis } from 'ioredis';
 import type { Logger } from '../../lib/logger';
 import { messageLocale } from '../ai/language';
 import { reminderEmail } from '../notifications/email-messages';
-import { type EmailProvider, prefersEmailDelivery } from '../notifications/email-provider';
+import { type EmailProvider, emailTarget } from '../notifications/email-provider';
+import type { MetaOutbound } from '../meta/meta-outbound';
 import { writeAudit } from '../shared/audit';
 
 export interface ReminderMessage {
@@ -35,8 +36,9 @@ export interface ReminderMessage {
 
 /**
  * Delivery seam for reminders. Always called strictly OUTSIDE any DB
- * transaction. Sprint 2C delivers by email when the contact has one, else
- * logs + audits; Phase 4 plugs in WhatsApp / Instagram template messaging.
+ * transaction. WhatsApp / Instagram contacts get a Meta message (freeform in
+ * the 24h window, a WhatsApp Utility template outside it); otherwise email
+ * when the contact has one, else log + audit.
  */
 export interface ReminderDispatcher {
   dispatch(message: ReminderMessage): Promise<void>;
@@ -49,21 +51,44 @@ export function createLoggingReminderDispatcher(logger: Logger): ReminderDispatc
 export function createReminderDispatcher(deps: {
   logger: Logger;
   emailProvider?: EmailProvider;
+  meta?: MetaOutbound;
 }): ReminderDispatcher {
-  const { logger, emailProvider } = deps;
+  const { logger, emailProvider, meta } = deps;
   return {
     async dispatch(message) {
-      let delivery: 'email' | 'log' = 'log';
-      if (emailProvider !== undefined && prefersEmailDelivery(message.email, message.channelType)) {
-        // Outside any TX; a failure throws so BullMQ retries the reminder.
-        const email = reminderEmail(message.locale, message.kind, {
-          businessName: message.businessName,
-          serviceName: message.serviceName,
-          localDate: toLocalDate(message.startAt, message.timezone),
-          localTime: toLocalTime(message.startAt, message.timezone),
-          businessAddress: message.businessAddress,
+      let delivery = 'log';
+      const localDate = toLocalDate(message.startAt, message.timezone);
+      const localTime = toLocalTime(message.startAt, message.timezone);
+      const email = reminderEmail(message.locale, message.kind, {
+        businessName: message.businessName,
+        serviceName: message.serviceName,
+        localDate,
+        localTime,
+        businessAddress: message.businessAddress,
+      });
+      let metaFallback = false;
+      if (
+        meta !== undefined &&
+        (message.channelType === 'WHATSAPP' || message.channelType === 'INSTAGRAM')
+      ) {
+        // Outside any TX; a retryable failure throws so BullMQ retries the reminder.
+        const result = await meta.deliver({
+          tenantId: message.tenantId,
+          contactId: message.contactId,
+          channelType: message.channelType,
+          kind: 'reminder',
+          text: email.text,
+          templateParams: [message.businessName, message.serviceName ?? '—', localDate, localTime],
+          locale: message.locale,
+          correlationId: message.correlationId,
         });
-        await emailProvider.send({ to: message.email, ...email });
+        if (result.delivery === 'fallback') metaFallback = true;
+        else delivery = result.delivery;
+      }
+      const emailTo = emailTarget(message.email, message.channelType, metaFallback);
+      if (delivery === 'log' && emailProvider !== undefined && emailTo !== null) {
+        // Outside any TX; a failure throws so BullMQ retries the reminder.
+        await emailProvider.send({ to: emailTo, ...email });
         delivery = 'email';
       }
       await withTenantContext(message.tenantId, (tx) =>

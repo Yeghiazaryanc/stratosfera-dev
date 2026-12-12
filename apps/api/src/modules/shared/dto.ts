@@ -57,6 +57,7 @@ export function toAiConfigDto(row: AiConfigRow): AiConfig {
     depositPaymentUrl: row.depositPaymentUrl,
     bookingWebhookUrl: row.bookingWebhookUrl,
     hasBookingWebhookSecret: row.bookingWebhookSecretEnc !== null,
+    messageDebounceSeconds: row.messageDebounceSeconds,
     updatedAt: row.updatedAt.toISOString(),
   });
 }

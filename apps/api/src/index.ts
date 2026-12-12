@@ -4,7 +4,13 @@ import { createApp } from './app';
 import { loadApiEnv } from './config/env';
 import { createLogger, type Logger } from './lib/logger';
 import { createRedisRateLimiter } from './lib/rate-limiter';
-import { closeRedis, createBullConnection, createRedisClient, pingRedis } from './lib/redis';
+import {
+  closeRedis,
+  createBullConnection,
+  createRedisClient,
+  createRedisSubscriber,
+  pingRedis,
+} from './lib/redis';
 import { createObjectStorage } from './lib/storage/factory';
 import { createMediaPreprocessor } from './modules/ai/media-preprocessor';
 import {
@@ -22,6 +28,12 @@ import { createCalendarProvider } from './modules/calendar/provider-factory';
 import { createEmailProvider } from './modules/notifications/email-provider';
 import { createWebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
 import { createOutboundWebhookScheduler } from './modules/webhooks/outbound-webhook-queue';
+import { createRedisInboxPublisher } from './modules/inbox/inbox-events';
+import { createRedisPubSubSubscriber, createSseBroker } from './modules/inbox/sse-broker';
+import { createRedisDebounceStore } from './modules/meta/debounce-store';
+import { createMetaInboundQueue } from './modules/meta/meta-inbound-queue';
+import { resolveMetaWebhookSecrets } from './modules/meta/meta-signature';
+import { createMetaProvider } from './modules/meta/provider-factory';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -54,6 +66,21 @@ const outboundWebhookScheduler = createOutboundWebhookScheduler({
   logger,
 });
 
+const metaInboundQueue = createMetaInboundQueue({
+  connection: queueConnection,
+  prefix: env.BULLMQ_PREFIX,
+  logger,
+});
+
+const metaProvider = createMetaProvider(env, logger);
+
+// One shared Pub/Sub subscriber per API process feeds every SSE stream.
+const sseSubscriber = createRedisSubscriber(env.REDIS_URL, logger);
+const sseBroker = createSseBroker({
+  subscriber: createRedisPubSubSubscriber(sseSubscriber),
+  logger,
+});
+
 const app = createApp({
   logger,
   checks: {
@@ -79,6 +106,22 @@ const app = createApp({
   outboundWebhookScheduler,
   webhookDeliverer: createWebhookDeliverer(),
   emailProvider: createEmailProvider(env, logger),
+  metaProvider,
+  metaWebhookSecrets: resolveMetaWebhookSecrets(env),
+  metaInboundQueue,
+  metaEmbeddedSignup:
+    metaProvider.mode === 'graph' &&
+    env.META_APP_ID !== undefined &&
+    env.META_WHATSAPP_EMBEDDED_CONFIG_ID !== undefined
+      ? {
+          appId: env.META_APP_ID,
+          configId: env.META_WHATSAPP_EMBEDDED_CONFIG_ID,
+          graphApiVersion: env.META_GRAPH_API_VERSION,
+        }
+      : null,
+  inboxPublisher: createRedisInboxPublisher(redis, logger),
+  debounceStore: createRedisDebounceStore(redis),
+  sseBroker,
 });
 
 const server: Server = app.listen(env.PORT, () => {
@@ -115,6 +158,12 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
   forceExit.unref();
 
   const failures: unknown[] = [];
+  // 0. End long-lived SSE streams first, or server.close() would wait on them.
+  try {
+    await sseBroker.closeAll();
+  } catch (err: unknown) {
+    failures.push(err);
+  }
   // 1. Stop accepting connections and drain in-flight requests.
   try {
     await closeServer(server);
@@ -129,8 +178,10 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
       reminderScheduler.close(),
       engagementScheduler.close(),
       outboundWebhookScheduler.close(),
+      metaInboundQueue.close(),
     ]).then(() => closeRedis(queueConnection)),
     closeRedis(redis),
+    closeRedis(sseSubscriber),
   ]);
   for (const result of cleanup) {
     if (result.status === 'rejected') failures.push(result.reason);
