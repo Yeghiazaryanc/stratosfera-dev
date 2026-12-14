@@ -59,7 +59,7 @@
 
 /* ---- Light (default): Stratosfera Emerald / Teal ---- */
 :root {
-  color-scheme: light;
+  color-scheme: light only;
   --radius: 0.625rem;
   --background: #f8fafc;
   --foreground: #0f172a;
@@ -106,7 +106,7 @@
 
 /* ---- Dark ---- */
 .dark {
-  color-scheme: dark;
+  color-scheme: dark only;
   --background: #0b1120;
   --foreground: #f8fafc;
   --card: #111827;
