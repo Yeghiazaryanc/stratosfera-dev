@@ -49,6 +49,7 @@ export function Providers({
       attribute="class"
       defaultTheme="light"
       enableSystem
+      enableColorScheme={false}
       storageKey="stratosfera-theme"
       disableTransitionOnChange
     >

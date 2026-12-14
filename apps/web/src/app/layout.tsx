@@ -9,7 +9,6 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
-  colorScheme: 'light',
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#f8fafc' },
     { media: '(prefers-color-scheme: dark)', color: '#0b1120' },
@@ -25,6 +24,9 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   const locale = await getServerLocale();
   return (
     <html lang={locale} dir={getLocaleDirection(locale)} suppressHydrationWarning>
+      <head>
+        <meta name="color-scheme" content="only light" />
+      </head>
       <body className="min-h-dvh overflow-x-hidden font-sans antialiased">
         <Providers initialLocale={locale}>{children}</Providers>
       </body>
