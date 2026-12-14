@@ -7,55 +7,60 @@ const n = (value: number): string => new Intl.NumberFormat('en-US').format(value
 export const legalEn: LegalDocuments = {
   privacy: {
     title: 'Privacy Policy',
-    intro: `This Privacy Policy explains how ${L.companyName} (“we”, “us”) collects, uses and protects personal data when businesses use the ${L.productName} AI administrator platform at ${L.domain} and when their customers message those businesses through connected channels.`,
+    intro: `This Privacy Policy explains how ${L.companyName} (${L.domain}, hereinafter referred to as “We”, “Us”, or “Platform”) collects, uses, and protects the personal data of our users and their customers.`,
     sections: [
       {
-        id: 'roles',
-        title: '1. Who is responsible for your data',
-        paragraphs: [
-          `For account data (the people who sign up and manage a workspace), ${L.companyName} is the data controller.`,
-          `For conversation data of our business customers’ own clients (messages, names, booking details), the business is the controller and ${L.companyName} acts as a data processor on its documented instructions.`,
-        ],
-      },
-      {
-        id: 'data-collected',
-        title: '2. Data we collect',
-        paragraphs: ['Depending on how the service is used, we process:'],
+        id: 'information-we-collect',
+        title: '1. Information We Collect',
+        paragraphs: [],
         bullets: [
-          'Account data: name, work email, hashed password, workspace name, role and settings.',
-          'Business content: services, prices, working hours, AI instructions and uploaded knowledge-base documents.',
-          'Conversation data from connected channels: messages, attachments, sender display name and channel identifiers, booking details.',
-          'Calendar data: free/busy availability and the events our service creates in a connected Google Calendar.',
-          'Technical data: IP address, browser user agent, correlation IDs and security logs.',
-          'Billing data: plan and subscription status (payment card details are handled by Paddle and never reach our servers).',
+          {
+            term: 'Business Account Information',
+            text: 'Name, email address, company name, and billing information (processed exclusively through our Merchant of Record, Paddle.com; we do not store credit card details).',
+          },
+          {
+            term: 'Business Knowledge Base',
+            text: 'Service lists, pricing, working hours, and website content provided by the business to train their AI assistant.',
+          },
+          {
+            term: 'Customer Interaction Data',
+            text: 'Messages, voice notes, and images sent via Instagram Direct and WhatsApp Business, as well as contact details (name, phone number, or email) voluntarily provided by customers for appointment booking.',
+          },
         ],
       },
       {
         id: 'purposes',
-        title: '3. How we use data',
-        paragraphs: [
-          'We use personal data only to provide, secure and improve the service: generating AI replies for the business, booking appointments, showing analytics to the business, preventing abuse, and complying with law.',
-          'We do not sell personal data and we do not use our customers’ or their clients’ data to train general-purpose AI models.',
+        title: '2. How We Use Information',
+        paragraphs: [],
+        bullets: [
+          'To provide and operate our 24/7 AI sales and booking assistant.',
+          'To schedule, reschedule, or cancel appointments via Google Calendar.',
+          'To send automated booking reminders and post-visit review requests.',
+          'To improve platform performance and provide customer support.',
         ],
       },
       {
-        id: 'isolation',
-        title: '4. Multi-tenant isolation & encryption',
-        paragraphs: [
-          'Every workspace is logically isolated: database row-level security restricts each query to a single workspace, and the application connects with a role that cannot bypass these rules.',
-        ],
+        id: 'data-protection',
+        title: '3. Data Protection & Isolation',
+        paragraphs: [],
         bullets: [
-          'Data is encrypted in transit (TLS) and at rest by our hosting provider.',
-          'OAuth tokens and API secrets for connected channels are additionally encrypted with AES-256-GCM before they are stored.',
-          'Passwords are stored only as salted hashes; session cookies are HttpOnly and Secure.',
-          'Access by our staff is limited to what is needed for support and security, and is logged.',
+          'All business data is strictly isolated using a multi-tenant database architecture with Row-Level Security (RLS) and protected via SSL encryption.',
+          'We never sell, rent, or share your data or your customers’ data with third parties for advertising purposes.',
+          'Message processing relies on official API providers (OpenAI, Meta, Google) adhering to strict international data protection standards (GDPR).',
+        ],
+      },
+      {
+        id: 'gdpr-rights',
+        title: '4. Your Rights & Contact',
+        paragraphs: [
+          `Users may request access to, correction of, or deletion of their account and all associated data at any time by contacting ${L.contactEmail}.`,
         ],
       },
       {
         id: 'google-limited-use',
-        title: '5. Google API Services — Limited Use disclosure',
+        title: '5. Google API Services — Limited Use Disclosure',
         paragraphs: [
-          `When a business connects Google Calendar, ${L.productName} requests access only to the calendars it needs to check availability and create, update or cancel appointments booked through the service.`,
+          `When a business connects Google Calendar, ${L.productName} requests access only to the calendars it needs to check availability and create, update or cancel appointments booked through the Platform.`,
           `${L.productName}’s use and transfer to any other app of information received from Google APIs will adhere to the Google API Services User Data Policy, including the Limited Use requirements.`,
         ],
         bullets: [
@@ -70,198 +75,113 @@ export const legalEn: LegalDocuments = {
       },
       {
         id: 'meta-data-deletion',
-        title: '6. Meta (Instagram & WhatsApp) data processing & data deletion',
+        title: '6. Meta (Instagram & WhatsApp) Data Processing & Deletion',
         paragraphs: [
           'When a business connects Instagram Direct or WhatsApp Business, we receive the messages its customers send to that business account, together with the sender’s profile name and identifier, through the official Meta Platform APIs. We use this data only to reply on behalf of that business and to show the conversation in its inbox.',
           'To request deletion of your data processed through Instagram or WhatsApp:',
         ],
         bullets: [
-          `Email ${L.privacyEmail} with the subject “Data deletion request” and include your Instagram username or WhatsApp phone number and the name of the business you contacted.`,
+          `Email ${L.contactEmail} with the subject “Data deletion request” and include your Instagram username or WhatsApp phone number and the name of the business you contacted.`,
           'Alternatively, remove the app in Instagram (Settings → Security → Apps and websites) — we then delete the access tokens and data associated with that connection.',
           `We confirm receipt, verify the request and delete the related messages, contact profile and tokens within ${String(L.deletionDays)} days, unless we must keep specific records by law. You will receive a confirmation code you can use to check the status.`,
-        ],
-        after: [
-          'Businesses can also delete individual conversations, or their entire workspace, at any time.',
         ],
       },
       {
         id: 'subprocessors',
-        title: '7. Subprocessors',
+        title: '7. Service Providers',
         paragraphs: [
           'We rely on carefully selected providers bound by data processing agreements:',
         ],
         bullets: [
-          'OpenAI — generates AI replies and text embeddings (API data is not used to train OpenAI models).',
-          'Cloud hosting & storage providers — run our servers, PostgreSQL database, Redis queue and encrypted file storage.',
-          'Paddle — merchant of record for subscriptions, payments, invoicing and taxes.',
-          'Resend — sends transactional emails such as account notifications.',
-          'Meta and Google — only when a business connects their channels or calendar.',
-        ],
-        after: [
-          'We will update this list before adding a new subprocessor that processes personal data.',
-        ],
-      },
-      {
-        id: 'transfers',
-        title: '8. International transfers',
-        paragraphs: [
-          'Some providers process data outside your country. Where required, we rely on appropriate safeguards such as the European Commission’s Standard Contractual Clauses.',
+          {
+            term: 'OpenAI',
+            text: 'generates AI replies and text embeddings (API data is not used to train OpenAI models).',
+          },
+          {
+            term: 'Meta and Google',
+            text: 'only when a business connects its channels or calendar.',
+          },
+          {
+            term: 'Paddle',
+            text: 'Merchant of Record for subscriptions, payments, invoicing and taxes.',
+          },
+          { term: 'Resend', text: 'sends transactional emails such as account notifications.' },
+          {
+            term: 'Cloud hosting',
+            text: 'runs our servers, database, queues and encrypted file storage.',
+          },
         ],
       },
       {
         id: 'retention',
-        title: '9. Data retention',
+        title: '8. Data Retention',
+        paragraphs: [],
         bullets: [
           'Account and business content: for as long as the workspace is active.',
           'Conversations: until the business deletes them or closes the workspace.',
-          'Test-chat (sandbox) sessions: until reset or deleted by the business.',
           `After workspace closure: deleted or anonymised within ${String(L.deletionDays)} days, except backups, which roll off within 35 days, and records we must keep by law (e.g. invoices).`,
           'Security logs: up to 12 months.',
-        ],
-        paragraphs: [],
-      },
-      {
-        id: 'gdpr-rights',
-        title: '10. Your rights (GDPR)',
-        paragraphs: ['Subject to applicable law, you have the right to:'],
-        bullets: [
-          'access the personal data we hold about you;',
-          'rectify inaccurate data;',
-          'erase your data (“right to be forgotten”);',
-          'restrict or object to processing;',
-          'receive your data in a portable format;',
-          'withdraw consent at any time, without affecting earlier processing;',
-          'lodge a complaint with your local data protection authority.',
-        ],
-        after: [
-          `To exercise these rights, contact ${L.privacyEmail}. If your data was collected by a business using ${L.productName}, we will forward your request to that business and assist it in responding. We answer within 30 days.`,
-        ],
-      },
-      {
-        id: 'children',
-        title: '11. Children',
-        paragraphs: [
-          'The platform is intended for businesses and is not directed at children under 16. Businesses must not use it to knowingly collect children’s data without a valid legal basis.',
-        ],
-      },
-      {
-        id: 'changes',
-        title: '12. Changes to this policy',
-        paragraphs: [
-          'We may update this policy. Material changes will be announced in the app or by email before they take effect. The date at the top shows the latest revision.',
-        ],
-      },
-      {
-        id: 'contact',
-        title: '13. Contact',
-        paragraphs: [
-          `Privacy questions and requests: ${L.privacyEmail}. General support: ${L.supportEmail}.`,
         ],
       },
     ],
   },
   terms: {
     title: 'Terms of Service',
-    intro: `These Terms govern your access to and use of ${L.productName} at ${L.domain}. By creating a workspace or using the service you agree to them on behalf of yourself and the business you represent.`,
+    intro: `Welcome to ${L.productName} (${L.domain}). By registering for an account or using our platform, you agree to be bound by these Terms of Service.`,
     sections: [
       {
         id: 'service',
-        title: '1. The service',
+        title: '1. Service Description',
         paragraphs: [
-          `${L.productName} is an AI administrator for service businesses. It answers customer messages on connected channels (such as Instagram Direct and WhatsApp Business), uses your services, prices and knowledge base to respond, books appointments in a connected calendar, and provides an inbox with human takeover, a live test chat and analytics. Features are released in phases and may differ between plans.`,
-        ],
-      },
-      {
-        id: 'accounts',
-        title: '2. Accounts & workspace responsibility',
-        bullets: [
-          'You must provide accurate information and keep your credentials confidential.',
-          'You are responsible for all activity in your workspace and for the roles (Owner, Admin, Agent) you assign to team members.',
-          'You are responsible for the accuracy of the prices, hours, policies and documents you give the AI.',
-          'You must have the right to connect each channel and calendar, and to process your customers’ data, including any notices or consents required by law.',
-        ],
-        paragraphs: [],
-      },
-      {
-        id: 'plans',
-        title: '3. Plans & fair-use limits',
-        paragraphs: ['Each plan includes a monthly allowance of AI replies:'],
-        bullets: [
-          `Starter — $${String(PLAN_TIERS.STARTER.priceUsd)}/month: ${n(PLAN_TIERS.STARTER.aiRepliesPerMonth)} AI replies, Instagram Direct, 1 calendar.`,
-          `Pro — $${String(PLAN_TIERS.PRO.priceUsd)}/month: ${n(PLAN_TIERS.PRO.aiRepliesPerMonth)} AI replies, Instagram + WhatsApp, voice-note transcription, 1 calendar.`,
-          `Business VIP — $${String(PLAN_TIERS.BUSINESS_VIP.priceUsd)}/month: ${n(PLAN_TIERS.BUSINESS_VIP.aiRepliesPerMonth)} AI replies and ${n(PLAN_TIERS.BUSINESS_VIP.voiceRepliesPerMonth)} AI voice replies, Instagram + WhatsApp, multiple calendars.`,
-        ],
-        after: [
-          'Allowances reset each billing month and do not roll over. If you consistently exceed your allowance we will contact you to upgrade; we may temporarily pause AI replies (your inbox keeps working) rather than charge unexpected overage fees. Test-chat (sandbox) replies do not count towards the allowance.',
+          `${L.productName} provides a 24/7 AI-powered sales and appointment booking software-as-a-service (SaaS) platform for service businesses across Instagram Direct and WhatsApp Business.`,
         ],
       },
       {
         id: 'billing',
-        title: `4. ${String(TRIAL_DAYS)}-day free trial, billing via Paddle & refunds`,
-        bullets: [
-          `New workspaces get a ${String(TRIAL_DAYS)}-day free trial. If you cancel before the trial ends you are not charged.`,
-          'Our order process is conducted by our online reseller Paddle.com. Paddle is the Merchant of Record for all our orders and handles payments, invoicing, sales tax/VAT, and billing support.',
-          'Subscriptions renew automatically each month until cancelled. You can cancel at any time; access continues until the end of the paid period.',
-          'If you are not satisfied with your first paid month, you may request a full refund within 14 days of that charge. Other refunds are handled under Paddle’s Buyer Terms and applicable consumer law.',
-          'We will give at least 30 days’ notice of price changes for existing subscriptions.',
-        ],
+        title: '2. Subscriptions, Free Trial & Billing',
         paragraphs: [],
-      },
-      {
-        id: 'ai-disclaimer',
-        title: '5. AI output disclaimer',
-        paragraphs: [
-          'AI replies are generated automatically and may occasionally be inaccurate or incomplete. The AI is instructed to rely only on your catalog and knowledge base, but you remain responsible for reviewing your configuration and for commitments made to your customers. The service does not provide medical, legal or financial advice, and you must not configure it to do so.',
-        ],
-      },
-      {
-        id: 'acceptable-use',
-        title: '6. Acceptable use',
-        paragraphs: ['You must not use the service to:'],
         bullets: [
-          'send spam, unsolicited bulk messages or messages that breach Meta’s or WhatsApp’s policies;',
-          'deceive customers into believing they are talking to a human when asked directly;',
-          'process unlawful, harmful, discriminatory or infringing content;',
-          'attempt to access other workspaces, probe or disrupt the platform, or reverse-engineer it;',
-          'resell the service without our written permission.',
-        ],
-        after: [
-          'We may suspend workspaces that violate these rules, with notice where practicable.',
+          {
+            term: 'Free Trial',
+            text: `New accounts include a ${String(TRIAL_DAYS)}-day free trial. You may cancel your subscription at any time before the trial ends to avoid being charged.`,
+          },
+          {
+            term: 'Paid Plans',
+            text: 'Subscriptions are billed monthly via our Merchant of Record, Paddle.com, according to your selected plan (Starter, Pro, or Business VIP).',
+          },
+          {
+            term: 'Usage Limits',
+            text: `Each plan includes a monthly allocation of AI responses (Starter: ${n(PLAN_TIERS.STARTER.aiRepliesPerMonth)}, Pro: ${n(PLAN_TIERS.PRO.aiRepliesPerMonth)}, Business VIP: ${n(PLAN_TIERS.BUSINESS_VIP.aiRepliesPerMonth)}). Notifications are sent at 80% and 100% usage.`,
+          },
         ],
       },
       {
-        id: 'ip',
-        title: '7. Intellectual property',
+        id: 'cancellation-refunds',
+        title: '3. Subscription Cancellation & Refunds',
         paragraphs: [
-          `You keep all rights to your content and your customers’ data. You grant us a limited licence to process it solely to provide the service. ${L.companyName} owns the platform, software, templates and brand; you receive a non-exclusive, non-transferable right to use them during your subscription.`,
+          'You may cancel your subscription at any time to stop future billing while retaining access until the end of the current billing cycle. Because digital access, server infrastructure, and AI processing resources are provisioned immediately upon activation, partial-period or unused-allocation refunds are not issued except where required by applicable consumer law or Paddle’s Buyer Terms.',
+        ],
+      },
+      {
+        id: 'responsibilities',
+        title: '4. User Responsibilities',
+        paragraphs: [],
+        bullets: [
+          'You are responsible for the accuracy of the pricing, policies, and service information uploaded to your AI Knowledge Base.',
+          'You agree to use the platform in compliance with Meta (Instagram/WhatsApp) policies and anti-spam regulations.',
         ],
       },
       {
         id: 'liability',
-        title: '8. Limitation of liability',
+        title: '5. Limitation of Liability',
         paragraphs: [
-          `To the extent permitted by law, ${L.companyName} is not liable for indirect, incidental or consequential damages, lost profits or lost bookings, and our total liability for any claim is limited to the amounts you paid in the 12 months before the claim. Nothing in these Terms limits liability that cannot be limited by law.`,
-          'The service is provided “as is”. Third-party channels and calendars (Meta, Google) may change or become unavailable outside our control.',
-        ],
-      },
-      {
-        id: 'termination',
-        title: '9. Termination',
-        paragraphs: [
-          `You may close your workspace at any time. We may terminate for material breach. After closure your data is deleted as described in our Privacy Policy.`,
-        ],
-      },
-      {
-        id: 'changes',
-        title: '10. Changes',
-        paragraphs: [
-          'We may update these Terms. Material changes will be announced at least 30 days in advance; continuing to use the service after they take effect means you accept them.',
+          `${L.productName} is provided “as is.” While we strive for 99.9% uptime and accurate AI responses, we are not liable for indirect business losses, missed appointments due to third-party API outages (Meta, Google, OpenAI), or incorrect data provided by the user.`,
         ],
       },
       {
         id: 'contact',
-        title: '11. Contact',
-        paragraphs: [`Questions about these Terms: ${L.supportEmail}.`],
+        title: '6. Contact',
+        paragraphs: [`For any questions regarding these Terms, contact us at ${L.contactEmail}.`],
       },
     ],
   },

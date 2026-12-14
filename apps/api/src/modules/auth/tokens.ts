@@ -56,12 +56,22 @@ export async function verifyAccessToken(
   }
 }
 
-export function generateRefreshToken(): string {
+/** 32 cryptographically secure random bytes, base64url-encoded (43 chars). */
+export function generateOpaqueToken(): string {
   return randomBytes(32).toString('base64url');
 }
 
+/** SHA-256 hex digest: the only form in which opaque tokens are persisted. */
+export function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+export function generateRefreshToken(): string {
+  return generateOpaqueToken();
+}
+
 export function hashRefreshToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
+  return sha256Hex(token);
 }
 
 export function refreshTokenExpiry(now: Date): Date {

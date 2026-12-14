@@ -240,3 +240,53 @@ export function feedbackEmail(input: FeedbackEmailInput): ComposedEmail {
     ]),
   };
 }
+
+export interface PasswordResetEmailInput {
+  /** Absolute `${WEB_ORIGIN}/reset-password?token=…` link (single use). */
+  resetUrl: string;
+  /** Link lifetime in minutes. */
+  expiresInMinutes: number;
+}
+
+/** Localized "reset your password" email. The link is the only secret in it. */
+export function passwordResetEmail(
+  locale: LanguageCode,
+  input: PasswordResetEmailInput,
+): ComposedEmail {
+  const minutes = String(input.expiresInMinutes);
+  switch (locale) {
+    case 'hy':
+      return {
+        subject: 'Stratosfera․ գաղտնաբառի վերականգնում',
+        text: lines([
+          'Բարև Ձեզ,',
+          'Մենք ստացել ենք Ձեր Stratosfera հաշվի գաղտնաբառը վերականգնելու հարցում։ Նոր գաղտնաբառ սահմանելու համար անցեք հղումով՝',
+          input.resetUrl,
+          `Հղումը գործում է ${minutes} րոպե և կարող է օգտագործվել միայն մեկ անգամ։`,
+          'Եթե Դուք չեք ուղարկել այս հարցումը, պարզապես անտեսեք այս նամակը․ Ձեր գաղտնաբառը չի փոխվի։',
+        ]),
+      };
+    case 'ru':
+      return {
+        subject: 'Stratosfera: восстановление пароля',
+        text: lines([
+          'Здравствуйте,',
+          'Мы получили запрос на сброс пароля для вашего аккаунта Stratosfera. Чтобы задать новый пароль, перейдите по ссылке:',
+          input.resetUrl,
+          `Ссылка действует ${minutes} минут и может быть использована только один раз.`,
+          'Если вы не запрашивали сброс пароля, просто проигнорируйте это письмо — ваш пароль не изменится.',
+        ]),
+      };
+    case 'en':
+      return {
+        subject: 'Reset your Stratosfera password',
+        text: lines([
+          'Hi,',
+          'We received a request to reset the password for your Stratosfera account. To choose a new password, open this link:',
+          input.resetUrl,
+          `The link is valid for ${minutes} minutes and can be used only once.`,
+          "If you didn't request a password reset, you can safely ignore this email — your password will not change.",
+        ]),
+      };
+  }
+}

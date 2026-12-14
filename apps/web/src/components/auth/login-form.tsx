@@ -75,6 +75,14 @@ export function LoginForm() {
               {...form.register('password')}
             />
           </FormField>
+          <div className="-mt-2 flex justify-end">
+            <Link
+              href="/forgot-password"
+              className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline md:min-h-8"
+            >
+              {t.auth.forgotPasswordLink}
+            </Link>
+          </div>
           {formError !== '' && (
             <p
               id="login-form-error"

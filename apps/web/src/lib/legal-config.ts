@@ -8,9 +8,10 @@ export const LEGAL_CONFIG = {
   domain: 'stratosfera.io',
   siteUrl: 'https://stratosfera.io',
   supportEmail: 'support@stratosfera.io',
-  privacyEmail: 'privacy@stratosfera.io',
+  /** Contact named in /privacy and /terms (data requests, legal questions). */
+  contactEmail: 'karengrigoryan198209@gmail.com',
   /** ISO date of the current policy revision. */
-  lastUpdated: '2026-12-11',
+  lastUpdated: '2026-12-14',
   /** Days within which verified deletion requests are completed. */
   deletionDays: 30,
 } as const;

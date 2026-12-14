@@ -88,11 +88,18 @@ export function LegalPage({ kind }: { kind: LegalDocKind }) {
               ))}
               {section.bullets !== undefined && (
                 <ul className="list-disc space-y-1.5 pl-5 text-subtle-foreground marker:text-primary">
-                  {section.bullets.map((b) => (
-                    <li key={b} className="leading-relaxed break-words">
-                      {b}
-                    </li>
-                  ))}
+                  {section.bullets.map((b) =>
+                    typeof b === 'string' ? (
+                      <li key={b} className="leading-relaxed break-words">
+                        {b}
+                      </li>
+                    ) : (
+                      <li key={b.term} className="leading-relaxed break-words">
+                        <strong className="font-semibold text-foreground">{b.term}:</strong>{' '}
+                        {b.text}
+                      </li>
+                    ),
+                  )}
                 </ul>
               )}
               {section.after?.map((p) => (
@@ -105,13 +112,11 @@ export function LegalPage({ kind }: { kind: LegalDocKind }) {
 
           <footer className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
             <a
-              href={`mailto:${kind === 'privacy' ? LEGAL_CONFIG.privacyEmail : LEGAL_CONFIG.supportEmail}`}
+              href={`mailto:${LEGAL_CONFIG.contactEmail}`}
               className="inline-flex min-h-11 items-center gap-2 font-medium text-primary hover:underline md:min-h-8"
             >
               <MailIcon className="size-4" aria-hidden="true" />
-              {fmt(t.legal.questions, {
-                email: kind === 'privacy' ? LEGAL_CONFIG.privacyEmail : LEGAL_CONFIG.supportEmail,
-              })}
+              {fmt(t.legal.questions, { email: LEGAL_CONFIG.contactEmail })}
             </a>
             <Link
               href={other.href}

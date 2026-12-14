@@ -20,6 +20,12 @@ export interface RateLimitRule {
 export interface RateLimitConfig {
   /** POST /auth/login + /auth/register, per client IP. */
   auth: RateLimitRule;
+  /** POST /auth/forgot-password, per client IP. */
+  forgotPasswordIp: RateLimitRule;
+  /** POST /auth/forgot-password, per normalized email (keyed by its SHA-256). */
+  forgotPasswordEmail: RateLimitRule;
+  /** POST /auth/reset-password, per client IP. */
+  resetPassword: RateLimitRule;
   /** POST /sandbox/conversations/:id/messages, per tenant. */
   sandboxMessages: RateLimitRule;
   /** POST /knowledge/search, per tenant. */
@@ -40,6 +46,9 @@ export interface RateLimitConfig {
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   auth: { limit: 10, windowSec: 15 * 60 },
+  forgotPasswordIp: { limit: 5, windowSec: 15 * 60 },
+  forgotPasswordEmail: { limit: 3, windowSec: 60 * 60 },
+  resetPassword: { limit: 10, windowSec: 15 * 60 },
   sandboxMessages: { limit: 30, windowSec: 5 * 60 },
   knowledgeSearch: { limit: 60, windowSec: 5 * 60 },
   knowledgeUrlImport: { limit: 10, windowSec: 10 * 60 },

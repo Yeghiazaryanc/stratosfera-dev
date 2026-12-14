@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LanguageCodeSchema } from './common';
 import { MemberRoleSchema } from './rbac';
 import { WorkspaceSchema } from './workspace';
 
@@ -34,6 +35,42 @@ export const LoginRequestSchema = z.object({
 });
 export type LoginRequest = z.infer<typeof LoginRequestSchema>;
 export type LoginFormValues = z.input<typeof LoginRequestSchema>;
+
+/** Lifetime of an emailed password reset link. */
+export const PASSWORD_RESET_TOKEN_TTL_SECONDS = 30 * 60;
+export const PASSWORD_RESET_TOKEN_MIN_LENGTH = 32;
+export const PASSWORD_RESET_TOKEN_MAX_LENGTH = 256;
+
+/** `EmailSchema` trims + lowercases BEFORE the email check (so padded input is accepted). */
+export const ForgotPasswordInputSchema = z.object({ email: EmailSchema });
+export type ForgotPasswordInput = z.infer<typeof ForgotPasswordInputSchema>;
+export type ForgotPasswordFormValues = z.input<typeof ForgotPasswordInputSchema>;
+
+export const ResetPasswordInputSchema = z.object({
+  token: z.string().min(PASSWORD_RESET_TOKEN_MIN_LENGTH).max(PASSWORD_RESET_TOKEN_MAX_LENGTH),
+  password: NewPasswordSchema,
+});
+export type ResetPasswordInput = z.infer<typeof ResetPasswordInputSchema>;
+
+/** Generic body for both password reset endpoints (never reveals account existence). */
+export const PasswordResetResponseSchema = z.object({ message: z.string() });
+export type PasswordResetResponse = z.infer<typeof PasswordResetResponseSchema>;
+
+/** BullMQ queue: token issuance + reset email happen off the request path. */
+export const PASSWORD_RESET_QUEUE = 'password-reset';
+export const PASSWORD_RESET_MAX_ATTEMPTS = 3;
+
+export const PasswordResetJobPayloadSchema = z.object({
+  /** `null` when the email matched no active user: the worker does nothing. */
+  userId: z.uuid().nullable(),
+  /** Requester's UI locale (from the locale cookie), when it maps to an email locale. */
+  locale: LanguageCodeSchema.nullable(),
+  correlationId: z.string().min(1).max(128),
+});
+export type PasswordResetJobPayload = z.infer<typeof PasswordResetJobPayloadSchema>;
+
+/** Cookie holding the web UI locale (shared so the API can localize auth emails). */
+export const UI_LOCALE_COOKIE = 'stratosfera-locale';
 
 export const SessionUserSchema = z.object({
   id: z.uuid(),

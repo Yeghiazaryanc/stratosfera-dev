@@ -193,6 +193,7 @@ model User {
 
   memberships           TenantMember[]
   refreshTokens         RefreshToken[]
+  passwordResetTokens   PasswordResetToken[]
   assignedConversations Conversation[] @relation("AssignedAgent")
   sentMessages          Message[]      @relation("MessageSenderUser")
   auditLogs             AuditLog[]
@@ -232,6 +233,23 @@ model RefreshToken {
   @@index([userId, familyId])
   @@index([expiresAt])
   @@map("refresh_tokens")
+}
+
+/// Single-use password reset tokens. Global (pre-auth) table like `refresh_tokens`:
+/// no tenant RLS. Only the SHA-256 hex digest of the token is ever stored.
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
 }
 
 // ==========================================

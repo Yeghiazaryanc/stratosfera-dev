@@ -19,6 +19,8 @@ import type { EngagementScheduler } from './modules/engagement/engagement-queue'
 import { createOnboardingRouter } from './modules/onboarding/onboarding.routes';
 import { createOnboardingService } from './modules/onboarding/onboarding.service';
 import { createAuthRouter } from './modules/auth/auth.routes';
+import type { PasswordResetQueue } from './modules/auth/password-reset-queue';
+import { createPasswordResetService } from './modules/auth/password-reset.service';
 import { createAuthService } from './modules/auth/auth.service';
 import type { IndexingQueue } from './modules/knowledge/indexing-queue';
 import { createKnowledgeRouter } from './modules/knowledge/knowledge.routes';
@@ -103,6 +105,8 @@ export interface AppDeps {
   webhookDeliverer: WebhookDeliverer;
   /** Transactional email (waitlist manager alerts). */
   emailProvider: EmailProvider;
+  /** Forgot-password producer: token + email are issued by the worker. */
+  passwordResetQueue: PasswordResetQueue;
   /** WhatsApp Cloud API / Instagram Messaging (Graph or deterministic mock). */
   metaProvider: MetaProvider;
   /** App secret (HMAC) + verify token; HKDF-derived in mock mode. */
@@ -278,6 +282,20 @@ export function createApp(deps: AppDeps): Express {
       now,
       rateLimiter: deps.rateLimiter,
       authRateLimit: rateLimits.auth,
+      passwordReset: {
+        service: createPasswordResetService({
+          emailProvider: deps.emailProvider,
+          webOrigin: deps.webOrigin,
+          logger,
+          now,
+        }),
+        queue: deps.passwordResetQueue,
+        rateLimits: {
+          forgotIp: rateLimits.forgotPasswordIp,
+          forgotEmail: rateLimits.forgotPasswordEmail,
+          reset: rateLimits.resetPassword,
+        },
+      },
     }),
   );
   v1.use('/workspace', createWorkspaceRouter(authenticate));

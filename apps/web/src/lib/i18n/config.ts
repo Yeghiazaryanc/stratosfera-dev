@@ -1,3 +1,5 @@
+import { UI_LOCALE_COOKIE } from '@stratosfera/shared';
+
 /**
  * UI locale configuration. `en` and `hy` are live; the planned locales are
  * reserved so routing, cookies and RTL handling already account for them.
@@ -10,7 +12,7 @@ export type PlannedLocale = (typeof PLANNED_LOCALES)[number];
 
 export const RTL_LOCALES = new Set<string>(['ar']);
 
-export const LOCALE_COOKIE_NAME = 'stratosfera-locale';
+export const LOCALE_COOKIE_NAME = UI_LOCALE_COOKIE;
 export const LOCALE_COOKIE_MAX_AGE_SEC = 31_536_000;
 export const DEFAULT_LOCALE: ActiveLocale = 'en';
 

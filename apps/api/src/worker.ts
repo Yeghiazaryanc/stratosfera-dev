@@ -1,7 +1,7 @@
 /**
  * Background worker process: consumes the `knowledge-indexing`,
- * `booking-reminders`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`
- * and `ai-reply-debounce` BullMQ queues.
+ * `booking-reminders`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`,
+ * `ai-reply-debounce` and `password-reset` BullMQ queues.
  *
  *   pnpm --filter @stratosfera/api dev:worker
  */
@@ -43,6 +43,8 @@ import {
 import { createMetaOutbound } from './modules/meta/meta-outbound';
 import { createMetaProvider } from './modules/meta/provider-factory';
 import { createEmailProvider } from './modules/notifications/email-provider';
+import { createPasswordResetWorker } from './modules/auth/password-reset-worker';
+import { createPasswordResetService } from './modules/auth/password-reset.service';
 import { createWebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
 import { createOutboundWebhookScheduler } from './modules/webhooks/outbound-webhook-queue';
 import { createOutboundWebhookWorker } from './modules/webhooks/outbound-webhook-worker';
@@ -187,7 +189,22 @@ const aiReplies = createDebouncedReplyWorker({
   logger,
 });
 
-const consumers = [indexing, reminders, engagement, webhooks, metaInbound, aiReplies];
+const passwordResets = createPasswordResetWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  service: createPasswordResetService({ emailProvider, webOrigin: env.WEB_ORIGIN, logger, now }),
+  logger,
+});
+
+const consumers = [
+  indexing,
+  reminders,
+  engagement,
+  webhooks,
+  metaInbound,
+  aiReplies,
+  passwordResets,
+];
 
 for (const { worker } of consumers) {
   worker.on('ready', () => {

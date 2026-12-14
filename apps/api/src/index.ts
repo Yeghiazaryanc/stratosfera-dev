@@ -32,6 +32,7 @@ import { createRedisInboxPublisher } from './modules/inbox/inbox-events';
 import { createRedisPubSubSubscriber, createSseBroker } from './modules/inbox/sse-broker';
 import { createRedisDebounceStore } from './modules/meta/debounce-store';
 import { createMetaInboundQueue } from './modules/meta/meta-inbound-queue';
+import { createPasswordResetQueue } from './modules/auth/password-reset-queue';
 import { resolveMetaWebhookSecrets } from './modules/meta/meta-signature';
 import { createMetaProvider } from './modules/meta/provider-factory';
 import { createBillingRuntime } from './modules/billing/factory';
@@ -62,6 +63,12 @@ const engagementScheduler = createEngagementScheduler({
 });
 
 const outboundWebhookScheduler = createOutboundWebhookScheduler({
+  connection: queueConnection,
+  prefix: env.BULLMQ_PREFIX,
+  logger,
+});
+
+const passwordResetQueue = createPasswordResetQueue({
   connection: queueConnection,
   prefix: env.BULLMQ_PREFIX,
   logger,
@@ -111,6 +118,7 @@ const app = createApp({
   outboundWebhookScheduler,
   webhookDeliverer: createWebhookDeliverer(),
   emailProvider: createEmailProvider(env, logger),
+  passwordResetQueue,
   metaProvider,
   metaWebhookSecrets: resolveMetaWebhookSecrets(env),
   metaInboundQueue,
@@ -187,6 +195,7 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
       engagementScheduler.close(),
       outboundWebhookScheduler.close(),
       metaInboundQueue.close(),
+      passwordResetQueue.close(),
     ]).then(() => closeRedis(queueConnection)),
     closeRedis(redis),
     closeRedis(sseSubscriber),

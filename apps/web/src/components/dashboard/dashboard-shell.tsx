@@ -296,7 +296,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
     );
   }
 
-  const { user, tenant, role } = me.data;
+  const { user, tenant } = me.data;
   const fullBleed =
     pathname === '/sandbox' ||
     pathname.startsWith('/sandbox/') ||
@@ -352,9 +352,6 @@ export function DashboardShell({ children }: { children: ReactNode }) {
             <span className="truncate text-sm font-semibold" title={tenant.name}>
               {tenant.name}
             </span>
-            <Badge variant="secondary" className="hidden sm:inline-flex">
-              {role}
-            </Badge>
           </div>
 
           <span

@@ -1,8 +1,15 @@
+import { prisma } from '@stratosfera/db';
 import {
   AUTH_COOKIE,
   AppError,
+  ForgotPasswordInputSchema,
+  type LanguageCode,
+  LanguageCodeSchema,
   LoginRequestSchema,
+  type PasswordResetResponse,
   RegisterRequestSchema,
+  ResetPasswordInputSchema,
+  UI_LOCALE_COOKIE,
 } from '@stratosfera/shared';
 import { type Request, Router } from 'express';
 import { readCookie } from '../../lib/cookies';
@@ -12,6 +19,23 @@ import { clientIp, rateLimit } from '../../middleware/rate-limit';
 import { getAuth } from './auth-context';
 import type { AuthService, RequestMeta } from './auth.service';
 import { clearSessionCookies, setSessionCookies } from './cookies';
+import type { PasswordResetQueue } from './password-reset-queue';
+import type { PasswordResetService } from './password-reset.service';
+import { sha256Hex } from './tokens';
+
+/** Identical for every accepted request: never reveals whether the account exists. */
+export const FORGOT_PASSWORD_RESPONSE: PasswordResetResponse = {
+  message: 'If an account exists for this email, we have sent a password reset link.',
+};
+export const RESET_PASSWORD_RESPONSE: PasswordResetResponse = {
+  message: 'Your password has been reset. Please sign in with your new password.',
+};
+
+export interface PasswordResetRouteDeps {
+  service: PasswordResetService;
+  queue: PasswordResetQueue;
+  rateLimits: { forgotIp: RateLimitRule; forgotEmail: RateLimitRule; reset: RateLimitRule };
+}
 
 export interface AuthRouterDeps {
   authService: AuthService;
@@ -20,6 +44,15 @@ export interface AuthRouterDeps {
   now: () => Date;
   rateLimiter: RateLimiter;
   authRateLimit: RateLimitRule;
+  passwordReset: PasswordResetRouteDeps;
+}
+
+/** UI locale cookie → email locale (`null` when absent or not an email language). */
+function requestLocale(req: Request): LanguageCode | null {
+  const parsed = LanguageCodeSchema.safeParse(
+    readCookie(req, UI_LOCALE_COOKIE)?.trim().toLowerCase(),
+  );
+  return parsed.success ? parsed.data : null;
 }
 
 function requestMeta(req: Request): RequestMeta {
@@ -52,6 +85,58 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
     const { session, me } = await authService.login(input, requestMeta(req));
     setSessionCookies(res, session, secureCookies);
     res.status(200).json(me);
+  });
+
+  const { passwordReset } = deps;
+  const forgotIpLimiter = rateLimit({
+    limiter: deps.rateLimiter,
+    name: 'forgot-ip',
+    rule: passwordReset.rateLimits.forgotIp,
+    key: clientIp,
+  });
+  const resetLimiter = rateLimit({
+    limiter: deps.rateLimiter,
+    name: 'reset-ip',
+    rule: passwordReset.rateLimits.reset,
+    key: clientIp,
+  });
+
+  /**
+   * Anti-enumeration: every accepted request does the same work (one indexed
+   * lookup + one enqueue) and gets the same 200 body. Token issuance and the
+   * email itself happen in the worker, off the request path.
+   */
+  router.post('/forgot-password', forgotIpLimiter, async (req, res) => {
+    const input = ForgotPasswordInputSchema.parse(req.body);
+    const rule = passwordReset.rateLimits.forgotEmail;
+    // Keyed by the digest so no plaintext email ever lands in Redis.
+    const emailHit = await deps.rateLimiter.hit(
+      `forgot-email:${sha256Hex(input.email)}`,
+      rule.limit,
+      rule.windowSec,
+    );
+    if (!emailHit.allowed) {
+      res.setHeader('Retry-After', String(emailHit.retryAfterSec));
+      throw new AppError('RATE_LIMITED', 'Too many requests, please try again later');
+    }
+    const user = await prisma.user.findUnique({
+      where: { email: input.email },
+      select: { id: true, isActive: true },
+    });
+    await passwordReset.queue.enqueue({
+      userId: user?.isActive === true ? user.id : null,
+      locale: requestLocale(req),
+      correlationId: req.correlationId,
+    });
+    res.status(200).json(FORGOT_PASSWORD_RESPONSE);
+  });
+
+  router.post('/reset-password', resetLimiter, async (req, res) => {
+    const input = ResetPasswordInputSchema.parse(req.body);
+    await passwordReset.service.resetPassword(input, requestMeta(req));
+    // Every session was revoked server-side; drop this browser's cookies too.
+    clearSessionCookies(res, secureCookies);
+    res.status(200).json(RESET_PASSWORD_RESPONSE);
   });
 
   router.post('/refresh', async (req, res) => {

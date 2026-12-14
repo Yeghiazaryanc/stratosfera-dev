@@ -90,6 +90,42 @@ export const en = {
     trialNote: '{days}-day free trial · No card required',
     legalNote: 'By continuing you agree to our',
     and: 'and',
+    forgotPasswordLink: 'Forgot password?',
+    forgotTitle: 'Reset your password',
+    forgotDescription:
+      "Enter the email you sign in with and we'll send you a link to choose a new password.",
+    sendResetLink: 'Send reset link',
+    sendingResetLink: 'Sending…',
+    checkInboxTitle: 'Check your inbox',
+    checkInboxDescription:
+      'If an account exists for {email}, we have sent a password reset link. It is valid for 30 minutes.',
+    checkSpamNote:
+      "Didn't get it within a few minutes? Check your spam or promotions folder, or request a new link.",
+    backToSignIn: 'Back to sign in',
+    resetTitle: 'Choose a new password',
+    resetDescription: 'Use a strong password you have not used before.',
+    newPassword: 'New password',
+    confirmPassword: 'Confirm new password',
+    resetPassword: 'Set new password',
+    resettingPassword: 'Saving…',
+    resetSuccessTitle: 'Password updated',
+    resetSuccessDescription:
+      'Your password has been changed and you have been signed out on all devices. Sign in with your new password.',
+    invalidLinkTitle: 'This link is not valid',
+    invalidLinkDescription:
+      'The password reset link is missing or incomplete. Please request a new one.',
+    expiredLinkError:
+      'This reset link has expired or has already been used. Request a new link to continue.',
+    requestNewLink: 'Request a new link',
+    tooManyAttempts: 'Too many attempts. Please wait a few minutes and try again.',
+    validation: {
+      invalidEmail: 'Enter a valid email address',
+      passwordTooShort: 'Use at least {min} characters',
+      passwordTooLong: 'Use at most {max} characters',
+      passwordWeak: 'Use at least one letter and one number',
+      passwordsMismatch: 'Passwords do not match',
+      required: 'This field is required',
+    },
   },
   landing: {
     nav: {

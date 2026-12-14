@@ -25,6 +25,7 @@ import type { ReminderScheduler, ReminderTarget } from '../../modules/bookings/r
 import { MockCalendarProvider } from '../../modules/calendar/mock-provider';
 import type { OAuthStatePayload, OAuthStateStore } from '../../modules/calendar/oauth-state';
 import { MockEmailProvider } from '../../modules/notifications/email-provider';
+import type { PasswordResetQueue } from '../../modules/auth/password-reset-queue';
 import {
   type WebhookDeliverer,
   type WebhookFetchFn,
@@ -40,7 +41,7 @@ import {
   type UrlFetcher,
   createUrlFetcher,
 } from '../../modules/knowledge/url-fetcher';
-import type { MetaInboundJobPayload } from '@stratosfera/shared';
+import type { MetaInboundJobPayload, PasswordResetJobPayload } from '@stratosfera/shared';
 import { createRecordingInboxPublisher } from '../../modules/inbox/inbox-events';
 import { type PubSubSubscriber, createSseBroker } from '../../modules/inbox/sse-broker';
 import { createMemoryDebounceStore } from '../../modules/meta/debounce-store';
@@ -142,6 +143,21 @@ export function createTestStorage(): LocalFsObjectStorage {
     rootDir: path.join(os.tmpdir(), `stratosfera-test-storage-${randomUUID()}`),
     signingKey: deriveUploadSigningKey(TEST_ACCESS_SECRET),
   });
+}
+
+/** Forgot-password producer stub recording payloads; `onEnqueue` runs the job inline. */
+export function createRecordingPasswordResetQueue(
+  onEnqueue?: (payload: PasswordResetJobPayload) => Promise<unknown>,
+): PasswordResetQueue & { payloads: PasswordResetJobPayload[] } {
+  const payloads: PasswordResetJobPayload[] = [];
+  return {
+    payloads,
+    async enqueue(payload) {
+      payloads.push(payload);
+      if (onEnqueue !== undefined) await onEnqueue(payload);
+    },
+    close: () => Promise.resolve(),
+  };
 }
 
 /** Queue stub that records payloads (suites needing a real worker pass their own). */
@@ -328,6 +344,9 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     rateLimiter: createMemoryRateLimiter(),
     rateLimits: {
       auth: { limit: 1_000, windowSec: 900 },
+      forgotPasswordIp: { limit: 1_000, windowSec: 900 },
+      forgotPasswordEmail: { limit: 1_000, windowSec: 3600 },
+      resetPassword: { limit: 1_000, windowSec: 900 },
       sandboxMessages: { limit: 1_000, windowSec: 300 },
       knowledgeSearch: { limit: 1_000, windowSec: 300 },
       knowledgeUrlImport: { limit: 1_000, windowSec: 300 },
@@ -352,6 +371,7 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     outboundWebhookScheduler: createRecordingWebhookScheduler(),
     webhookDeliverer: createFakeWebhookDeliverer().deliver,
     emailProvider: new MockEmailProvider(),
+    passwordResetQueue: createRecordingPasswordResetQueue(),
     metaProvider: new MockMetaProvider(),
     metaWebhookSecrets: TEST_META_SECRETS,
     metaInboundQueue: createRecordingMetaInboundQueue(),

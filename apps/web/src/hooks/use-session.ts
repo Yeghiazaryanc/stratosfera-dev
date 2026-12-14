@@ -1,10 +1,13 @@
 'use client';
 
 import {
+  type ForgotPasswordInput,
   type LoginRequest,
   type MeResponse,
   MeResponseSchema,
+  PasswordResetResponseSchema,
   type RegisterRequest,
+  type ResetPasswordInput,
 } from '@stratosfera/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
@@ -64,6 +67,34 @@ export function useRegister() {
     mutationFn: (input: RegisterRequest) =>
       apiJson('/api/v1/auth/register', MeResponseSchema, { method: 'POST', body: input }),
     onSuccess: onAuthenticated,
+  });
+}
+
+/** Always resolves with the same generic body for any accepted email (anti-enumeration). */
+export function useForgotPassword() {
+  return useMutation({
+    mutationFn: (input: ForgotPasswordInput) =>
+      apiJson('/api/v1/auth/forgot-password', PasswordResetResponseSchema, {
+        method: 'POST',
+        body: input,
+        publicRequest: true,
+      }),
+  });
+}
+
+/** On success every session is revoked server-side, so drop all cached state. */
+export function useResetPassword() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ResetPasswordInput) =>
+      apiJson('/api/v1/auth/reset-password', PasswordResetResponseSchema, {
+        method: 'POST',
+        body: input,
+        publicRequest: true,
+      }),
+    onSuccess: () => {
+      queryClient.clear();
+    },
   });
 }
 
