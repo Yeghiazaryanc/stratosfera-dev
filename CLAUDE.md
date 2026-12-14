@@ -39,3 +39,6 @@
   3. `pnpm test`
   4. `pnpm --filter @stratosfera/db prisma:validate` (when schema changes)
 - Update `docs/CONTEXT.md` status section only when a milestone is verified green.
+
+## Documentation Lookup
+- Always use the `context7` MCP tools (`resolve-library-id` and `query-docs`) before writing or modifying code that relies on Next.js 16, React 19, Zod v4, Tailwind CSS v4, Prisma, BullMQ, or Resend APIs to verify current signatures and avoid deprecated patterns.

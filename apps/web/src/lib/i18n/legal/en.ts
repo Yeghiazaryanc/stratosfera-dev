@@ -157,9 +157,17 @@ export const legalEn: LegalDocuments = {
       },
       {
         id: 'cancellation-refunds',
-        title: '3. Subscription Cancellation & Refunds',
-        paragraphs: [
-          'You may cancel your subscription at any time to stop future billing while retaining access until the end of the current billing cycle. Because digital access, server infrastructure, and AI processing resources are provisioned immediately upon activation, partial-period or unused-allocation refunds are not issued except where required by applicable consumer law or Paddle’s Buyer Terms.',
+        title: '3. Cancellation & Refund Policy',
+        paragraphs: [],
+        bullets: [
+          {
+            term: 'Cancellation',
+            text: 'You may cancel your subscription at any time. Canceling stops future billing while maintaining your access until the end of the current billing cycle.',
+          },
+          {
+            term: 'Refunds',
+            text: `Payments are processed by our Merchant of Record, Paddle.com, and are subject to Paddle’s Buyer Terms. Customers may request a full refund within 14 days of their initial purchase in accordance with Paddle’s refund policy by contacting ${L.contactEmail} or Paddle Support. After the 14-day period, payments are non-refundable and no partial refunds are issued for unused time.`,
+          },
         ],
       },
       {
