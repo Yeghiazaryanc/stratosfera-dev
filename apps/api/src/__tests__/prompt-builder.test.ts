@@ -85,6 +85,24 @@ describe('buildSystemPrompt — production messaging rules', () => {
     expect(prompt).toContain('24/7 digital assistant of "Smile Dental"');
     expect(prompt).toMatch(/AI, a bot or a robot/);
     expect(prompt).toContain('NEVER CLOSE THE CHAT');
+    expect(prompt).toContain('end every reply with a clear next step or question');
+  });
+
+  it('declines off-topic requests and puts value before price (once, generically)', () => {
+    const prompt = buildSystemPrompt(BASE);
+    expect(prompt).toContain('OFF-TOPIC: politely decline topics unrelated to this business');
+    expect(prompt).toContain('VALUE BEFORE PRICE: never send a bare price');
+    expect(prompt.match(/VALUE BEFORE PRICE/g)).toHaveLength(1);
+  });
+
+  it('states the real reminder timing, deposit policy and the 2-slot reschedule flow', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: BOOKING });
+    expect(prompt).toContain('Automated reminders go out 24 hours and 2 hours before the visit');
+    expect(prompt).toContain(
+      'confirmed only after the deposit is paid or the link is an optional prepayment',
+    );
+    expect(prompt).toMatch(/RESCHEDULE \/ CANCEL:[\s\S]*immediately offer 2 new slots/);
+    expect(prompt).not.toMatch(/priority waitlist|VIP plan/i);
   });
 
   it('adds Choice Close, Book First / Clarify Later and referral tagging with booking tools', () => {
@@ -183,7 +201,7 @@ describe('buildSystemPrompt — production messaging rules', () => {
     const prompt = buildSystemPrompt({ ...BASE, humanHandoffAvailable: true });
     expect(prompt).toContain('explicitly asks for a human');
     expect(prompt).toContain('upset or complaining');
-    expect(prompt).toContain('image, file or lab result that needs human review');
+    expect(prompt).toContain('image, file, receipt or lab result that needs human review');
     expect(prompt).toContain('minor details missing from the knowledge base');
   });
 
@@ -233,7 +251,7 @@ describe('buildSystemPrompt — duplicate guard & Safe Lead-Capture Mode', () =>
     const prompt = buildSystemPrompt({ ...BASE, booking: BOOKING, humanHandoffAvailable: true });
     expect(prompt).toContain('BOOKING TOOLS (you CAN book)');
     expect(prompt).not.toContain('SAFE LEAD CAPTURE');
-    expect(prompt).toContain('or (3) the customer sends an image, file or lab result');
+    expect(prompt).toContain('or (3) the customer sends an image, file, receipt or lab result');
     expect(prompt).not.toContain('(4) to submit a collected booking lead');
   });
 });

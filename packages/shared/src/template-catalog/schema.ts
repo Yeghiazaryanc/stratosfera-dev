@@ -26,7 +26,8 @@ export type CatalogPrice = z.infer<typeof CatalogPriceSchema>;
 
 export const CatalogServiceSchema = z.object({
   name: Text.max(120),
-  description: Text.max(1000),
+  /** Short qualifier from the client copy (capacity, "per tooth", …); omitted when none. */
+  description: Text.max(1000).optional(),
   durationMinutes: z.number().int().min(5).max(1440),
   price: CatalogPriceSchema,
 });
@@ -39,7 +40,8 @@ export const SubTemplateLocaleSchema = z.object({
   personaName: Text.max(60),
   greeting: Text.max(300),
   fallbackMessage: Text.max(500),
-  services: z.array(CatalogServiceSchema).min(3).max(8),
+  /** Bookable services only; add-ons / passes / inventory notes live in the KB document. */
+  services: z.array(CatalogServiceSchema).min(3).max(16),
   kb: KbDocumentSchema,
 });
 export type SubTemplateLocale = z.infer<typeof SubTemplateLocaleSchema>;

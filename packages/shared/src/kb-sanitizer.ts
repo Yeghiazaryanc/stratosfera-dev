@@ -51,6 +51,7 @@ const PLACEHOLDER_KEYWORDS: readonly string[] = [
   'ոչ պարտադիր',
   'մասնագիտացում',
   'քաղաք',
+  'տարածք',
   'հասցե',
   'հեռախոս',
   'անուն',
@@ -109,7 +110,25 @@ interface Token {
   end: number;
 }
 
-/** Placeholder token spans in a (normalized) line, including a leading `$` / `֏`. */
+/** Index of the `]` balancing the `[` at `open` (nesting-aware), or -1. */
+function matchingClose(line: string, open: number): number {
+  let depth = 0;
+  for (let j = open; j < line.length; j += 1) {
+    const ch = line.charAt(j);
+    if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return j;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Placeholder token spans in a (normalized) line, including a leading `$` / `֏`.
+ * Nesting-aware: `[օրինակ՝ 2 համար [Գին] դրամ/գիշեր]` is ONE outer token, so
+ * stripping or hiding never leaves an inner fragment or a dangling bracket.
+ */
 function placeholderTokens(line: string): Token[] {
   const tokens: Token[] = [];
   let i = 0;
@@ -118,25 +137,26 @@ function placeholderTokens(line: string): Token[] {
     if (open === -1) break;
     const currencyPrefixed = open > 0 && (line[open - 1] === '$' || line[open - 1] === '֏');
     const start = currencyPrefixed ? open - 1 : open;
-    const close = line.indexOf(']', open + 1);
-    const nextOpen = line.indexOf('[', open + 1);
-    const unbalanced = close === -1 || (nextOpen !== -1 && nextOpen < close);
-    if (unbalanced) {
-      // `[Price` with no closing bracket: placeholder when it starts like one.
+    const close = matchingClose(line, open);
+    if (close === -1) {
+      // `[Price …` never closed: a placeholder to the end of the line when it starts like one.
+      const nextOpen = line.indexOf('[', open + 1);
       const tail = line.slice(open + 1, nextOpen === -1 ? undefined : nextOpen);
       if (currencyPrefixed || startsWithKeyword(tail.trim())) {
-        tokens.push({ start, end: nextOpen === -1 ? line.length : nextOpen });
+        tokens.push({ start, end: line.length });
+        break;
       }
       i = open + 1;
       continue;
     }
     const inner = line.slice(open + 1, close);
     const isLink = line.charAt(close + 1) === '(';
+    const hasNestedPlaceholder = inner.includes('[') && placeholderTokens(inner).length > 0;
     if (
-      inner.length <= MAX_TOKEN_CHARS &&
-      (currencyPrefixed ||
-        (!isLink && isPlaceholderInner(inner)) ||
-        (isLink && startsWithKeyword(inner.trim())))
+      currencyPrefixed ||
+      hasNestedPlaceholder ||
+      (inner.length <= MAX_TOKEN_CHARS &&
+        ((!isLink && isPlaceholderInner(inner)) || (isLink && startsWithKeyword(inner.trim()))))
     ) {
       tokens.push({ start, end: close + 1 });
     }

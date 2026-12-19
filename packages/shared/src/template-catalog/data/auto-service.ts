@@ -1,140 +1,206 @@
-import { CLOSED, FREE, UNSET, amd, fact, kb, open, promo, section, week } from '../authoring';
+import { CLOSED, UNSET, fact, kb, open, section, week } from '../authoring';
 import type { SubTemplate } from '../schema';
 
-/** Category 7 — Auto Service & Detailing (starter copy). */
+/**
+ * Category 7 — Auto Service & Detailing (client copy, adapted). The welcome
+ * line no longer promises "guaranteed repair quality" (warranty terms come only
+ * from the owner-filled KB line). Bay counts and open-ended items (PPF) stay
+ * KB-only lines. No promo lines: the client copy has none for this category.
+ */
 
 const AUTO_REPAIR_SERVICE: SubTemplate = {
   key: 'auto_repair_service',
   category: 'auto_service',
   toneOfVoice: 'friendly_professional',
-  businessHours: week(open('09:00', '19:00'), open('10:00', '16:00'), CLOSED),
+  businessHours: week(open('09:00', '19:00'), open('09:00', '19:00'), CLOSED),
   bookingMode: 'HOURLY',
   visionEnabled: true,
   addendum: [
-    'Always ask for the car make, model and year before booking; repair prices are confirmed only after diagnostics.',
+    'Repair prices (engine, transmission, electrical) are confirmed only after diagnostics; for fixed-price services collect the car make, model and year while confirming the booking.',
   ],
   locales: {
     en: {
       name: 'Auto Repair Service',
-      description: 'Diagnostics, oil change, brakes, suspension and tyre service.',
+      description:
+        'Computer diagnostics, inspections, oil change, brakes, alignment, AC and repairs.',
       personaName: 'Aram',
       greeting: 'Hello! I am Aram from the car service 🔧 What is the make and model of your car?',
       fallbackMessage: 'Thank you! Our service advisor will reply shortly.',
       services: [
+        { name: 'Computer Diagnostics & Error Scan', durationMinutes: 30, price: UNSET },
         {
-          name: 'Computer diagnostics',
-          description: 'Engine and electronics error scan.',
-          durationMinutes: 30,
-          price: amd(5000),
-        },
-        {
-          name: 'Oil and filter change',
-          description: 'Labour only, oil is priced separately.',
+          name: 'Full Pre-Purchase / Chassis & Suspension Inspection',
           durationMinutes: 45,
-          price: amd(4000),
+          price: UNSET,
         },
+        { name: 'Oil & Filter Change Service', durationMinutes: 45, price: UNSET },
         {
-          name: 'Brake pads replacement',
-          description: 'One axle, labour only.',
+          name: 'Brake Pads & Rotors Replacement',
+          description: 'Price per axle.',
           durationMinutes: 60,
-          price: amd(8000),
+          price: UNSET,
         },
+        { name: '3D Wheel Alignment & Tire Balancing', durationMinutes: 45, price: UNSET },
+        { name: 'AC System Recharge & Leak Check', durationMinutes: 45, price: UNSET },
         {
-          name: 'Suspension check',
-          description: 'Inspection on the lift with a report.',
-          durationMinutes: 30,
-          price: FREE,
-        },
-        {
-          name: 'Tyre change (4 wheels)',
-          description: 'Fitting and balancing.',
+          name: 'Engine, Transmission & Electrical Repair',
+          description: '60 min diagnostic visit; the repair is quoted after diagnostics.',
           durationMinutes: 60,
           price: UNSET,
         },
       ],
       kb: kb(
         section('about', 'About the service', [
-          fact('about-name', 'Service name: [Insert service name]'),
-          fact('about-location', 'Address: [Insert address], [City/Area].'),
-          fact('about-brands', 'Brands we specialise in: [List car brands].'),
-        ]),
-        section('rules', 'How it works', [
           fact(
-            'rules-diagnostics',
-            'We start with diagnostics and agree the repair price with you before any work begins.',
+            'welcome',
+            'Welcome to our auto service! Keep your vehicle safe and reliable with computer diagnostics, certified mechanics, and careful workmanship.',
+          ),
+        ]),
+        section('bays', 'Bays, Services & Pricing', [
+          fact('bay-count', 'Total Service Lifts / Bays: [Count, e.g., 3 bays]'),
+          fact('svc-diagnostics', 'Computer Diagnostics & Error Scan (30 min) — $[Price]'),
+          fact(
+            'svc-inspection',
+            'Full Pre-Purchase / Chassis & Suspension Inspection (45 min) — $[Price]',
           ),
           fact(
-            'rules-parts',
-            'You may bring your own parts; the warranty then covers labour only.',
+            'svc-oil',
+            'Oil & Filter Change Service (45 min) — $[Price] (labor) / $[Price] (with oil)',
           ),
-          fact('rules-wait', 'There is a waiting area with coffee and Wi-Fi.'),
+          fact('svc-brakes', 'Brake Pads & Rotors Replacement (per axle, 60 min) — $[Price]'),
+          fact('svc-alignment', '3D Wheel Alignment & Tire Balancing (45 min) — $[Price]'),
+          fact('svc-ac', 'AC System Recharge & Leak Check (45 min) — $[Price]'),
+          fact(
+            'svc-repair',
+            'Engine, Transmission & Electrical Repair (60 min diagnostic) — Starting at $[Price]',
+          ),
         ]),
-        section('prices', 'Prices and warranty', [
-          fact('prices-inspection', 'Visual inspection: Free (or $[Price])'),
-          fact('prices-warranty', 'Warranty on labour: [e.g., 6 months or 10,000 km]'),
-          promo('promo-oil', 'This month: free diagnostics with every oil change.'),
+        section('faq', 'FAQ & Service Policies', [
+          fact('faq-hours', 'Working Hours: [e.g., Mon–Sat 9:00 AM – 7:00 PM]'),
+          fact(
+            'faq-brands',
+            'Supported Brands, Years & EV/Hybrid: [e.g., We service 2008+ European, Japanese, Korean, and US car brands, including Hybrid and Electric Vehicles (EVs)]',
+          ),
+          fact(
+            'faq-duration',
+            'Repair Duration & Overnight Stay: [e.g., Express services take 30–60 min; complex engine/transmission repairs may require 1–3 days with secure overnight indoor/gated parking]',
+          ),
+          fact(
+            'faq-parts',
+            'Parts: We work with both OEM original and certified aftermarket parts.',
+          ),
+          fact('faq-warranty', 'Warranty: [e.g., 6-month / 10,000 km warranty on all repair work]'),
+          fact(
+            'faq-lounge',
+            'Waiting Lounge & Drop-Off: Comfortable customer lounge with free Wi-Fi and coffee while you wait, or secure overnight drop-off parking.',
+          ),
+          fact(
+            'faq-tow',
+            'Emergency & Tow Truck: [e.g., Same-day priority slot for breakdowns; partner tow truck contact: [Phone Number]]',
+          ),
+          fact(
+            'faq-deposit',
+            'Deposit: [Optional: Add your Payment Link (Stripe, PayPal, Square, etc.) & specify if required for special-order parts]',
+          ),
+          fact(
+            'faq-reschedule',
+            'Rescheduling: Please notify us at least 6 hours ahead to reschedule.',
+          ),
+          fact('faq-address', 'Location: [Insert Shop Address & Google Maps Link]'),
+          fact('faq-parking', 'Parking: [e.g., Free client parking on-site / Street parking]'),
         ]),
       ),
     },
     hy: {
       name: 'Ավտոսպասարկում',
-      description: 'Ախտորոշում, յուղի փոխում, արգելակներ, ընթացային մաս և անվադողերի սպասարկում։',
+      description:
+        'Համակարգչային ախտորոշում, ստուգումներ, յուղի փոխում, արգելակներ, ռազվալ, օդորակիչ և նորոգում։',
       personaName: 'Արամ',
       greeting: 'Բարև Ձեզ։ Ես Արամն եմ ավտոսպասարկումից 🔧 Ձեր մեքենայի մակնիշը և մոդելը։',
       fallbackMessage: 'Շնորհակալություն։ Մեր սպասարկման խորհրդատուն շուտով կպատասխանի։',
       services: [
         {
-          name: 'Համակարգչային ախտորոշում',
-          description: 'Շարժիչի և էլեկտրոնիկայի սխալների ստուգում։',
+          name: 'Համակարգչային ախտորոշում և սխալների ստուգում',
           durationMinutes: 30,
-          price: amd(5000),
+          price: UNSET,
         },
+        { name: 'Ընթացային մասի համալիր ստուգում', durationMinutes: 45, price: UNSET },
+        { name: 'Շարժիչի յուղի և ֆիլտրերի փոխարինում', durationMinutes: 45, price: UNSET },
         {
-          name: 'Յուղի և ֆիլտրի փոխում',
-          description: 'Միայն աշխատանքը, յուղը՝ առանձին։',
-          durationMinutes: 45,
-          price: amd(4000),
-        },
-        {
-          name: 'Արգելակային կոճղակների փոխում',
-          description: 'Մեկ առանցք, միայն աշխատանքը։',
+          name: 'Արգելակման կոճղակների (կալոդկաների) փոխարինում',
+          description: 'Գինը՝ 1 առանցքի համար։',
           durationMinutes: 60,
-          price: amd(8000),
+          price: UNSET,
+        },
+        { name: '3D ռազվալ / անիվների բալանսավորում', durationMinutes: 45, price: UNSET },
+        {
+          name: 'Ավտոօդորակիչի լիցքավորում (ֆրեոն) և ստուգում',
+          durationMinutes: 45,
+          price: UNSET,
         },
         {
-          name: 'Ընթացային մասի ստուգում',
-          description: 'Զննում վերամբարձիչի վրա՝ եզրակացությամբ։',
-          durationMinutes: 30,
-          price: FREE,
-        },
-        {
-          name: 'Անվադողերի փոխում (4 անիվ)',
-          description: 'Տեղադրում և հավասարակշռում։',
+          name: 'Շարժիչի, փոխանցման տուփի և էլեկտրականության նորոգում',
+          description: '60 րոպե զննում, նորոգման գինը՝ ախտորոշումից հետո։',
           durationMinutes: 60,
           price: UNSET,
         },
       ],
       kb: kb(
-        section('about', 'Սպասարկման կենտրոնի մասին', [
-          fact('about-name', 'Կենտրոնի անվանումը՝ [Նշել անվանումը]'),
-          fact('about-location', 'Հասցեն՝ [Նշել հասցեն], [Քաղաքի/թաղամասի անուն]։'),
-          fact('about-brands', 'Մակնիշներ, որոնցով մասնագիտացած ենք՝ [Ցանկ՝ մակնիշներ]։'),
-        ]),
-        section('rules', 'Ինչպես ենք աշխատում', [
+        section('about', 'Սերվիսի մասին', [
           fact(
-            'rules-diagnostics',
-            'Սկսում ենք ախտորոշումից և վերանորոգման գինը համաձայնեցնում ենք Ձեզ հետ մինչև աշխատանքը։',
+            'welcome',
+            'Բարի գալուստ մեր ավտոսերվիս։ Ապահովեք Ձեր մեքենայի անվտանգ և անխափան ընթացքը ճշգրիտ համակարգչային ախտորոշմամբ և փորձառու մասնագետների խնամքով կատարված աշխատանքով։',
+          ),
+        ]),
+        section('bays', 'Բոքսեր, ծառայություններ և գներ', [
+          fact('bay-count', 'Վերելակների / բոքսերի քանակ՝ [Քանակ, օր.՝ 3 բոքս]'),
+          fact(
+            'svc-diagnostics',
+            'Համակարգչային ախտորոշում և սխալների ստուգում (30 րոպե) — [Գին] դրամ',
+          ),
+          fact('svc-inspection', 'Ընթացային մասի համալիր ստուգում (45 րոպե) — [Գին] դրամ'),
+          fact('svc-oil', 'Շարժիչի յուղի և ֆիլտրերի փոխարինում (45 րոպե) — [Գին] դրամ (աշխատանք)'),
+          fact(
+            'svc-brakes',
+            'Արգելակման կոճղակների (կալոդկաների) փոխարինում (60 րոպե) — [Գին] դրամ',
+          ),
+          fact('svc-alignment', '3D ռազվալ / անիվների բալանսավորում (45 րոպե) — [Գին] դրամ'),
+          fact('svc-ac', 'Ավտոօդորակիչի լիցքավորում (ֆրեոն) և ստուգում (45 րոպե) — [Գին] դրամ'),
+          fact(
+            'svc-repair',
+            'Շարժիչի, փոխանցման տուփի և էլեկտրականության նորոգում (60 րոպե զննում) — սկսած [Գին] դրամից',
+          ),
+        ]),
+        section('faq', 'Հաճախ տրվող հարցեր և սերվիսի կանոններ', [
+          fact('faq-hours', 'Աշխատանքային ժամեր․ [օրինակ՝ Երկ–Շբթ 09:00–19:00]'),
+          fact(
+            'faq-brands',
+            'Սպասարկվող մակնիշներ, տարեթվեր և հիբրիդ/էլեկտրոմոբիլներ․ [օրինակ՝ Սպասարկում ենք 2008թ.-ից բարձր եվրոպական, ճապոնական, կորեական և ամերիկյան բոլոր մակնիշները, ներառյալ հիբրիդային և էլեկտրական մեքենաները]',
           ),
           fact(
-            'rules-parts',
-            'Կարող եք բերել Ձեր պահեստամասերը, այդ դեպքում երաշխիքը տարածվում է միայն աշխատանքի վրա։',
+            'faq-duration',
+            'Նորոգման տևողություն և մեքենայի թողնում․ [օրինակ՝ Ընթացիկ աշխատանքները տևում են 30–60 րոպե, բարդ նորոգումների դեպքում մեքենան կարող է մնալ սերվիսում 1–3 օր՝ անվտանգ պահպանվող տարածքում]',
           ),
-          fact('rules-wait', 'Կա սպասասրահ՝ սուրճով և Wi-Fi-ով։'),
-        ]),
-        section('prices', 'Գներ և երաշխիք', [
-          fact('prices-inspection', 'Արտաքին զննում՝ Անվճար (կամ [Գին] դրամ)'),
-          fact('prices-warranty', 'Աշխատանքի երաշխիք՝ [օրինակ՝ 6 ամիս կամ 10 000 կմ]'),
-          promo('promo-oil', 'Այս ամիս՝ անվճար ախտորոշում յուրաքանչյուր յուղափոխության հետ։'),
+          fact(
+            'faq-parts',
+            'Պահեստամասեր․ աշխատում ենք թե՛ օրիգինալ, թե՛ բարձրակարգ փոխարինող պահեստամասերով։',
+          ),
+          fact('faq-warranty', 'Երաշխիք․ [օրինակ՝ 6 ամիս երաշխիք կատարված աշխատանքի համար]'),
+          fact(
+            'faq-lounge',
+            'Սպասասրահ և մեքենայի թողնում․ հարմարավետ սպասասրահ՝ անվճար Wi-Fi-ով և սուրճով, կամ մեքենան անվտանգ թողնելու հնարավորություն։',
+          ),
+          fact(
+            'faq-tow',
+            'Էվակուատոր և շտապ օգնություն․ [օրինակ՝ Արտահերթ ընդունելություն չաշխատող մեքենաների համար, գործընկեր էվակուատոր՝ [Հեռախոսահամար]]',
+          ),
+          fact(
+            'faq-deposit',
+            'Նախավճար․ [Ոչ պարտադիր՝ ավելացնել Ձեր վճարման հղումը (բանկային հղում, Idram, Stripe/PayPal) և նշել՝ պարտադիր է պատվիրվող պահեստամասերի համար, թե ոչ]',
+          ),
+          fact('faq-reschedule', 'Տեղափոխում․ այցը տեղափոխելու համար տեղեկացրեք 6 ժամ առաջ։'),
+          fact('faq-address', 'Հասցե․ [Նշել ավտոսերվիսի հասցեն և Google Maps հղումը]'),
+          fact('faq-parking', 'Կայանատեղի․ [օրինակ՝ Անվճար կայանատեղի սերվիսի տարածքում]'),
         ]),
       ),
     },
@@ -145,135 +211,213 @@ const AUTO_DETAILING_WRAP: SubTemplate = {
   key: 'auto_detailing_wrap',
   category: 'auto_service',
   toneOfVoice: 'warm_casual',
-  businessHours: week(open('10:00', '20:00'), open('10:00', '18:00'), CLOSED),
+  businessHours: week(open('10:00', '20:00'), open('10:00', '20:00'), CLOSED),
   bookingMode: 'HOURLY',
   visionEnabled: true,
   addendum: [
     'If the customer sends a photo of the car, describe only what is visible and offer an in-person inspection for an exact quote; never promise that scratches or damage can be removed fully.',
+    'PPF is quoted after an inspection (front bumper / hood or full body); book a Two-Phase Detailing Hand Wash or ask the team to confirm a PPF slot.',
   ],
   locales: {
     en: {
-      name: 'Auto Detailing & Wrap',
-      description: 'Detailing, polishing, ceramic coating, PPF and vinyl wrap.',
+      name: 'Car Detailing & Wrapping',
+      description:
+        'Detailing wash, interior detailing, paint correction, ceramic coating, PPF and window tinting.',
       personaName: 'Levon',
       greeting:
         'Hi! I am Levon from the detailing studio ✨ What would you like to do with your car?',
       fallbackMessage: 'Thank you! Our detailing specialist will reply shortly.',
       services: [
         {
-          name: 'Complex wash',
-          description: 'Exterior and interior wash.',
-          durationMinutes: 90,
-          price: amd(10000),
+          name: 'Two-Phase Detailing Hand Wash & Wax',
+          description: 'Sedan and SUV prices differ.',
+          durationMinutes: 60,
+          price: UNSET,
         },
         {
-          name: 'Interior dry cleaning',
-          description: 'Seats, ceiling and carpets.',
+          name: 'Deep Interior Steam & Leather Detailing',
+          description: 'Sedan and SUV prices differ.',
+          durationMinutes: 180,
+          price: UNSET,
+        },
+        {
+          name: 'Multi-Stage Paint Correction & Polishing',
+          description: 'Sedan and SUV prices differ.',
           durationMinutes: 240,
-          price: amd(40000),
+          price: UNSET,
         },
         {
-          name: 'Body polishing',
-          description: 'Two-stage polishing.',
+          name: 'Ceramic Coating Protection',
+          description: '1–3 year warranty; sedan and SUV prices differ.',
           durationMinutes: 360,
           price: UNSET,
         },
-        {
-          name: 'Ceramic coating',
-          description: 'Paint protection, includes preparation.',
-          durationMinutes: 480,
-          price: UNSET,
-        },
-        {
-          name: 'Inspection and quote',
-          description: 'Paint check and an exact quote.',
-          durationMinutes: 20,
-          price: FREE,
-        },
+        { name: 'Window Tinting & Headlight Restoration', durationMinutes: 90, price: UNSET },
       ],
       kb: kb(
         section('about', 'About the studio', [
-          fact('about-name', 'Studio name: [Insert studio name]'),
-          fact('about-location', 'Address: [Insert address], [City/Area].'),
-          fact('about-materials', 'Materials we use: [List film and coating brands].'),
-        ]),
-        section('rules', 'How it works', [
           fact(
-            'rules-time',
-            'Ceramic coating and wrap usually take 1–3 days; the car stays in our indoor studio.',
+            'welcome',
+            'Welcome to our detailing studio! Restore showroom shine and protect your paint with precision detailing, ceramic coatings, and paint protection film.',
           ),
-          fact('rules-wash', 'After ceramic coating, do not wash the car for 7 days.'),
-          fact('rules-size', 'The final price depends on the car size and paint condition.'),
         ]),
-        section('prices', 'Prices and warranty', [
-          fact('prices-quote', 'Inspection and quote: Free (or $[Price])'),
-          fact('prices-ppf', 'PPF full front: $[Price]'),
-          fact('prices-warranty', 'Coating warranty: [Specify years]'),
-          promo('promo-combo', 'Polishing + ceramic coating together: 10% off.'),
+        section('bays', 'Bays, Packages & Pricing', [
+          fact('bay-count', 'Total Detailing Bays: [Count, e.g., 2 bays]'),
+          fact(
+            'svc-wash',
+            'Two-Phase Detailing Hand Wash & Wax (60 min) — Sedan $[Price] / SUV $[Price]',
+          ),
+          fact(
+            'svc-interior',
+            'Deep Interior Steam & Leather Detailing (180 min) — Sedan $[Price] / SUV $[Price]',
+          ),
+          fact(
+            'svc-polish',
+            'Multi-Stage Paint Correction & Polishing (240 min) — Sedan $[Price] / SUV $[Price]',
+          ),
+          fact(
+            'svc-ceramic',
+            'Ceramic Coating Protection (1–3 Year Warranty, 360 min) — Sedan $[Price] / SUV $[Price]',
+          ),
+          fact(
+            'svc-ppf',
+            'PPF (Paint Protection Film) — Front Bumpers/Hood or Full Body — Starting at $[Price]',
+          ),
+          fact('svc-tint', 'Window Tinting & Headlight Restoration (90 min) — $[Price]'),
+        ]),
+        section('faq', 'FAQ & Detailing Policies', [
+          fact('faq-hours', 'Working Hours: [e.g., Mon–Sat 10:00 AM – 8:00 PM]'),
+          fact(
+            'faq-curing',
+            'Curing Time & Drop-Off: Ceramic coating and PPF require leaving the vehicle in our climate-controlled studio for proper curing.',
+          ),
+          fact('faq-curing-time', 'Curing time: [e.g., 1–2 days]'),
+          fact(
+            'faq-drying',
+            'Interior Drying: Deep interior cleaning includes full forced-air drying so seats are completely dry at pickup.',
+          ),
+          fact(
+            'faq-tint-legal',
+            'Legal Compliance: [e.g., Window tint complies with local legal limits]',
+          ),
+          fact(
+            'faq-materials',
+            'Materials & Warranty: We use certified [e.g., Gyeon / XPEL / Llumar] products with up to [e.g., 3–5 years] warranty.',
+          ),
+          fact(
+            'faq-security',
+            'Waiting Lounge & Security: 24/7 indoor CCTV-monitored studio; cozy waiting lounge with Wi-Fi for express services.',
+          ),
+          fact(
+            'faq-deposit',
+            'Deposit: [Optional: Add your Payment Link (Stripe, PayPal, Square, etc.) & specify if required for Ceramic/PPF bookings]',
+          ),
+          fact('faq-reschedule', 'Rescheduling: Free rescheduling at least 24 hours in advance.'),
+          fact('faq-address', 'Location: [Insert Studio Address & Google Maps Link]'),
+          fact('faq-parking', 'Parking: [e.g., Free gated studio parking]'),
         ]),
       ),
     },
     hy: {
-      name: 'Ավտոդեթեյլինգ և փաթեթավորում',
-      description: 'Դեթեյլինգ, փայլեցում, կերամիկական ծածկույթ, PPF և վինիլային փաթեթավորում։',
+      name: 'Ավտոդեթեյլինգ և թաղանթապատում',
+      description:
+        'Դեթեյլինգ լվացում, սրահի քիմմաքրում, փայլեցում, կերամիկա, PPF և ապակիների մգեցում։',
       personaName: 'Լևոն',
       greeting:
         'Բարև Ձեզ։ Ես Լևոնն եմ դեթեյլինգ ստուդիայից ✨ Ի՞նչ եք ցանկանում անել Ձեր մեքենայի հետ։',
       fallbackMessage: 'Շնորհակալություն։ Մեր դեթեյլինգի մասնագետը շուտով կպատասխանի։',
       services: [
         {
-          name: 'Համալիր լվացում',
-          description: 'Արտաքին և ներքին լվացում։',
-          durationMinutes: 90,
-          price: amd(10000),
+          name: 'Երկֆազ դեթեյլինգ լվացում և պաշտպանիչ մոմ',
+          description: 'Սեդանի և SUV-ի գները տարբեր են։',
+          durationMinutes: 60,
+          price: UNSET,
         },
         {
-          name: 'Սրահի քիմմաքրում',
-          description: 'Նստատեղեր, առաստաղ և հատակ։',
+          name: 'Սրահի խորը քիմմաքրում և կաշվի խնամք',
+          description: 'Սեդանի և SUV-ի գները տարբեր են։',
+          durationMinutes: 180,
+          price: UNSET,
+        },
+        {
+          name: 'Թափքի բազմափուլ փայլեցում (պոլիրովկա)',
+          description: 'Սեդանի և SUV-ի գները տարբեր են։',
           durationMinutes: 240,
-          price: amd(40000),
+          price: UNSET,
         },
         {
-          name: 'Թափքի փայլեցում',
-          description: 'Երկփուլ փայլեցում։',
+          name: 'Կերամիկական պաշտպանիչ ծածկույթ',
+          description: '1–3 տարի երաշխիք, սեդանի և SUV-ի գները տարբեր են։',
           durationMinutes: 360,
           price: UNSET,
         },
         {
-          name: 'Կերամիկական ծածկույթ',
-          description: 'Ներկի պաշտպանություն, ներառյալ նախապատրաստումը։',
-          durationMinutes: 480,
+          name: 'Ապակիների մգեցում և լուսարձակների փայլեցում',
+          durationMinutes: 90,
           price: UNSET,
-        },
-        {
-          name: 'Զննում և գնահատում',
-          description: 'Ներկի ստուգում և ճշգրիտ գնահատում։',
-          durationMinutes: 20,
-          price: FREE,
         },
       ],
       kb: kb(
         section('about', 'Ստուդիայի մասին', [
-          fact('about-name', 'Ստուդիայի անվանումը՝ [Նշել անվանումը]'),
-          fact('about-location', 'Հասցեն՝ [Նշել հասցեն], [Քաղաքի/թաղամասի անուն]։'),
           fact(
-            'about-materials',
-            'Օգտագործվող նյութեր՝ [Ցանկ՝ թաղանթների և ծածկույթների ապրանքանիշեր]։',
+            'welcome',
+            'Բարի գալուստ մեր դեթեյլինգ ստուդիա։ Վերադարձրեք Ձեր մեքենայի գործարանային փայլը և պաշտպանեք թափքը պրոֆեսիոնալ քիմմաքրմամբ, կերամիկայով և պաշտպանիչ թաղանթով։',
           ),
         ]),
-        section('rules', 'Ինչպես ենք աշխատում', [
+        section('bays', 'Բոքսեր, փաթեթներ և գներ', [
+          fact('bay-count', 'Դեթեյլինգ բոքսերի քանակ՝ [Քանակ, օր.՝ 2 բոքս]'),
           fact(
-            'rules-time',
-            'Կերամիկական ծածկույթը և փաթեթավորումը սովորաբար տևում են 1–3 օր, մեքենան մնում է մեր փակ ստուդիայում։',
+            'svc-wash',
+            'Երկֆազ դեթեյլինգ լվացում և պաշտպանիչ մոմ (60 րոպե) — Սեդան [Գին] դրամ / SUV [Գին] դրամ',
           ),
-          fact('rules-wash', 'Կերամիկական ծածկույթից հետո 7 օր մի լվացեք մեքենան։'),
-          fact('rules-size', 'Վերջնական գինը կախված է մեքենայի չափից և ներկի վիճակից։'),
+          fact(
+            'svc-interior',
+            'Սրահի խորը քիմմաքրում և կաշվի խնամք (180 րոպե) — Սեդան [Գին] դրամ / SUV [Գին] դրամ',
+          ),
+          fact(
+            'svc-polish',
+            'Թափքի բազմափուլ փայլեցում (պոլիրովկա) (240 րոպե) — Սեդան [Գին] դրամ / SUV [Գին] դրամ',
+          ),
+          fact(
+            'svc-ceramic',
+            'Կերամիկական պաշտպանիչ ծածկույթ (360 րոպե) — Սեդան [Գին] դրամ / SUV [Գին] դրամ',
+          ),
+          fact(
+            'svc-ppf',
+            'Հակախճային պաշտպանիչ թաղանթ (PPF) — առջևի հատված կամ ամբողջ թափք — սկսած [Գին] դրամից',
+          ),
+          fact('svc-tint', 'Ապակիների մգեցում և լուսարձակների փայլեցում (90 րոպե) — [Գին] դրամ'),
         ]),
-        section('prices', 'Գներ և երաշխիք', [
-          fact('prices-quote', 'Զննում և գնահատում՝ Անվճար (կամ [Գին] դրամ)'),
-          fact('prices-ppf', 'PPF ամբողջական առջևի մաս՝ [Գին] դրամ'),
-          fact('prices-warranty', 'Ծածկույթի երաշխիք՝ [Նշել տարիները]'),
-          promo('promo-combo', 'Փայլեցում + կերամիկական ծածկույթ միասին՝ 10% զեղչ։'),
+        section('faq', 'Հաճախ տրվող հարցեր և ստուդիայի կանոններ', [
+          fact('faq-hours', 'Աշխատանքային ժամեր․ [օրինակ՝ Երկ–Շբթ 10:00–20:00]'),
+          fact(
+            'faq-curing',
+            'Չորացման ժամանակ և մեքենայի թողնում․ կերամիկայի և թաղանթապատման դեպքում մեքենան անհրաժեշտ է թողնել ստուդիայում՝ ճիշտ ամրացման համար։',
+          ),
+          fact('faq-curing-time', 'Չորացման ժամանակը․ [օրինակ՝ 1–2 օր]'),
+          fact(
+            'faq-drying',
+            'Սրահի չորացում․ սրահի քիմմաքրումը ներառում է հատուկ չորացում, և մեքենան հանձնվում է լիովին չոր վիճակում։',
+          ),
+          fact(
+            'faq-tint-legal',
+            'Օրենքի պահանջներ․ [օրինակ՝ ապակիների մգեցումը համապատասխանում է օրենքով սահմանված նորմերին]',
+          ),
+          fact(
+            'faq-materials',
+            'Նյութեր և երաշխիք․ աշխատում ենք սերտիֆիկացված [օրինակ՝ Gyeon / XPEL / Llumar] նյութերով՝ մինչև [օրինակ՝ 3–5 տարի] երաշխիքով։',
+          ),
+          fact(
+            'faq-security',
+            'Անվտանգություն և սպասասրահ․ 24/7 տեսահսկվող փակ տարածք, հարմարավետ սպասասրահ՝ Wi-Fi-ով։',
+          ),
+          fact(
+            'faq-deposit',
+            'Նախավճար․ [Ոչ պարտադիր՝ ավելացնել Ձեր վճարման հղումը (բանկային հղում, Idram, Stripe/PayPal) և նշել՝ պարտադիր է կերամիկայի/PPF-ի համար, թե ոչ]',
+          ),
+          fact('faq-reschedule', 'Տեղափոխում․ անվճար տեղափոխում 24 ժամ առաջ։'),
+          fact('faq-address', 'Հասցե․ [Նշել ստուդիայի հասցեն և Google Maps հղումը]'),
+          fact('faq-parking', 'Կայանատեղի․ [օրինակ՝ Անվճար փակ կայանատեղի ստուդիայի տարածքում]'),
         ]),
       ),
     },

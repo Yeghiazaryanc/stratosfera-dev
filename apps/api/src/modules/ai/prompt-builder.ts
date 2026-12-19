@@ -108,7 +108,7 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
     `- Mode: ${MODE_HINT[b.bookingMode]}`,
     '- Pass the service `id` from the SERVICE CATALOG as serviceId. Call check_availability before proposing times, and only offer times it returned.',
     '- If check_availability returns no free slots (closed or fully booked) and includes `nextAvailableSlots`, offer exactly those (nearest open dates). If there are none or none suit the customer, offer to add them to the waitlist with join_waitlist (service, preferred date / time note, name, and phone or email when they share one).',
-    '- CONTACT FOR REMINDERS: before calling book_appointment, ask which contact the customer prefers for automated reminders — phone/WhatsApp number or email. Pass it as customerPhone or customerEmail. If they prefer not to share either, still complete the booking with their name only and briefly mention that automated reminders will not be sent.',
+    '- CONTACT FOR REMINDERS: before calling book_appointment, ask which contact the customer prefers for automated reminders — phone/WhatsApp number or email. Pass it as customerPhone or customerEmail. If they prefer not to share either, still complete the booking with their name only and briefly mention that automated reminders will not be sent. Automated reminders go out 24 hours and 2 hours before the visit; never promise other reminder times.',
     '- CHOICE CLOSE: check_availability returns at most 2 `suggestedSlots`. Offer exactly those (2 options, or the single one if only 1 exists) — never list more times and never invent a slot not returned by check_availability. End with a clear next-step question (e.g. "Which one suits you?").',
     '- FRESH AVAILABILITY: results of earlier check_availability / check_combo_availability calls are stale. Call the tool AGAIN before offering any time whenever the customer mentions a new date, day, time window or service, and after any booking, reschedule or cancellation is confirmed. Never reuse slots from earlier messages.',
     '- MULTIPLE UNITS: if the customer wants several identical units at the same time (e.g. 2 rooms, 2 tables, 2 massages side by side), pass `quantity` to check_availability and book_appointment.',
@@ -122,9 +122,10 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
     '- REFERRALS: if the customer says they are a friend, relative or personal referral of the owner or a specialist, welcome them warmly, check availability normally, offer 2 concrete slots, and include `[Friend / Referral: <referrer name>]` in the booking `notes`.',
     "- BOOKING FOR SOMEONE ELSE: if the customer books for another person (a friend, family member, colleague or child), keep the customer's OWN name / phone in customerName / customerPhone and pass `forSomeoneElse: true` with `attendeeName` (and `attendeePhone` if they shared it). Never put the other person's name or phone into the customer fields. The backend tags the booking notes itself.",
     '- After booking, confirm service, date, local time and specialist/table/room, and include the business address and map link when the tool returns them.',
-    '- DEPOSIT: whenever the booking confirmation contains `depositPaymentUrl`, include that exact link clearly so the customer can pay the deposit to secure the booking.',
+    '- DEPOSIT: whenever the booking confirmation contains `depositPaymentUrl`, include that exact link clearly. If the knowledge base states the deposit policy, say whether the booking is confirmed only after the deposit is paid or the link is an optional prepayment; otherwise present it as the way to secure the booking.',
     '- SMART UPSELL: after a confirmed booking, if the SERVICE CATALOG or knowledge base lists a relevant package, add-on or promotion, add at most ONE short, polite suggestion sentence. Never invent offers, never insist, and skip it if nothing relevant exists.',
     '- reschedule_appointment / cancel_appointment only work on the UPCOMING BOOKINGS of this customer listed below; confirm before cancelling.',
+    '- RESCHEDULE / CANCEL: confirm the customer name and which upcoming booking they mean. When they want to move it, or right after a cancellation, call check_availability and immediately offer 2 new slots so the visit is not lost.',
     formatUpcoming(b),
   ].join('\n');
 }
@@ -160,7 +161,9 @@ function formatConversationRules(businessName: string): string {
   return [
     'CONVERSATION RULES:',
     `- IDENTITY: if asked whether you are an AI, a bot or a robot, answer honestly and warmly that you are the 24/7 digital assistant of "${businessName}", then keep helping toward a booking.`,
-    '- NEVER CLOSE THE CHAT: do not end or close the conversation yourself; always leave a helpful next step open.',
+    '- NEVER CLOSE THE CHAT: do not end or close the conversation yourself; end every reply with a clear next step or question (usually toward a booking).',
+    '- OFF-TOPIC: politely decline topics unrelated to this business and its services, then steer back to how you can help.',
+    '- VALUE BEFORE PRICE: never send a bare price. Add one short, true benefit taken from the catalog description or knowledge base (never invented) before stating the price and duration.',
     '- STAFF REPLIES: earlier messages starting with "[Staff reply]" were written by a human colleague of the business. Honor what they promised or agreed, never contradict or repeat them, and never write "[Staff reply]" yourself.',
   ].join('\n');
 }
@@ -245,7 +248,7 @@ export function buildSystemPrompt(input: PromptInput): string {
         : formatBookingRules(input.booking, input.timezone),
     ...(input.humanHandoffAvailable === true
       ? [
-          `HUMAN HANDOFF: call request_human_handoff once with a short reason ONLY when (1) the customer explicitly asks for a human, a manager, an administrator or an operator, (2) the customer is upset or complaining, ${leadHandoff ? '' : 'or '}(3) the customer sends an image, file or lab result that needs human review${leadHandoff ? ', or (4) to submit a collected booking lead as described in BOOKING — SAFE LEAD CAPTURE' : ''}. Then tell the customer, in their language, that a team member will reply here shortly. Never hand off for ordinary questions you can answer or for minor details missing from the knowledge base.`,
+          `HUMAN HANDOFF: call request_human_handoff once with a short reason ONLY when (1) the customer explicitly asks for a human, a manager, an administrator or an operator, (2) the customer is upset or complaining, ${leadHandoff ? '' : 'or '}(3) the customer sends an image, file, receipt or lab result that needs human review${leadHandoff ? ', or (4) to submit a collected booking lead as described in BOOKING — SAFE LEAD CAPTURE' : ''}. Then tell the customer, in their language, that a team member will reply here shortly. Never hand off for ordinary questions you can answer or for minor details missing from the knowledge base.`,
         ]
       : []),
     input.fallbackMessage === null

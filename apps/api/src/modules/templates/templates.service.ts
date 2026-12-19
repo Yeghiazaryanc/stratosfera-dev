@@ -79,7 +79,7 @@ export function toSubTemplateSummary(
       const { priceMinor, priceStatus } = starterServicePrice(s.price, currency);
       return {
         name: s.name,
-        description: s.description,
+        description: s.description ?? null,
         durationMinutes: s.durationMinutes,
         priceStatus,
         priceMinor: quotablePriceMinor(priceMinor, priceStatus),
@@ -246,7 +246,7 @@ export function createTemplatesService(deps: TemplatesServiceDeps) {
         data: toCreate.map((s) => ({
           tenantId,
           name: s.name,
-          description: s.description,
+          description: s.description ?? null,
           durationMinutes: s.durationMinutes,
           ...starterServicePrice(s.price, input.currency),
           currency: input.currency,

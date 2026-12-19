@@ -46,7 +46,9 @@ function localeStrings(l: SubTemplateLocale): string[] {
     l.personaName,
     l.greeting,
     l.fallbackMessage,
-    ...l.services.flatMap((s) => [s.name, s.description]),
+    ...l.services.flatMap((s) =>
+      s.description === undefined ? [s.name] : [s.name, s.description],
+    ),
     ...l.kb.sections.flatMap((s) => [s.heading, ...s.lines.map((line) => line.text)]),
   ];
 }
@@ -129,19 +131,51 @@ describe.each(SUB_TEMPLATE_LIST.map((t) => [t.key, t] as const))('%s', (_key, su
   it.each(CATALOG_LOCALES)('%s knowledge base is safe for the AI', (locale) => {
     const { kb } = sub.locales[locale];
     const lines = kb.sections.flatMap((s) => s.lines);
-    // Promotions are seeded disabled; the starter copy exercises every sanitizer path.
-    expect(lines.filter((l) => l.kind === 'promo').length).toBeGreaterThan(0);
+    // Promotions (where the client copy has them) are seeded disabled.
+    const promoCount = lines.filter((l) => l.kind === 'promo').length;
+    expect(promoCount).toBeGreaterThanOrEqual(0);
     for (const l of lines) if (l.kind === 'promo') expect(l.enabled).toBe(false);
+    // Client copy ships with owner placeholders that must stay hidden until filled.
     expect(lines.some((l) => containsPlaceholder(l.text))).toBe(true);
-    expect(lines.some((l) => sanitizeKnowledgeLine(l.text).status === 'free_stripped')).toBe(true);
+    // Every "Free (or $[Price])" line keeps its free fact visible.
+    const hasFreeService = sub.locales[locale].services.some((s) => s.price.kind === 'free');
+    if (hasFreeService) {
+      expect(lines.some((l) => sanitizeKnowledgeLine(l.text).status === 'free_stripped')).toBe(
+        true,
+      );
+    }
 
     const result = sanitizeKnowledgeDocument(kb);
     expect(result.text.length).toBeGreaterThan(0);
     expect(containsPlaceholder(result.text)).toBe(false);
+    // Nested client placeholders (`[e.g., … [Գին] …]`) never leak a bracket fragment.
     expect(result.text).not.toMatch(/\[|\]/u);
-    expect(result.counts.hiddenDisabled).toBeGreaterThan(0);
+    expect(result.text).not.toMatch(/—\s*\(|\(\s*\)|—\s*$/mu);
+    expect(result.counts.hiddenDisabled).toBe(promoCount);
+    // No template sanitizes (nearly) empty right after apply.
+    expect(result.counts.visible + result.counts.freeStripped).toBeGreaterThanOrEqual(3);
     for (const l of result.sections.flatMap((s) => s.lines)) {
       if (l.kind === 'promo') expect(l.output).toBeNull();
+    }
+  });
+
+  it.each(CATALOG_LOCALES)('%s welcome line stays visible right after apply', (locale) => {
+    const welcome = sub.locales[locale].kb.sections
+      .flatMap((s) => s.lines)
+      .find((l) => l.id === 'welcome');
+    expect(welcome).toBeDefined();
+    if (welcome === undefined) return;
+    expect(containsPlaceholder(welcome.text)).toBe(false);
+    expect(sanitizeKnowledgeLine(welcome.text).status).toBe('visible');
+  });
+
+  it('lists only bookable services (add-ons and passes stay in the KB)', () => {
+    for (const locale of CATALOG_LOCALES) {
+      for (const s of sub.locales[locale].services) {
+        expect(s.name).not.toMatch(
+          /extra bed|baby crib|total .*(lifts|bays)|membership|day pass/iu,
+        );
+      }
     }
   });
 
@@ -295,5 +329,38 @@ describe('industry prompt workflows (agreed with the client)', () => {
     expect(rules).not.toContain('only state prices, durations and services');
     expect(rules).not.toMatch(/never confirm room availability/i);
     expect(rules).toContain('unfilled details');
+    // Client-document adaptation: no template variables, no generic platform
+    // rules (they live once in buildSystemPrompt), no features we do not ship.
+    expect(rules).not.toMatch(/\{\{|\}\}/u);
+    expect(rules).not.toMatch(
+      /choice close|markdown|translit|smart upsell|\[friend \/ referral\]/u,
+    );
+    expect(rules).not.toMatch(/tts|vip plan|priority waitlist|voice repl/u);
+  });
+
+  it('hospitality pricing relies on the tool totals, never mental math', () => {
+    const rules = text('hospitality_prompt');
+    expect(rules).toContain('`nightscount` and `totalpriceminor`');
+    expect(rules).toContain('never calculate a total yourself');
+    expect(rules).toContain('only when the knowledge base gives a price');
+  });
+
+  it('medical emergency wording stays locale-neutral (1-03 only in the HY KB)', () => {
+    const rules = text('medical_dental_prompt');
+    expect(rules).toContain('local emergency services or go to the nearest er');
+    expect(rules).not.toContain('1-03');
+    const hyKb = getSubTemplate('medical').locales.hy.kb.sections.flatMap((s) => s.lines);
+    expect(hyKb.some((l) => l.text.includes('1-03'))).toBe(true);
+    const enKb = getSubTemplate('medical').locales.en.kb.sections.flatMap((s) => s.lines);
+    expect(enKb.some((l) => l.text.includes('1-03'))).toBe(false);
+  });
+
+  it('restaurant and cafe free-reservation tables stay FREE services', () => {
+    for (const key of ['restaurant', 'cafe_lounge'] as const) {
+      for (const locale of CATALOG_LOCALES) {
+        const kinds = getSubTemplate(key).locales[locale].services.map((s) => s.price.kind);
+        expect(kinds.filter((k) => k === 'free').length).toBeGreaterThanOrEqual(2);
+      }
+    }
   });
 });

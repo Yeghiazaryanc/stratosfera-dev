@@ -1,13 +1,19 @@
-import { FREE, UNSET, fact, kb, open, promo, section, week } from '../authoring';
+import { FREE, UNSET, fact, kb, open, section, week } from '../authoring';
 import type { SubTemplate } from '../schema';
 
-/** Category 4 — Restaurants & Cafes (starter copy). */
+/**
+ * Category 4 — Restaurants & Cafes (client copy, adapted). Each table line is
+ * split into a reservation fact ("— Free reservation", stays visible) and a
+ * separate table-count line (hidden until the owner fills `[Count, …]`), so a
+ * leftover placeholder never hides the free-reservation fact. No promo lines:
+ * the client copy has none for this category.
+ */
 
 const RESTAURANT: SubTemplate = {
   key: 'restaurant',
   category: 'restaurant_cafe',
   toneOfVoice: 'friendly_professional',
-  businessHours: week(open('12:00', '23:00'), open('12:00', '23:59'), open('12:00', '23:00')),
+  businessHours: week(open('12:00', '23:59'), open('12:00', '23:59'), open('12:00', '23:59')),
   bookingMode: 'TABLE',
   addendum: [
     'For groups of more than 12 guests or a full-hall booking, collect the date, guest count and budget and hand off to the manager.',
@@ -15,104 +21,227 @@ const RESTAURANT: SubTemplate = {
   locales: {
     en: {
       name: 'Restaurant',
-      description: 'Table reservations, banquets, menu and delivery questions.',
+      description:
+        'Table, terrace and VIP room reservations, banquets, menu and delivery questions.',
       personaName: 'Gor',
       greeting: 'Good evening! I am Gor from the restaurant 🍽 For how many guests and what time?',
       fallbackMessage: 'Thank you! Our host will reply shortly to confirm your table.',
       services: [
         {
-          name: 'Table reservation (2 hours)',
-          description: 'Standard table in the main hall.',
+          name: 'Standard Table',
+          description: '2–4 guests.',
           durationMinutes: 120,
           price: FREE,
         },
         {
-          name: 'Terrace table (2 hours)',
-          description: 'Open-air terrace, seasonal.',
+          name: 'Large Family / Group Table',
+          description: '5–10 guests.',
+          durationMinutes: 150,
+          price: FREE,
+        },
+        {
+          name: 'Open-Air Terrace / Patio Table',
+          description: '2–6 guests.',
           durationMinutes: 120,
           price: FREE,
         },
         {
-          name: 'VIP room (3 hours)',
-          description: 'Private room up to 12 guests.',
+          name: 'Private VIP Room',
+          description: 'Up to 12 guests.',
           durationMinutes: 180,
           price: UNSET,
-        },
-        {
-          name: 'Banquet consultation',
-          description: 'Menu and decoration planning with the manager.',
-          durationMinutes: 30,
-          price: FREE,
         },
       ],
       kb: kb(
         section('about', 'About the restaurant', [
-          fact('about-name', 'Restaurant name: [Restaurant Name]'),
-          fact('about-location', 'Address: [Insert address], [City/Area].'),
-          fact('about-cuisine', 'Cuisine: [e.g., Armenian and European]'),
+          fact(
+            'welcome',
+            'Welcome to our restaurant! Enjoy signature dishes, warm hospitality, and an unforgettable dining atmosphere.',
+          ),
         ]),
-        section('rules', 'Reservations', [
-          fact('rules-hold', 'We hold your table for 20 minutes after the reservation time.'),
-          fact('rules-music', 'Live music on Friday and Saturday evenings from 20:00.'),
-          fact('rules-kids', 'High chairs are available for children.'),
+        section('tables', 'Tables, Zones & VIP Rooms', [
+          fact('table-standard', 'Standard Table (2–4 guests, default 120 min) — Free reservation'),
+          fact(
+            'table-group',
+            'Large Family / Group Table (5–10 guests, default 150 min) — Free reservation (or $[Price] min spend)',
+          ),
+          fact(
+            'table-terrace',
+            'Open-Air Terrace / Patio Table (2–6 guests, default 120 min) — Free reservation',
+          ),
+          fact(
+            'table-vip',
+            'Private VIP Room (up to 12 guests, default 180 min) — $[Price] (or $[Price] min spend)',
+          ),
+          fact(
+            'table-counts',
+            'Tables available: [Count, e.g., 10 standard tables, 4 group tables, 6 terrace tables, 2 VIP rooms]',
+          ),
+          fact(
+            'table-banquet',
+            'Banquet / Celebration Set Menu (per person) — Starting at $[Price]',
+          ),
         ]),
-        section('prices', 'Prices and delivery', [
-          fact('prices-cake', 'Bringing your own cake: Free (or $[Price])'),
-          fact('prices-service', 'Service charge: [Specify percentage]'),
-          fact('prices-delivery', 'Delivery: [List delivery partners or areas]'),
-          promo('promo-lunch', 'Business lunch on weekdays 12:00–15:00 with 20% off.'),
+        section('faq', 'FAQ & Restaurant Policies', [
+          fact(
+            'faq-hours',
+            'Working Hours & Live Music: [e.g., Daily 12:00 PM – 12:00 AM; Live music Fri–Sun from 8:00 PM]',
+          ),
+          fact('faq-menu', 'Menu: [Insert Online Menu Link]'),
+          fact(
+            'faq-delivery',
+            'Takeout & Delivery: [e.g., direct phone order / UberEats / DoorDash]',
+          ),
+          fact(
+            'faq-dietary',
+            'Dietary Options: [e.g., Vegetarian, vegan, and gluten-free options available—please inform us of severe allergies]',
+          ),
+          fact(
+            'faq-gratuity',
+            'Group Gratuity: [e.g., 18% automatic gratuity applies to parties of 6 or more]',
+          ),
+          fact(
+            'faq-table-hold',
+            'Table Hold & Late Arrival: Tables are held for 15 minutes past the reservation time; please message us if running late.',
+          ),
+          fact(
+            'faq-birthday',
+            'Birthdays, Cakes & Corkage: [e.g., Complimentary birthday dessert! Bringing your own cake is allowed; outside drinks corkage fee $[Price]]',
+          ),
+          fact(
+            'faq-dress',
+            'Dress Code: [e.g., Smart Casual — sportswear and beachwear not permitted after 7:00 PM / Casual attire welcome]',
+          ),
+          fact(
+            'faq-pets',
+            'Pets Policy: [e.g., Small pets welcome on the outdoor terrace; service animals allowed indoors / Pets not allowed]',
+          ),
+          fact(
+            'faq-kids',
+            'Kids & Smoking: [e.g., High chairs available; smoking allowed on Terrace only]',
+          ),
+          fact(
+            'faq-parking',
+            'Parking: [e.g., Free private parking / Paid parking $[Price]/hour / Valet parking $[Price]]',
+          ),
+          fact(
+            'faq-deposit',
+            'Deposit: [Optional: Add your Payment Link (Stripe, PayPal, Square, etc.) & specify if required for VIP rooms / 8+ guests]',
+          ),
+          fact(
+            'faq-cancellation',
+            'Cancellation: Free cancellation at least 4 hours before arrival.',
+          ),
+          fact('faq-address', 'Location: [Insert Restaurant Address & Google Maps Link]'),
         ]),
       ),
     },
     hy: {
       name: 'Ռեստորան',
-      description: 'Սեղանների ամրագրում, բանկետներ, ճաշացանկի և առաքման հարցեր։',
+      description:
+        'Սեղանների, տեռասայի և VIP սրահների ամրագրում, բանկետներ, ճաշացանկի և առաքման հարցեր։',
       personaName: 'Գոռ',
       greeting: 'Բարի երեկո։ Ես Գոռն եմ ռեստորանից 🍽 Քանի՞ հոգու համար և ո՞ր ժամին։',
       fallbackMessage:
         'Շնորհակալություն։ Մեր ադմինիստրատորը շուտով կպատասխանի՝ սեղանը հաստատելու համար։',
       services: [
         {
-          name: 'Սեղանի ամրագրում (2 ժամ)',
-          description: 'Ստանդարտ սեղան գլխավոր սրահում։',
+          name: 'Ստանդարտ սեղան',
+          description: '2–4 հյուր։',
           durationMinutes: 120,
           price: FREE,
         },
         {
-          name: 'Սեղան տեռասում (2 ժամ)',
-          description: 'Բացօթյա տեռաս, սեզոնային։',
+          name: 'Մեծ ընտանեկան / ընկերական սեղան',
+          description: '5–10 հյուր։',
+          durationMinutes: 150,
+          price: FREE,
+        },
+        {
+          name: 'Բացօթյա պատշգամբ / տեռասա',
+          description: '2–6 հյուր։',
           durationMinutes: 120,
           price: FREE,
         },
         {
-          name: 'VIP սրահ (3 ժամ)',
-          description: 'Առանձին սրահ մինչև 12 հյուրի համար։',
+          name: 'Առանձին VIP սրահ',
+          description: 'Մինչև 12 հյուր։',
           durationMinutes: 180,
           price: UNSET,
-        },
-        {
-          name: 'Բանկետի խորհրդատվություն',
-          description: 'Ճաշացանկի և ձևավորման պլանավորում մենեջերի հետ։',
-          durationMinutes: 30,
-          price: FREE,
         },
       ],
       kb: kb(
         section('about', 'Ռեստորանի մասին', [
-          fact('about-name', 'Ռեստորանի անվանումը՝ [Ռեստորանի Անվանում]'),
-          fact('about-location', 'Հասցեն՝ [Նշել հասցեն], [Քաղաքի/թաղամասի անուն]։'),
-          fact('about-cuisine', 'Խոհանոց՝ [օրինակ՝ հայկական և եվրոպական]'),
+          fact(
+            'welcome',
+            'Բարի գալուստ մեր ռեստորան։ Վայելեք հեղինակային խոհանոց, ջերմ հյուրընկալություն և հաճելի մթնոլորտ։',
+          ),
         ]),
-        section('rules', 'Ամրագրումներ', [
-          fact('rules-hold', 'Սեղանը պահում ենք ամրագրման ժամից հետո 20 րոպե։'),
-          fact('rules-music', 'Կենդանի երաժշտություն ուրբաթ և շաբաթ երեկոյան՝ 20:00-ից։'),
-          fact('rules-kids', 'Երեխաների համար կան բարձր աթոռներ։'),
+        section('tables', 'Սեղաններ, գոտիներ և VIP սրահներ', [
+          fact(
+            'table-standard',
+            'Ստանդարտ սեղան (2–4 հյուր, տևողությունը՝ 120 րոպե) — Անվճար ամրագրում',
+          ),
+          fact(
+            'table-group',
+            'Մեծ ընտանեկան / ընկերական սեղան (5–10 հյուր, 150 րոպե) — Անվճար (կամ [Գին] դրամ մինիմալ պատվեր)',
+          ),
+          fact(
+            'table-terrace',
+            'Բացօթյա պատշգամբ / տեռասա (2–6 հյուր, 120 րոպե) — Անվճար ամրագրում',
+          ),
+          fact(
+            'table-vip',
+            'Առանձին VIP սրահ (մինչև 12 հյուր, 180 րոպե) — [Գին] դրամ (կամ [Գին] դրամ մինիմալ պատվեր)',
+          ),
+          fact(
+            'table-counts',
+            'Սեղանների քանակը․ [Քանակ, օր.՝ 10 ստանդարտ սեղան, 4 ընտանեկան սեղան, 6 տեռասայի սեղան, 2 VIP սրահ]',
+          ),
+          fact('table-banquet', 'Բանկետային / տոնական մենյու (1 անձի համար) — սկսած [Գին] դրամից'),
         ]),
-        section('prices', 'Գներ և առաքում', [
-          fact('prices-cake', 'Սեփական տորթ բերել՝ Անվճար (կամ [Գին] դրամ)'),
-          fact('prices-service', 'Սպասարկման վճար՝ [Նշել տոկոսը]'),
-          fact('prices-delivery', 'Առաքում՝ [Ցանկ՝ առաքման գործընկերներ կամ թաղամասեր]'),
-          promo('promo-lunch', 'Բիզնես ճաշ աշխատանքային օրերին 12:00–15:00՝ 20% զեղչով։'),
+        section('faq', 'Հաճախ տրվող հարցեր և ռեստորանի կանոններ', [
+          fact(
+            'faq-hours',
+            'Աշխատանքային ժամեր և կենդանի երաժշտություն․ [օրինակ՝ Ամեն օր 12:00–00:00, կենդանի երաժշտություն Ուրբ–Կիր 20:00-ից]',
+          ),
+          fact('faq-menu', 'Մենյու․ [Նշել օնլայն մենյուի հղումը]'),
+          fact('faq-delivery', 'Առաքում և ինքնառաքում․ [օրինակ՝ հեռախոսազանգով / Yandex / Glovo]'),
+          fact(
+            'faq-dietary',
+            'Դիետիկ սնունդ և ալերգեններ․ [օրինակ՝ Առկա են բուսակերների և առանց գլյուտենի ուտեստներ, խնդրում ենք նախապես տեղեկացնել ալերգիաների մասին]',
+          ),
+          fact('faq-gratuity', 'Սպասարկման վճար․ [օրինակ՝ 10%]'),
+          fact(
+            'faq-table-hold',
+            'Սեղանի պահպանում․ ամրագրված սեղանը պահվում է 15 րոպե, ուշանալու դեպքում խնդրում ենք նախապես գրել։',
+          ),
+          fact(
+            'faq-birthday',
+            'Ծննդյան օրեր, տորթ և խմիչք․ [օրինակ՝ Տոնական աղանդեր ռեստորանի կողմից, Ձեր տորթը բերելը թույլատրվում է, դրսի խմիչքի դեպքում՝ [Գին] դրամ]',
+          ),
+          fact(
+            'faq-dress',
+            'Հագուստի կանոն (dress code)․ [օրինակ՝ Smart Casual — մարզային հագուստով մուտքը երեկոյան ժամերին չի թույլատրվում / Ազատ հագուստ]',
+          ),
+          fact(
+            'faq-pets',
+            'Կենդանիներ․ [օրինակ՝ Փոքր կենդանիներով թույլատրվում է միայն բացօթյա տեռասայում / Կենդանիներով մուտքն արգելվում է]',
+          ),
+          fact(
+            'faq-kids',
+            'Երեխաներ և ծխելու գոտի․ [օրինակ՝ Առկա են մանկական աթոռներ, ծխելը միայն պատշգամբում]',
+          ),
+          fact(
+            'faq-parking',
+            'Կայանատեղի․ [օրինակ՝ անվճար կայանատեղի / վճարովի կայանատեղի / Valet կայանատեղի]',
+          ),
+          fact(
+            'faq-deposit',
+            'Նախավճար․ [Ոչ պարտադիր՝ ավելացնել Ձեր վճարման հղումը (բանկային հղում, Idram, Stripe/PayPal) և նշել՝ պարտադիր է VIP սրահի / 8+ հյուրի համար, թե ոչ]',
+          ),
+          fact('faq-cancellation', 'Չեղարկում․ անվճար չեղարկում այցից առնվազն 4 ժամ առաջ։'),
+          fact('faq-address', 'Հասցե․ [Նշել ռեստորանի հասցեն և Google Maps հղումը]'),
         ]),
       ),
     },
@@ -123,95 +252,188 @@ const CAFE_LOUNGE: SubTemplate = {
   key: 'cafe_lounge',
   category: 'restaurant_cafe',
   toneOfVoice: 'warm_casual',
-  businessHours: week(open('09:00', '23:59'), open('10:00', '23:59'), open('10:00', '23:59')),
+  businessHours: week(open('09:00', '23:59'), open('09:00', '23:59'), open('09:00', '23:59')),
   bookingMode: 'TABLE',
   addendum: ['Hookah is served only to guests aged 18 and over; never confirm hookah for minors.'],
   locales: {
     en: {
       name: 'Cafe & Lounge',
-      description: 'Coffee, desserts, lounge tables, hookah and small events.',
+      description: 'Coffee, desserts, cocktails, lounge booths, VIP / gaming rooms and hookah.',
       personaName: 'Mane',
       greeting: 'Hi! I am Mane from the cafe ☕ Would you like to reserve a table?',
       fallbackMessage: 'Thank you! We will reply shortly.',
       services: [
         {
-          name: 'Lounge table (2 hours)',
-          description: 'Sofa table for up to 6 guests.',
-          durationMinutes: 120,
-          price: FREE,
-        },
-        {
-          name: 'Window table (1.5 hours)',
-          description: 'Table for 2.',
+          name: 'Cozy Cafe Table',
+          description: '1–4 guests.',
           durationMinutes: 90,
           price: FREE,
         },
         {
-          name: 'Birthday set-up',
-          description: 'Decoration and dessert plate for a small party.',
-          durationMinutes: 180,
+          name: 'Lounge Sofa / Group Booth',
+          description: '4–8 guests.',
+          durationMinutes: 120,
+          price: FREE,
+        },
+        {
+          name: 'Private Gaming / Movie / VIP Lounge Booth',
+          description: 'Up to 8 guests; priced per hour.',
+          durationMinutes: 120,
           price: UNSET,
         },
       ],
       kb: kb(
         section('about', 'About the cafe', [
-          fact('about-name', 'Cafe name: [Insert cafe name]'),
-          fact('about-location', 'Address: [Insert address], [City/Area].'),
-          fact('about-wifi', 'Free Wi-Fi and sockets at most tables.'),
+          fact(
+            'welcome',
+            'Welcome to our cafe & lounge! Drop by for specialty coffee, fresh desserts, signature cocktails, and a relaxed vibe.',
+          ),
         ]),
-        section('menu', 'Menu', [
-          fact('menu-coffee', 'Specialty coffee, teas and homemade desserts every day.'),
-          fact('menu-vegan', 'Vegan and gluten-free options: [List items]'),
-          fact('menu-hookah', 'Hookah: [Optional: describe flavours and prices]'),
+        section('tables', 'Tables & Lounge Zones', [
+          fact('table-cafe', 'Cozy Cafe Table (1–4 guests, default 90 min) — Free reservation'),
+          fact(
+            'table-booth',
+            'Lounge Sofa / Group Booth (4–8 guests, default 120 min) — Free reservation (or $[Price] min spend)',
+          ),
+          fact(
+            'table-vip',
+            'Private Gaming / Movie / VIP Lounge Booth (up to 8 guests, default 120 min) — $[Price] / hour',
+          ),
+          fact(
+            'table-counts',
+            'Tables available: [Count, e.g., 8 cafe tables, 4 lounge booths, 2 VIP rooms]',
+          ),
         ]),
-        section('prices', 'Prices and offers', [
-          fact('prices-corkage', 'Bringing your own birthday cake: Free (or $[Price])'),
-          promo('promo-happy', 'Happy hours on weekdays 15:00–18:00: second coffee for free.'),
+        section('faq', 'FAQ & Cafe / Lounge Policies', [
+          fact('faq-hours', 'Working Hours: [e.g., Daily 9:00 AM – 1:00 AM]'),
+          fact('faq-menu', 'Menu: [Insert Online Menu Link]'),
+          fact(
+            'faq-delivery',
+            'Takeout & Delivery: [e.g., direct phone order / UberEats / DoorDash]',
+          ),
+          fact(
+            'faq-dietary',
+            'Dietary Options: [e.g., Plant-based milk, vegetarian, and gluten-free options available—please inform us of severe allergies]',
+          ),
+          fact(
+            'faq-gratuity',
+            'Group Gratuity: [e.g., 18% automatic gratuity applies to parties of 6 or more]',
+          ),
+          fact('faq-wifi', 'Wi-Fi & Laptops: Free high-speed Wi-Fi and power outlets available.'),
+          fact('faq-games', 'Board Games: [e.g., Board games available free for guests]'),
+          fact(
+            'faq-hookah',
+            'Hookah, Terrace & Smoking: [e.g., Signature hookah available from $[Price]; smoking permitted on Terrace / Lounge zone]',
+          ),
+          fact('faq-dress', 'Dress Code: [e.g., Casual / Smart Casual attire]'),
+          fact(
+            'faq-pets',
+            'Pets Policy: [e.g., Pet-friendly on the outdoor patio / Pets not allowed]',
+          ),
+          fact(
+            'faq-table-hold',
+            'Table Hold & Pre-Order: Tables are held for 15 minutes. Custom celebration cakes and group sets available upon advance request.',
+          ),
+          fact(
+            'faq-deposit',
+            'Deposit: [Optional: Add your Payment Link (Stripe, PayPal, Square, etc.) & specify if required for VIP booths]',
+          ),
+          fact(
+            'faq-cancellation',
+            'Cancellation: Free cancellation at least 2 hours before arrival.',
+          ),
+          fact('faq-address', 'Location: [Insert Cafe Address & Google Maps Link]'),
+          fact(
+            'faq-parking',
+            'Parking: [e.g., Free parking / Paid parking $[Price]/hour / Street parking only]',
+          ),
         ]),
       ),
     },
     hy: {
       name: 'Սրճարան և լաունջ',
-      description: 'Սուրճ, աղանդեր, լաունջ սեղաններ, նարգիլե և փոքր միջոցառումներ։',
+      description: 'Սուրճ, աղանդեր, կոկտեյլներ, լաունջ գոտիներ, VIP / խաղային սրահներ և նարգիլե։',
       personaName: 'Մանե',
       greeting: 'Բարև Ձեզ։ Ես Մանեն եմ սրճարանից ☕ Ցանկանո՞ւմ եք սեղան ամրագրել։',
       fallbackMessage: 'Շնորհակալություն։ Շուտով կպատասխանենք։',
       services: [
         {
-          name: 'Լաունջ սեղան (2 ժամ)',
-          description: 'Բազմոցով սեղան մինչև 6 հյուրի համար։',
-          durationMinutes: 120,
-          price: FREE,
-        },
-        {
-          name: 'Սեղան պատուհանի մոտ (1,5 ժամ)',
-          description: 'Սեղան 2 հոգու համար։',
+          name: 'Հարմարավետ սեղան',
+          description: '1–4 հյուր։',
           durationMinutes: 90,
           price: FREE,
         },
         {
-          name: 'Ծննդյան ձևավորում',
-          description: 'Ձևավորում և աղանդերի ափսե փոքր խնջույքի համար։',
-          durationMinutes: 180,
+          name: 'Լաունջ բազմոց / ընկերական գոտի',
+          description: '4–8 հյուր։',
+          durationMinutes: 120,
+          price: FREE,
+        },
+        {
+          name: 'Առանձին VIP / խաղային սրահ',
+          description: 'Մինչև 8 հյուր, գինը՝ ժամավճարով։',
+          durationMinutes: 120,
           price: UNSET,
         },
       ],
       kb: kb(
         section('about', 'Սրճարանի մասին', [
-          fact('about-name', 'Սրճարանի անվանումը՝ [Նշել անվանումը]'),
-          fact('about-location', 'Հասցեն՝ [Նշել հասցեն], [Քաղաքի/թաղամասի անուն]։'),
-          fact('about-wifi', 'Անվճար Wi-Fi և վարդակներ սեղանների մեծ մասի մոտ։'),
+          fact(
+            'welcome',
+            'Բարի գալուստ մեր սրճարան և լաունջ։ Համեցեք վայելելու թարմ սուրճ, աղանդեր, հեղինակային կոկտեյլներ և հաճելի միջավայր։',
+          ),
         ]),
-        section('menu', 'Ճաշացանկ', [
-          fact('menu-coffee', 'Սպեշլթի սուրճ, թեյեր և տնական աղանդեր ամեն օր։'),
-          fact('menu-vegan', 'Վեգան և առանց գլյուտենի տարբերակներ՝ [Ցանկ]'),
-          fact('menu-hookah', 'Նարգիլե՝ [Ոչ պարտադիր՝ նկարագրեք համերը և գները]'),
+        section('tables', 'Սեղաններ և լաունջ գոտիներ', [
+          fact(
+            'table-cafe',
+            'Հարմարավետ սեղան (1–4 հյուր, տևողությունը՝ 90 րոպե) — Անվճար ամրագրում',
+          ),
+          fact(
+            'table-booth',
+            'Լաունջ բազմոց / ընկերական գոտի (4–8 հյուր, 120 րոպե) — Անվճար (կամ [Գին] դրամ մինիմալ պատվեր)',
+          ),
+          fact(
+            'table-vip',
+            'Առանձին VIP / խաղային սրահ (մինչև 8 հյուր, 120 րոպե) — [Գին] դրամ / ժամ',
+          ),
+          fact(
+            'table-counts',
+            'Սեղանների քանակը․ [Քանակ, օր.՝ 8 սեղան, 4 լաունջ գոտի, 2 VIP սրահ]',
+          ),
         ]),
-        section('prices', 'Գներ և առաջարկներ', [
-          fact('prices-corkage', 'Սեփական ծննդյան տորթ բերել՝ Անվճար (կամ [Գին] դրամ)'),
-          promo(
-            'promo-happy',
-            'Happy hours աշխատանքային օրերին 15:00–18:00՝ երկրորդ սուրճը անվճար։',
+        section('faq', 'Հաճախ տրվող հարցեր և կանոններ', [
+          fact('faq-hours', 'Աշխատանքային ժամեր․ [օրինակ՝ Ամեն օր 09:00–01:00]'),
+          fact('faq-menu', 'Մենյու․ [Նշել օնլայն մենյուի հղումը]'),
+          fact('faq-delivery', 'Առաքում և ինքնառաքում․ [օրինակ՝ հեռախոսազանգով / Yandex / Glovo]'),
+          fact(
+            'faq-dietary',
+            'Դիետիկ սնունդ և ալերգեններ․ [օրինակ՝ Առկա են բուսական կաթ, բուսակերների և առանց գլյուտենի տարբերակներ, խնդրում ենք նախապես տեղեկացնել ալերգիաների մասին]',
+          ),
+          fact('faq-gratuity', 'Սպասարկման վճար․ [օրինակ՝ 10%]'),
+          fact('faq-wifi', 'Wi-Fi․ անվճար գերարագ Wi-Fi հյուրերի համար։'),
+          fact('faq-games', 'Սեղանի խաղեր․ հյուրերի համար առկա են սեղանի խաղեր։'),
+          fact(
+            'faq-hookah',
+            'Նարգիլե և ծխելու գոտի․ [օրինակ՝ Նարգիլե սկսած [Գին] դրամից, ծխելը թույլատրվում է տեռասայում / լաունջ գոտում]',
+          ),
+          fact('faq-dress', 'Հագուստի կանոն (dress code)․ [օրինակ՝ Ազատ / Smart Casual հագուստ]'),
+          fact(
+            'faq-pets',
+            'Կենդանիներ․ [օրինակ՝ Փոքր կենդանիներով թույլատրվում է տեռասայում / Կենդանիներով մուտքն արգելվում է]',
+          ),
+          fact(
+            'faq-table-hold',
+            'Սեղանի պահպանում․ ամրագրված սեղանը պահվում է 15 րոպե։ Ընդունվում են նաև տոնական տորթերի նախնական պատվերներ։',
+          ),
+          fact(
+            'faq-deposit',
+            'Նախավճար․ [Ոչ պարտադիր՝ ավելացնել Ձեր վճարման հղումը (բանկային հղում, Idram, Stripe/PayPal) և նշել՝ պարտադիր է VIP սրահի համար, թե ոչ]',
+          ),
+          fact('faq-cancellation', 'Չեղարկում․ անվճար չեղարկում այցից 2 ժամ առաջ։'),
+          fact('faq-address', 'Հասցե․ [Նշել սրճարանի հասցեն և Google Maps հղումը]'),
+          fact(
+            'faq-parking',
+            'Կայանատեղի․ [օրինակ՝ Անվճար կայանատեղի / Վճարովի կայանատեղի / Փողոցային կայանատեղի]',
           ),
         ]),
       ),

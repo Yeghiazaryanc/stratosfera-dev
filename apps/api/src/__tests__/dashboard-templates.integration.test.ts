@@ -406,7 +406,7 @@ describe('POST /api/v1/templates/:slug/apply', () => {
   it('makes the template KB immediately searchable via /knowledge/search', async () => {
     const res = await ownerA.agent
       .post('/api/v1/knowledge/search')
-      .send({ query: 'Սպիտակեցումից հետո սուրճ', topN: 3 });
+      .send({ query: 'Ապահովագրություն պոլիսի ծածկույթ', topN: 3 });
     expect(res.status).toBe(200);
     const hits = KnowledgeSearchResponseSchema.parse(res.body).items;
     expect(hits.length).toBeGreaterThan(0);

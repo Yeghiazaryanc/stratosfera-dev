@@ -172,6 +172,73 @@ describe('sanitizeKnowledgeText', () => {
   });
 });
 
+describe('client template edge cases', () => {
+  const hidden = (line: string): void => {
+    const result = sanitizeKnowledgeLine(line);
+    expect(result, line).toEqual({ output: null, status: 'hidden_placeholder' });
+  };
+
+  it.each([
+    '[Հեռախոսահամար]',
+    'Call us: [Phone Number]',
+    'Մենք գտնվում ենք [Քաղաքի/Տարածքի] կենտրոնում',
+    '[Insert Address & Google Maps Link]',
+    '[Specify check-in time]',
+    '[Նշել, օրինակ՝ 14:00]',
+    '[List Insurance Companies]',
+    'Courts: [Count, e.g., 4 tennis courts]',
+    'Lifts: [Units, e.g., 6 lifts]',
+    'Սեղաններ՝ [Քանակ, օրինակ՝ 12 սեղան]',
+    'Deposit: [Optional: Add your Payment Link]',
+    'Կանխավճար՝ [Ոչ պարտադիր՝ ավելացրեք վճարման հղումը]',
+    'Welcome to [Clinic Name]!',
+    'Բարի գալուստ [Կլինիկայի Անվանում]',
+    'Master [Stylist Name] — colourist',
+    '[Բժշկի անունը] — սրտաբան',
+    '[Hotel / Resort Name]',
+  ])('hides %s', (line) => {
+    hidden(line);
+  });
+
+  it('treats nested brackets as one placeholder (no leaked fragments)', () => {
+    hidden('Համարներ՝ [օրինակ՝ 2 ստանդարտ համար [Գին] դրամ/գիշեր, 1 սյուիտ]');
+    hidden('Կապ՝ [օրինակ՝ WhatsApp [Հեռախոսահամար]]');
+    hidden('Rooms: [e.g., Standard — $[Price]/night [Count]]');
+    expect(containsPlaceholder('Contact: [e.g., WhatsApp [Phone Number]]')).toBe(true);
+    // Unclosed outer bracket: hidden to the end of the line.
+    hidden('Rooms: [e.g., 2 Standard [Price] per night');
+  });
+
+  it('strips a placeholder alternative with extra text from a Free line', () => {
+    expect(
+      sanitizeKnowledgeLine('• Table Reservation — Free reservation (or $[Price] min spend)'),
+    ).toEqual({
+      output: '• Table Reservation — Free reservation',
+      status: 'free_stripped',
+    });
+    expect(
+      sanitizeKnowledgeLine('Սեղանի ամրագրում — Անվճար (կամ [Գին] դրամ մինիմալ պատվեր)'),
+    ).toEqual({
+      output: 'Սեղանի ամրագրում — Անվճար',
+      status: 'free_stripped',
+    });
+  });
+
+  it('hides a Free line when another placeholder remains after stripping', () => {
+    hidden('Tables: [Count, e.g., 4 tables] — Free reservation (or $[Price] min spend)');
+    hidden('Սեղաններ՝ [Քանակ, օրինակ՝ 4] — Անվճար (կամ [Գին] դրամ)');
+  });
+
+  it('hides a priced add-on with a "free" note cleanly', () => {
+    hidden('• Extra Bed / Baby Crib (per night) — $[Price] (Baby crib free)');
+    hidden('• Լրացուցիչ մահճակալ / մանկական օրորոց (մեկ գիշեր) — [Գին] դրամ (օրորոցն անվճար է)');
+  });
+
+  it('keeps ordinary brackets', () => {
+    expect(sanitizeKnowledgeLine('Tag: [Friend / Referral] and see [1]').status).toBe('visible');
+  });
+});
+
 describe('knowledge documents', () => {
   const doc: KbDocument = {
     version: 1,

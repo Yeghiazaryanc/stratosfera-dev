@@ -59,7 +59,7 @@ export type DashboardSummaryResponse = z.infer<typeof DashboardSummaryResponseSc
 
 export const TemplateCatalogServiceSchema = z.object({
   name: z.string(),
-  description: z.string(),
+  description: z.string().nullable(),
   durationMinutes: Count,
   priceStatus: PriceStatusSchema,
   /** Minor units of `currency`; null while the price is not filled in (`UNSET`). */
