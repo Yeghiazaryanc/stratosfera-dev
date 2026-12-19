@@ -89,6 +89,7 @@ export function AgentComposer({
           {t.inbox.composerLabel}
         </label>
         <Textarea
+          dir="auto"
           id={`${ids}-input`}
           value={value}
           onChange={(e) => {

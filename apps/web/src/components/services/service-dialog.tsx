@@ -2,6 +2,7 @@
 
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
+  CURRENCY_DECIMALS,
   type ServiceDto,
   SUPPORTED_CURRENCIES,
   type SupportedCurrency,
@@ -38,6 +39,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { useCreateService, useUpdateService } from '@/hooks/use-services';
 import { errorMessage, isApiError } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
+import { fmt } from '@/lib/i18n/format';
+
+/** Sentinel issue message; the localized, currency-aware text is rendered in the component. */
+const PRICE_FORMAT_ERROR = 'price_format';
 
 const ServiceFormSchema = z
   .object({
@@ -57,7 +62,7 @@ const ServiceFormSchema = z
       ctx.addIssue({
         code: 'custom',
         path: ['price'],
-        message: v.currency === 'AMD' ? 'Whole dram only, e.g. 12000' : 'Use a number like 19.99',
+        message: PRICE_FORMAT_ERROR,
       });
     }
   });
@@ -100,6 +105,14 @@ export function ServiceDialog({
     values,
   });
   const { errors } = form.formState;
+  const decimals = CURRENCY_DECIMALS[form.watch('currency')];
+  const wholeUnits = decimals === 0;
+  const priceError =
+    errors.price?.message === PRICE_FORMAT_ERROR
+      ? wholeUnits
+        ? t.services.priceWholeOnly
+        : fmt(t.services.priceDecimals, { decimals })
+      : errors.price?.message;
 
   const onSubmit = (values: ServiceFormValues) => {
     const priceMinor = parseMajorToMinor(values.price, values.currency);
@@ -204,11 +217,11 @@ export function ServiceDialog({
                 {...form.register('durationMinutes', { valueAsNumber: true })}
               />
             </FormField>
-            <FormField id="svc-price" label={t.services.fieldPrice} error={errors.price?.message}>
+            <FormField id="svc-price" label={t.services.fieldPrice} error={priceError}>
               <Input
-                {...fieldA11y('svc-price', errors.price?.message)}
-                inputMode="decimal"
-                placeholder={form.watch('currency') === 'AMD' ? '12000' : '19.99'}
+                {...fieldA11y('svc-price', priceError)}
+                inputMode={wholeUnits ? 'numeric' : 'decimal'}
+                placeholder={wholeUnits ? '12000' : '19.99'}
                 disabled={pending}
                 {...form.register('price')}
               />

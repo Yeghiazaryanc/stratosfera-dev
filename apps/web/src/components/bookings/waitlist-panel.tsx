@@ -20,6 +20,7 @@ import { errorMessage } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 import { cn } from '@/lib/utils';
+import { formatDateTime } from '@/lib/i18n/date-format';
 
 const FILTERS: readonly WaitlistFilter[] = ['OPEN', ...WAITLIST_STATUSES.slice(1), 'ALL'];
 
@@ -46,7 +47,7 @@ const ACTION_ICON = {
 } as const satisfies Record<WaitlistStatus, unknown>;
 
 export function WaitlistPanel() {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const [filter, setFilter] = useState<WaitlistFilter>('OPEN');
   const waitlist = useWaitlist(filter);
   const update = useUpdateWaitlistStatus();
@@ -59,9 +60,7 @@ export function WaitlistPanel() {
   };
   const customer = (e: WaitlistEntryDto) => e.customerName ?? t.bookings.unknownCustomer;
   const createdAt = (e: WaitlistEntryDto) =>
-    new Intl.DateTimeFormat(intl, { dateStyle: 'medium', timeStyle: 'short' }).format(
-      new Date(e.createdAt),
-    );
+    formatDateTime(locale, e.createdAt);
   const preference = (e: WaitlistEntryDto) =>
     [e.preferredDate ?? t.waitlist.anyDate, e.preferredTimeNote]
       .filter((v) => v !== null)

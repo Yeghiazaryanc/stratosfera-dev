@@ -18,7 +18,7 @@ export default function DashboardRouteLoading(): ReactElement {
         </div>
         <div className="flex items-center gap-2.5">
           <div className="h-9 w-28 rounded-lg bg-slate-200/70 dark:bg-slate-800/70" />
-          <div className="h-9 w-36 rounded-lg bg-teal-600/20 dark:bg-teal-500/20" />
+          <div className="h-9 w-36 rounded-lg bg-primary/20" />
         </div>
       </div>
 

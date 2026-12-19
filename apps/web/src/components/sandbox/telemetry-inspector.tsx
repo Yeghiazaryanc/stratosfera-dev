@@ -19,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { formatInteger, formatUsdMicros } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { useI18n } from '@/lib/i18n/context';
+import { formatDateTime } from '@/lib/i18n/date-format';
 
 const LANGUAGE_LABEL: Readonly<Record<DetectedLanguage, string>> = {
   hy: 'Armenian',
@@ -112,13 +113,11 @@ export function TelemetryInspector({
 }
 
 function BookingActionSummary({ action }: { action: BookingActionTelemetry }) {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const when =
     action.startAt === undefined
       ? null
-      : new Intl.DateTimeFormat(intl, { dateStyle: 'medium', timeStyle: 'short' }).format(
-          new Date(action.startAt),
-        );
+      : formatDateTime(locale, action.startAt);
   return (
     <section
       aria-label={t.sandbox.telemetryBooking}

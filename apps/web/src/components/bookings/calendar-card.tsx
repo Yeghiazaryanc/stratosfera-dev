@@ -1,7 +1,7 @@
 'use client';
 
 import type { ConnectionStatus } from '@stratosfera/shared';
-import { CalendarDaysIcon, Loader2Icon, UnplugIcon } from 'lucide-react';
+import { CalendarDaysIcon, InfoIcon, Loader2Icon, UnplugIcon } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -37,6 +37,7 @@ import { errorMessage } from '@/lib/api-client';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
+import { formatDateTime } from '@/lib/i18n/date-format';
 
 function statusLabel(status: ConnectionStatus, t: Dictionary): string {
   switch (status) {
@@ -53,7 +54,7 @@ function statusLabel(status: ConnectionStatus, t: Dictionary): string {
 }
 
 export function CalendarCard({ canManage }: { canManage: boolean }) {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const status = useCalendarStatus();
   const connected = status.data?.connected === true;
   const calendars = useCalendarList(connected && canManage);
@@ -125,6 +126,22 @@ export function CalendarCard({ canManage }: { canManage: boolean }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
+        {!connected && (
+          <div
+            role="note"
+            aria-label={t.bookings.calendarLeadCaptureTitle}
+            className="flex min-w-0 gap-3 rounded-lg border border-primary/20 bg-accent p-3 text-sm text-accent-foreground"
+          >
+            <InfoIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <div className="min-w-0 space-y-1">
+              <p className="font-medium break-words">{t.bookings.calendarLeadCaptureTitle}</p>
+              <ul className="list-disc space-y-1 ps-4 break-words">
+                <li>{t.bookings.calendarLeadCaptureSandbox}</li>
+                <li>{t.bookings.calendarLeadCaptureLive}</li>
+              </ul>
+            </div>
+          </div>
+        )}
         {connected && canManage && (
           <div className="grid min-w-0 gap-2 sm:max-w-sm">
             <Label htmlFor="calendar-select">{t.bookings.calendarSelectLabel}</Label>
@@ -175,10 +192,7 @@ export function CalendarCard({ canManage }: { canManage: boolean }) {
         {connected && s.lastSyncAt !== null && (
           <p className="text-xs text-muted-foreground">
             {fmt(t.bookings.calendarLastSync, {
-              time: new Intl.DateTimeFormat(intl, {
-                dateStyle: 'medium',
-                timeStyle: 'short',
-              }).format(new Date(s.lastSyncAt)),
+              time: formatDateTime(locale, s.lastSyncAt),
             })}
           </p>
         )}

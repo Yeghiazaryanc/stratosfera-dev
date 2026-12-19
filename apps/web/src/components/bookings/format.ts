@@ -1,4 +1,6 @@
 import { type BookingDto, SupportedCurrencySchema, formatMinorCurrency } from '@stratosfera/shared';
+import type { ActiveLocale } from '@/lib/i18n/config';
+import { formatDate, formatTime, formatWeekdayDayMonth } from '@/lib/i18n/date-format';
 
 /** Booking rows carry the currency as stored; unknown codes degrade to a plain number. */
 export function formatBookingValue(minor: number, currency: string): string {
@@ -7,27 +9,19 @@ export function formatBookingValue(minor: number, currency: string): string {
 }
 
 /** Times are always shown in the business timezone, never the viewer's. */
-export function formatSlotTime(iso: string, intl: string, timezone: string): string {
-  return new Intl.DateTimeFormat(intl, {
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-    timeZone: timezone,
-  }).format(new Date(iso));
+export function formatSlotTime(iso: string, locale: ActiveLocale, timezone: string): string {
+  return formatTime(locale, iso, { timeZone: timezone, hourCycle: 'h23' });
 }
 
-export function formatBookingWhen(booking: BookingDto, intl: string, timezone: string): string {
-  const start = new Date(booking.startAt);
-  const end = new Date(booking.endAt);
+export function formatBookingWhen(
+  booking: BookingDto,
+  locale: ActiveLocale,
+  timezone: string,
+): string {
+  const opts = { timeZone: timezone };
   if (booking.bookingMode === 'MULTI_DAY') {
-    const day = new Intl.DateTimeFormat(intl, { dateStyle: 'medium', timeZone: timezone });
-    return `${day.format(start)} – ${day.format(end)}`;
+    return `${formatDate(locale, booking.startAt, opts)} – ${formatDate(locale, booking.endAt, opts)}`;
   }
-  const date = new Intl.DateTimeFormat(intl, {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    timeZone: timezone,
-  }).format(start);
-  return `${date}, ${formatSlotTime(booking.startAt, intl, timezone)}–${formatSlotTime(booking.endAt, intl, timezone)}`;
+  const date = formatWeekdayDayMonth(locale, booking.startAt, opts);
+  return `${date}, ${formatSlotTime(booking.startAt, locale, timezone)}–${formatSlotTime(booking.endAt, locale, timezone)}`;
 }

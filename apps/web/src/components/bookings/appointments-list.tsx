@@ -40,7 +40,7 @@ export function AppointmentsList({
   onReschedule: (booking: BookingDto) => void;
   onCancel: (booking: BookingDto) => void;
 }) {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const [filter, setFilter] = useState<BookingFilter>('upcoming');
   // Captured once per mount: keeps the "upcoming" query key stable.
   const [nowIso] = useState(() => new Date().toISOString());
@@ -190,7 +190,7 @@ export function AppointmentsList({
                     <div className="min-w-0">
                       <p className="font-medium break-words">{customer(b)}</p>
                       <p className="text-sm text-muted-foreground tabular-nums">
-                        {formatBookingWhen(b, intl, timezone)}
+                        {formatBookingWhen(b, locale, timezone)}
                       </p>
                     </div>
                     <span className="shrink-0 text-sm font-semibold tabular-nums">
@@ -243,7 +243,7 @@ export function AppointmentsList({
                         className={b.status === 'CONFIRMED' ? undefined : 'text-muted-foreground'}
                       >
                         <td className="px-4 py-3 whitespace-nowrap tabular-nums">
-                          {formatBookingWhen(b, intl, timezone)}
+                          {formatBookingWhen(b, locale, timezone)}
                         </td>
                         <td className="px-4 py-3">
                           <p className="font-medium">{customer(b)}</p>

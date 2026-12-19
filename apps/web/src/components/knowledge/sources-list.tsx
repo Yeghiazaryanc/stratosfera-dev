@@ -11,7 +11,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { formatDate, formatInteger } from '@/lib/format';
+import { formatInteger } from '@/lib/format';
+import { formatDate } from '@/lib/i18n/date-format';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 import { sourceHost, sourceTypeLabel } from './source-meta';
@@ -50,7 +51,7 @@ interface ListProps {
 }
 
 function SourceCards({ sources, canManage, handlers }: ListProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   return (
     <ul className="grid gap-3 md:hidden" aria-label={t.knowledge.sourcesLabel}>
       {sources.map((s) => (
@@ -72,7 +73,7 @@ function SourceCards({ sources, canManage, handlers }: ListProps) {
               <p className="text-xs text-muted-foreground">
                 {fmt(t.knowledge.chunksAdded, {
                   n: formatInteger(s.chunkCount),
-                  date: formatDate(s.createdAt),
+                  date: formatDate(locale, s.createdAt),
                 })}
               </p>
               {s.status === 'FAILED' && s.errorMessage !== null && (
@@ -93,7 +94,7 @@ function SourceCards({ sources, canManage, handlers }: ListProps) {
 }
 
 function SourceTable({ sources, canManage, handlers }: ListProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   return (
     <div className="hidden overflow-hidden rounded-xl border bg-card shadow-sm md:block">
       <Table>
@@ -128,7 +129,7 @@ function SourceTable({ sources, canManage, handlers }: ListProps) {
                 {formatInteger(s.chunkCount)}
               </TableCell>
               <TableCell className="whitespace-nowrap text-muted-foreground">
-                {formatDate(s.createdAt)}
+                {formatDate(locale, s.createdAt)}
               </TableCell>
               <TableCell>
                 <SourceActions

@@ -28,7 +28,7 @@ export function CancelBookingDialog({
   timezone: string;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const cancel = useCancelBooking();
 
   const confirm = async () => {
@@ -57,7 +57,7 @@ export function CancelBookingDialog({
               fmt(t.bookings.cancelDescription, {
                 service: booking.serviceName ?? '—',
                 name: booking.customerName ?? t.bookings.unknownCustomer,
-                when: formatBookingWhen(booking, intl, timezone),
+                when: formatBookingWhen(booking, locale, timezone),
               })}
           </AlertDialogDescription>
         </AlertDialogHeader>

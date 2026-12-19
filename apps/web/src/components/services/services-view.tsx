@@ -16,7 +16,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useCanManage, useMe } from '@/hooks/use-session';
+import { useCanManage } from '@/hooks/use-session';
+import { useWorkspace } from '@/hooks/use-workspace';
 import { useDeactivateService, useServices, useUpdateService } from '@/hooks/use-services';
 import { errorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
@@ -28,7 +29,7 @@ import { fmt } from '@/lib/i18n/format';
 export function ServicesView() {
   const { t } = useI18n();
   const services = useServices();
-  const me = useMe();
+  const workspace = useWorkspace();
   const canManage = useCanManage();
   const deactivate = useDeactivateService();
   const reactivate = useUpdateService();
@@ -37,7 +38,8 @@ export function ServicesView() {
     service: null,
   });
   const [importOpen, setImportOpen] = useState(false);
-  const defaultCurrency: SupportedCurrency = me.data?.tenant.currency ?? 'AMD';
+  // New services default to the workspace currency; creation waits until it is known.
+  const defaultCurrency: SupportedCurrency | undefined = workspace.data?.currency;
   const busyId = deactivate.isPending
     ? deactivate.variables
     : reactivate.isPending
@@ -63,6 +65,9 @@ export function ServicesView() {
       );
     }
   };
+
+  // Editing keeps the service's own currency; creating uses the workspace currency.
+  const dialogCurrency = dialog.service?.currency ?? defaultCurrency;
 
   const openCreate = () => {
     setDialog({ open: true, service: null });
@@ -134,7 +139,7 @@ export function ServicesView() {
               >
                 <FileSpreadsheetIcon aria-hidden="true" /> {t.services.import}
               </Button>
-              <Button onClick={openCreate}>
+              <Button onClick={openCreate} disabled={defaultCurrency === undefined}>
                 <PlusIcon aria-hidden="true" /> {t.services.add}
               </Button>
             </div>
@@ -161,7 +166,11 @@ export function ServicesView() {
           title={t.services.emptyTitle}
           description={t.services.emptyDescription}
           action={
-            canManage ? <Button onClick={openCreate}>{t.services.addFirst}</Button> : undefined
+            canManage ? (
+              <Button onClick={openCreate} disabled={defaultCurrency === undefined}>
+                {t.services.addFirst}
+              </Button>
+            ) : undefined
           }
         />
       ) : (
@@ -263,11 +272,11 @@ export function ServicesView() {
         <p className="text-sm text-muted-foreground">{t.services.managersOnly}</p>
       )}
 
-      {canManage && (
+      {canManage && dialogCurrency !== undefined && (
         <ServiceDialog
           open={dialog.open}
           service={dialog.service}
-          defaultCurrency={defaultCurrency}
+          defaultCurrency={dialogCurrency}
           onOpenChange={(open) => {
             setDialog((d) => ({ ...d, open }));
           }}

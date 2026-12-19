@@ -11,9 +11,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
-import { formatTime } from '@/lib/format';
 import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
+import { formatTime } from '@/lib/i18n/date-format';
 
 function Media({ message }: { message: InboxMessage }) {
   const { t } = useI18n();
@@ -62,7 +62,7 @@ function Media({ message }: { message: InboxMessage }) {
 }
 
 function Bubble({ message }: { message: InboxMessage }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (message.senderType === 'SYSTEM') {
     return (
       <li className="mx-auto max-w-[85%] rounded-md bg-danger-soft px-3 py-1.5 text-center text-xs break-words text-danger-soft-foreground">
@@ -105,13 +105,18 @@ function Bubble({ message }: { message: InboxMessage }) {
         {fromCustomer && <span className="sr-only">{author}: </span>}
         <Media message={message} />
         {message.body !== '' && (
-          <p className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+          <p
+            dir="auto"
+            className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+          >
             {message.body}
           </p>
         )}
         {understood !== null && (
-          <p className="mt-1 min-w-0 border-t border-current/15 pt-1 text-xs break-words italic opacity-80 [overflow-wrap:anywhere]">
-            {message.media?.kind === 'AUDIO' ? t.inbox.transcript : t.inbox.vision}: {understood}
+          <p className="mt-1 min-w-0 border-t border-current/15 pt-1 text-xs break-words italic opacity-80 [overflow-wrap:anywhere]"
+          >
+            {message.media?.kind === 'AUDIO' ? t.inbox.transcript : t.inbox.vision}:{' '}
+            <span dir="auto">{understood}</span>
           </p>
         )}
         <p className="mt-1 flex min-w-0 flex-wrap items-center justify-end gap-1 text-[10px] opacity-70">
@@ -122,7 +127,7 @@ function Bubble({ message }: { message: InboxMessage }) {
             </span>
           )}
           {message.deliveryStatus === 'QUEUED' && <span>{t.inbox.deliveryQueued} ·</span>}
-          <time dateTime={message.createdAt}>{formatTime(message.createdAt)}</time>
+          <time dateTime={message.createdAt}>{formatTime(locale, message.createdAt)}</time>
         </p>
       </div>
     </li>

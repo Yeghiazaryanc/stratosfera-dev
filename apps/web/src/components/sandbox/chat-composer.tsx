@@ -309,6 +309,7 @@ export function ChatComposer({
           {t.sandbox.composerLabel}
         </label>
         <Textarea
+          dir="auto"
           id="sandbox-input"
           value={value}
           onChange={(e) => {

@@ -33,6 +33,7 @@ import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 import { ConnectDialog } from './connect-dialog';
 import { SimulatorPanel } from './simulator-panel';
+import { formatDate } from '@/lib/i18n/date-format';
 
 type MetaChannel = 'WHATSAPP' | 'INSTAGRAM';
 
@@ -58,7 +59,7 @@ function MetaChannelCard({
   canManage: boolean;
   icon: LucideIcon;
 }) {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const disconnect = useDisconnectChannel();
   const [connectOpen, setConnectOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -127,9 +128,7 @@ function MetaChannelCard({
             {live.lastSyncAt !== null && (
               <p className="pt-1 text-xs text-muted-foreground">
                 {fmt(t.channels.connectedSince, {
-                  date: new Intl.DateTimeFormat(intl, { dateStyle: 'medium' }).format(
-                    new Date(live.lastSyncAt),
-                  ),
+                  date: formatDate(locale, live.lastSyncAt),
                 })}
               </p>
             )}

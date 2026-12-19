@@ -79,7 +79,7 @@ export const en = {
     createWorkspaceLink: 'Create a workspace',
     registerTitle: 'Create your workspace',
     registerDescription:
-      'Set up your AI administrator in minutes. Armenian, Russian and English out of the box.',
+      'Set up your AI administrator in minutes. Replies in 9+ languages out of the box.',
     businessName: 'Business name',
     yourName: 'Your name',
     workEmail: 'Work email',
@@ -142,12 +142,12 @@ export const en = {
       eyebrow: 'AI administrator for service businesses',
       title: 'Never miss a booking — even at 2 AM.',
       subtitle:
-        'Stratosfera answers your Instagram and WhatsApp customers 24/7 in Armenian, Russian and English, quotes your real prices, and books appointments straight into your calendar.',
+        'Stratosfera answers your Instagram and WhatsApp customers 24/7 in 9+ languages automatically, quotes your real prices, and books appointments straight into your calendar.',
       primaryCta: 'Start {days}-day free trial',
       secondaryCta: 'Calculate your ROI',
       badgeTrial: '{days}-Day Free Trial',
       badgeNoDouble: 'Zero Double-Booking',
-      badgeLanguages: 'HY · EN · RU · AR · ES · PT',
+      badgeLanguages: '9+ languages',
       previewTitle: 'Today at a glance',
       previewBookings: 'Bookings',
       previewAfterHours: 'after hours',
@@ -165,7 +165,7 @@ export const en = {
       subtitle: 'One AI administrator for every channel, language and time zone.',
       multilingualTitle: '24/7 multilingual AI',
       multilingualBody:
-        'Replies in Armenian (including Latin translit), Russian and English in seconds. Voice notes and photos are next on the roadmap.',
+        'Replies automatically in 9+ languages: English, French, Armenian (including Latin translit), German, Spanish, Italian, Portuguese, Arabic (including regional dialects) and Russian. Understands voice notes and photos too.',
       knowledgeTitle: 'Hybrid knowledge base',
       knowledgeBody:
         'Upload price lists, policies and FAQs. Semantic + keyword search keeps answers grounded in your own documents.',
@@ -326,7 +326,7 @@ export const en = {
     aiFailed: 'The AI could not reply',
     emptyTitle: 'No test sessions yet',
     emptyDescription:
-      'Start a session and ask about prices, hours or policies in Armenian, Russian or English.',
+      'Start a session and ask about prices, hours or policies in any of the 9+ supported languages.',
     startSession: 'Start test session',
     messagesError: 'Could not load messages',
     sayHello: 'Say hello, or pick a sample prompt below.',
@@ -452,7 +452,7 @@ export const en = {
     chunkIndex: 'chunk #{index}',
     textTitle: 'Add FAQ / Policy',
     textDescription:
-      'Paste questions & answers or policy text in Armenian, Russian or English. The AI uses it as reference facts.',
+      'Paste questions & answers or policy text in any supported language. The AI uses it as reference facts.',
     fieldTitle: 'Title',
     fieldType: 'Type',
     fieldContent: 'Content',
@@ -521,6 +521,8 @@ export const en = {
     fieldDuration: 'Duration (min)',
     fieldPrice: 'Price',
     fieldCurrency: 'Currency',
+    priceWholeOnly: 'Whole amounts only, e.g. 12000',
+    priceDecimals: 'Use a number with up to {decimals} decimals, e.g. 19.99',
     fieldActive: 'Active (offered by the AI)',
     added: 'Service added',
     updated: 'Service updated',
@@ -712,6 +714,10 @@ export const en = {
       'New bookings are added to your calendar and your busy times are respected.',
     calendarDisconnectedDescription:
       'Connect your calendar so the AI never books over your existing events.',
+    calendarLeadCaptureTitle: 'Until your calendar is connected',
+    calendarLeadCaptureSandbox: 'Live Test Chat still lets you test AI bookings right away.',
+    calendarLeadCaptureLive:
+      'On WhatsApp and Instagram, the AI runs in Safe Lead-Capture Mode: it collects booking requests and hands them to your team, so nothing is ever double-booked.',
     calendarConnect: 'Connect Google Calendar',
     calendarConnecting: 'Redirecting…',
     calendarReconnect: 'Reconnect',

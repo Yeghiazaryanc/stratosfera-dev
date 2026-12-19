@@ -67,7 +67,7 @@ function RescheduleForm({
   timezone: string;
   onDone: () => void;
 }) {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const reschedule = useRescheduleBooking();
   const [today] = useState(() => toLocalDate(new Date(), timezone));
   const [selection, setSelection] = useState<TimeSelection>(() => ({
@@ -132,7 +132,7 @@ function RescheduleForm({
           {booking.serviceName ?? '—'} · {booking.resourceName}
         </p>
         <p className="text-muted-foreground tabular-nums">
-          {formatBookingWhen(booking, intl, timezone)}
+          {formatBookingWhen(booking, locale, timezone)}
         </p>
       </div>
       <TimePicker

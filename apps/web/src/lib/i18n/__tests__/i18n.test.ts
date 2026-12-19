@@ -10,6 +10,14 @@ import { getDictionary, withFallback } from '../dictionaries';
 import { en } from '../dictionaries/en';
 import { hy } from '../dictionaries/hy';
 import { fmt } from '../format';
+import {
+  formatDate,
+  formatDateTime,
+  formatDayMonth,
+  formatShortDate,
+  formatTime,
+  formatWeekdayDayMonth,
+} from '../date-format';
 import { LEGAL_DOCUMENTS } from '../legal';
 import { formatMoney, formatNumber } from '../number';
 
@@ -121,5 +129,64 @@ describe('deterministic number formatting', () => {
     expect(formatNumber('en', Number.NaN)).toBe('0');
     expect(formatMoney('en', 1250, 'USD')).toBe('$1,250');
     expect(formatMoney('hy', 48750, 'AMD')).toBe('48 750 ֏');
+  });
+});
+
+describe('date-format (locale-safe, SSR-stable)', () => {
+  const TZ = { timeZone: 'Asia/Yerevan' };
+  // Saturday 2026-12-19 14:00 in Yerevan (UTC+4).
+  const AFTERNOON = '2026-12-19T10:00:00.000Z';
+  // Saturday 2026-12-19 00:00 in Yerevan.
+  const MIDNIGHT = '2026-12-18T20:00:00.000Z';
+  const CYRILLIC = /[\u0400-\u04FF]/;
+  const LATIN_MONTH = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/;
+
+  it('formats Armenian deterministically with Armenian short months and 24h time', () => {
+    expect(formatDate('hy', AFTERNOON, TZ)).toBe('19 դկտ 2026');
+    expect(formatDateTime('hy', AFTERNOON, TZ)).toBe('19 դկտ 2026, 14:00');
+    expect(formatTime('hy', AFTERNOON, TZ)).toBe('14:00');
+    expect(formatDayMonth('hy', AFTERNOON, TZ)).toBe('19 դկտ');
+    expect(formatWeekdayDayMonth('hy', AFTERNOON, TZ)).toBe('Շբթ, 19 դկտ');
+    expect(formatShortDate('hy', AFTERNOON, TZ)).toBe('19.12.2026');
+  });
+
+  it('never leaks Cyrillic or Latin month names into Armenian output', () => {
+    for (let month = 0; month < 12; month += 1) {
+      const iso = new Date(Date.UTC(2026, month, 15, 8, 30)).toISOString();
+      for (const out of [
+        formatDate('hy', iso, TZ),
+        formatDateTime('hy', iso, TZ),
+        formatDayMonth('hy', iso, TZ),
+        formatWeekdayDayMonth('hy', iso, TZ),
+      ]) {
+        expect(out).not.toMatch(CYRILLIC);
+        expect(out).not.toMatch(LATIN_MONTH);
+        expect(out).toMatch(/[\u0531-\u0587]/);
+      }
+    }
+    expect(formatDate('hy', '2026-01-05T08:00:00Z', TZ)).toBe('5 հնվ 2026');
+    expect(formatDate('hy', '2026-08-05T08:00:00Z', TZ)).toBe('5 օգս 2026');
+  });
+
+  it('renders midnight as 00:00, never 24:00', () => {
+    expect(formatTime('hy', MIDNIGHT, TZ)).toBe('00:00');
+    expect(formatTime('en', MIDNIGHT, { ...TZ, hourCycle: 'h23' })).toBe('00:00');
+  });
+
+  it('formats English with an explicit en-US locale', () => {
+    expect(formatDate('en', AFTERNOON, TZ)).toBe('Dec 19, 2026');
+    expect(formatDateTime('en', AFTERNOON, TZ)).toBe('Dec 19, 2026, 2:00 PM');
+    expect(formatTime('en', AFTERNOON, { ...TZ, hourCycle: 'h23' })).toBe('14:00');
+    expect(formatDayMonth('en', AFTERNOON, TZ)).toBe('Dec 19');
+    expect(formatWeekdayDayMonth('en', AFTERNOON, TZ)).toBe('Sat, Dec 19');
+    expect(formatDateTime('en', AFTERNOON, TZ)).not.toMatch(CYRILLIC);
+  });
+
+  it('returns an empty string for invalid dates instead of throwing', () => {
+    for (const locale of ['en', 'hy'] as const) {
+      expect(formatDate(locale, 'not-a-date')).toBe('');
+      expect(formatDateTime(locale, new Date(Number.NaN))).toBe('');
+      expect(formatTime(locale, '')).toBe('');
+    }
   });
 });

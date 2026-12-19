@@ -3,9 +3,9 @@
 import type { MessageDto } from '@stratosfera/shared';
 import { AudioLinesIcon, BotIcon, ImageIcon, MoonIcon } from 'lucide-react';
 import { useEffect, useRef } from 'react';
-import { formatTime } from '@/lib/format';
 import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
+import { formatTime } from '@/lib/i18n/date-format';
 
 type BubbleMessage = Pick<
   MessageDto,
@@ -49,7 +49,7 @@ function MediaAttachment({ message }: { message: BubbleMessage }) {
 }
 
 function Bubble({ message, pending = false }: { message: BubbleMessage; pending?: boolean }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   if (message.senderType === 'SYSTEM') {
     return (
       <li className="mx-auto max-w-[85%] rounded-md bg-danger-soft px-3 py-1.5 text-center text-xs break-words text-danger-soft-foreground">
@@ -97,14 +97,18 @@ function Bubble({ message, pending = false }: { message: BubbleMessage; pending?
         )}
         <MediaAttachment message={message} />
         {message.body !== '' && (
-          <p className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+          <p
+            dir="auto"
+            className="min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+          >
             {message.body}
           </p>
         )}
         {understood !== null && (
-          <p className="mt-1 min-w-0 border-t border-current/15 pt-1 text-xs break-words whitespace-normal italic opacity-80 [overflow-wrap:anywhere]">
+          <p className="mt-1 min-w-0 border-t border-current/15 pt-1 text-xs break-words whitespace-normal italic opacity-80 [overflow-wrap:anywhere]"
+          >
             {message.media?.kind === 'AUDIO' ? t.sandbox.mediaTranscript : t.sandbox.mediaVision}:{' '}
-            {understood}
+            <span dir="auto">{understood}</span>
           </p>
         )}
         <p className="mt-1 flex min-w-0 flex-wrap items-center justify-end gap-1 text-[10px] text-muted-foreground">
@@ -113,7 +117,7 @@ function Bubble({ message, pending = false }: { message: BubbleMessage; pending?
               <MoonIcon className="size-3" aria-hidden="true" /> {t.sandbox.afterHoursShort} ·
             </span>
           )}
-          {pending ? t.sandbox.sending : formatTime(message.createdAt)}
+          {pending ? t.sandbox.sending : formatTime(locale, message.createdAt)}
         </p>
       </div>
     </li>

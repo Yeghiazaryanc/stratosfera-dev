@@ -19,7 +19,7 @@ function ConversationRow({
   selected: boolean;
   onSelect: (id: string) => void;
 }) {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const name = contactName(t, conversation.contact);
   const unread = conversation.unreadCount > 0;
   const human = conversation.mode === 'HUMAN';
@@ -64,7 +64,7 @@ function ConversationRow({
                 unread ? 'font-medium text-foreground' : 'text-muted-foreground',
               )}
             >
-              {formatListTime(conversation.lastMessageAt, intl)}
+              {formatListTime(conversation.lastMessageAt, locale)}
             </time>
           </span>
           <span className="flex min-w-0 items-center gap-2">
@@ -75,7 +75,7 @@ function ConversationRow({
               )}
             >
               {prefix}
-              {preview}
+              <span dir="auto">{preview}</span>
             </span>
             {unread && (
               <Badge variant="info" className="min-w-5 rounded-full px-1.5">

@@ -1,4 +1,6 @@
 import type { HandoffReason, InboxContact, MetaChannelType } from '@stratosfera/shared';
+import type { ActiveLocale } from '@/lib/i18n/config';
+import { formatDayMonth, formatShortDate, formatTime } from '@/lib/i18n/date-format';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 
 export function handoffReasonLabel(t: Dictionary, reason: HandoffReason | null): string {
@@ -32,16 +34,12 @@ export function contactInitials(name: string): string {
   return letters.join('').toUpperCase() || '?';
 }
 
-/** Today → time; this year → day + month; otherwise a short date. */
-export function formatListTime(iso: string, intl: string, now: Date = new Date()): string {
+/** Today → time; this year → day + month; otherwise a short date (viewer's zone). */
+export function formatListTime(iso: string, locale: ActiveLocale, now: Date = new Date()): string {
   const date = new Date(iso);
-  const sameDay = date.toDateString() === now.toDateString();
-  if (sameDay) {
-    return new Intl.DateTimeFormat(intl, { hour: '2-digit', minute: '2-digit' }).format(date);
-  }
-  const sameYear = date.getFullYear() === now.getFullYear();
-  return new Intl.DateTimeFormat(
-    intl,
-    sameYear ? { day: 'numeric', month: 'short' } : { dateStyle: 'short' },
-  ).format(date);
+  if (Number.isNaN(date.getTime())) return '';
+  if (date.toDateString() === now.toDateString()) return formatTime(locale, date);
+  return date.getFullYear() === now.getFullYear()
+    ? formatDayMonth(locale, date)
+    : formatShortDate(locale, date);
 }

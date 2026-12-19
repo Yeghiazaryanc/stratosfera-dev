@@ -94,7 +94,7 @@ export function TimePicker({
   disabled: boolean;
   idPrefix: string;
 }) {
-  const { t, intl } = useI18n();
+  const { t, locale } = useI18n();
   const data = availability?.data;
 
   const status = (() => {
@@ -227,7 +227,7 @@ export function TimePicker({
                       onChange({ ...selection, startAt: slot.startAt });
                     }}
                   >
-                    {formatSlotTime(slot.startAt, intl, timezone)}
+                    {formatSlotTime(slot.startAt, locale, timezone)}
                   </Button>
                 );
               })}

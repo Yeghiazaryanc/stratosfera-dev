@@ -28,6 +28,8 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
   --color-overlay: var(--overlay);
   --color-success: var(--success);
   --color-warning: var(--warning);
@@ -57,7 +59,7 @@
   --radius-xl: calc(var(--radius) + 4px);
 }
 
-/* ---- Light (default): Stratosfera Emerald / Teal ---- */
+/* ---- Light (default): Stratosfera Emerald ---- */
 :root {
   color-scheme: only light;
   --radius: 0.625rem;
@@ -67,21 +69,24 @@
   --card-foreground: #0f172a;
   --popover: #ffffff;
   --popover-foreground: #0f172a;
-  --primary: #0d9488;
-  --primary-hover: #0f766e;
+  --primary: #047857;
+  --primary-hover: #065f46;
   --primary-foreground: #ffffff;
   --secondary: #f1f5f9;
   --secondary-foreground: #0f172a;
   --muted: #f1f5f9;
   --muted-foreground: #64748b;
   --subtle-foreground: #475569;
-  --accent: #f0fdfa;
-  --accent-foreground: #0f766e;
+  --accent: #ecfdf5;
+  --accent-foreground: #047857;
   --destructive: #dc2626;
   --destructive-foreground: #ffffff;
   --border: #e2e8f0;
   --input: #cbd5e1;
-  --ring: #0d9488;
+  --ring: #059669;
+  /* Brand emerald for logo marks (AA-safe --primary is one step darker for text buttons). */
+  --brand: #059669;
+  --brand-foreground: #ffffff;
   --overlay: rgb(15 23 42 / 0.45);
   --success: #10b981;
   --warning: #d97706;
@@ -100,8 +105,8 @@
   --bubble-customer-foreground: #0f172a;
   --sidebar: #ffffff;
   --sidebar-foreground: #475569;
-  --sidebar-accent: #f0fdfa;
-  --sidebar-accent-foreground: #0f766e;
+  --sidebar-accent: #ecfdf5;
+  --sidebar-accent-foreground: #047857;
 }
 
 /* ---- Dark ---- */
@@ -113,21 +118,23 @@
   --card-foreground: #f8fafc;
   --popover: #162033;
   --popover-foreground: #f8fafc;
-  --primary: #14b8a6;
-  --primary-hover: #2dd4bf;
-  --primary-foreground: #042f2e;
+  --primary: #10b981;
+  --primary-hover: #34d399;
+  --primary-foreground: #022c22;
   --secondary: #1e293b;
   --secondary-foreground: #f8fafc;
   --muted: #1e293b;
   --muted-foreground: #94a3b8;
   --subtle-foreground: #cbd5e1;
-  --accent: rgb(19 78 74 / 0.45);
-  --accent-foreground: #5eead4;
+  --accent: rgb(6 78 59 / 0.45);
+  --accent-foreground: #6ee7b7;
   --destructive: #ef4444;
   --destructive-foreground: #ffffff;
   --border: #1e293b;
   --input: #334155;
-  --ring: #14b8a6;
+  --ring: #10b981;
+  --brand: #10b981;
+  --brand-foreground: #022c22;
   --overlay: rgb(2 6 23 / 0.7);
   --success: #10b981;
   --warning: #f59e0b;
@@ -146,8 +153,8 @@
   --bubble-customer-foreground: #f8fafc;
   --sidebar: #111827;
   --sidebar-foreground: #cbd5e1;
-  --sidebar-accent: rgb(19 78 74 / 0.45);
-  --sidebar-accent-foreground: #5eead4;
+  --sidebar-accent: rgb(6 78 59 / 0.45);
+  --sidebar-accent-foreground: #6ee7b7;
 }
 
 @layer base {

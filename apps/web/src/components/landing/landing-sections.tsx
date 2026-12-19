@@ -33,8 +33,8 @@ import { cn } from '@/lib/utils';
 function SectionHeader({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <div className="mx-auto max-w-2xl space-y-3 text-center">
-      <h2 className="text-2xl font-semibold tracking-tight break-words md:text-3xl">{title}</h2>
-      <p className="break-words text-subtle-foreground">{subtitle}</p>
+      <h2 className="text-2xl font-semibold tracking-tight text-balance break-words md:text-3xl">{title}</h2>
+      <p className="text-pretty break-words text-subtle-foreground">{subtitle}</p>
     </div>
   );
 }
@@ -120,10 +120,10 @@ export function Hero() {
           <Badge variant="outline" className="mx-auto bg-card lg:mx-0">
             {h.eyebrow}
           </Badge>
-          <h1 className="text-3xl font-semibold tracking-tight break-words sm:text-4xl md:text-5xl">
+          <h1 className="text-3xl font-semibold tracking-tight text-balance break-words sm:text-4xl md:text-5xl">
             {h.title}
           </h1>
-          <p className="mx-auto max-w-xl text-base break-words text-subtle-foreground md:text-lg lg:mx-0">
+          <p className="mx-auto max-w-xl text-base text-pretty break-words text-subtle-foreground md:text-lg lg:mx-0">
             {h.subtitle}
           </p>
           <div className="flex flex-col justify-center gap-3 sm:flex-row lg:justify-start">
@@ -306,7 +306,7 @@ export function CtaSection() {
   return (
     <Section>
       <div className="rounded-3xl bg-primary px-6 py-12 text-center text-primary-foreground md:px-12">
-        <h2 className="text-2xl font-semibold tracking-tight break-words md:text-3xl">{c.title}</h2>
+        <h2 className="text-2xl font-semibold tracking-tight text-balance break-words md:text-3xl">{c.title}</h2>
         <p className="mx-auto mt-3 max-w-xl break-words opacity-90">{c.body}</p>
         <Button asChild size="lg" variant="secondary" className="mt-6 min-h-11">
           <Link href="/register">

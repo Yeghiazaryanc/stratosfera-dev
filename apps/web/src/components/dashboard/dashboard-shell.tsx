@@ -346,7 +346,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               />
             </SheetContent>
           </Sheet>
-          <BrandMark className="size-7 text-sm lg:hidden" />
+          <BrandMark className="size-7 lg:hidden" />
 
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <span className="truncate text-sm font-semibold" title={tenant.name}>
