@@ -2,6 +2,7 @@ import type { Logger } from './lib/logger';
 import type { TokenCipher } from './lib/token-crypto';
 import { createAvailabilityService } from './modules/bookings/availability.service';
 import { createBookingService } from './modules/bookings/booking.service';
+import type { CalendarSyncScheduler } from './modules/bookings/calendar-sync-queue';
 import type { ReminderScheduler } from './modules/bookings/reminder-queue';
 import { createWaitlistService } from './modules/bookings/waitlist.service';
 import { createCalendarConnectionService } from './modules/calendar/calendar-connection.service';
@@ -14,6 +15,8 @@ export interface BookingDomainDeps {
   calendarProvider: CalendarProvider;
   cipher: TokenCipher;
   reminders: ReminderScheduler;
+  /** PENDING_SYNC retries; absent → no background re-sync. */
+  calendarSync?: CalendarSyncScheduler;
   engagement: EngagementScheduler;
   outboundWebhooks: OutboundWebhookScheduler;
   emailProvider: EmailProvider;
@@ -40,6 +43,7 @@ export function createBookingDomain(deps: BookingDomainDeps) {
     calendarService,
     calendarProvider: deps.calendarProvider,
     reminders: deps.reminders,
+    ...(deps.calendarSync !== undefined && { calendarSync: deps.calendarSync }),
     engagement: deps.engagement,
     outboundWebhooks: deps.outboundWebhooks,
     logger,

@@ -15,6 +15,7 @@ import type { EmbeddingProvider } from './modules/ai/embedding-provider';
 import type { LlmProvider } from './modules/ai/llm-provider';
 import type { MediaPreprocessor } from './modules/ai/media-preprocessor';
 import type { MediaProvider } from './modules/ai/media-provider';
+import type { CalendarSyncScheduler } from './modules/bookings/calendar-sync-queue';
 import type { EngagementScheduler } from './modules/engagement/engagement-queue';
 import { createOnboardingRouter } from './modules/onboarding/onboarding.routes';
 import { createOnboardingService } from './modules/onboarding/onboarding.service';
@@ -97,6 +98,7 @@ export interface AppDeps {
   tokenCipher: TokenCipher;
   oauthStateStore: OAuthStateStore;
   reminderScheduler: ReminderScheduler;
+  calendarSyncScheduler?: CalendarSyncScheduler;
   /** Smart Follow-Up + Review Booster producer. */
   engagementScheduler: EngagementScheduler;
   /** Outbound booking webhooks producer (Zapier / Make). */
@@ -207,6 +209,9 @@ export function createApp(deps: AppDeps): Express {
       calendarProvider: deps.calendarProvider,
       cipher: deps.tokenCipher,
       reminders: deps.reminderScheduler,
+      ...(deps.calendarSyncScheduler !== undefined && {
+        calendarSync: deps.calendarSyncScheduler,
+      }),
       engagement: deps.engagementScheduler,
       outboundWebhooks: deps.outboundWebhookScheduler,
       emailProvider: deps.emailProvider,

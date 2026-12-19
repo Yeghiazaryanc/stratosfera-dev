@@ -1,10 +1,16 @@
-import type { BookingResourceRow, Prisma } from '@stratosfera/db';
+import { type BookingResourceRow, type Prisma, withTenantContext } from '@stratosfera/db';
 import {
   AppError,
   type AvailabilityResource,
   type BookingMode,
   type BusinessHours,
+  type BusyInterval,
+  type CalendarBlocks,
+  type CategoryPool,
   type TimeInterval,
+  categoryKey,
+  classifyCalendarEvents,
+  isIanaTimezone,
   parseBusinessHours,
 } from '@stratosfera/shared';
 import type { Logger } from '../../lib/logger';
@@ -35,6 +41,9 @@ export interface BookableService {
   durationMinutes: number;
   priceMinor: number;
   currency: string;
+  category: string | null;
+  /** Normalized `category` (see `categoryKey`). */
+  categoryKey: string | null;
 }
 
 export interface BookingContext {
@@ -57,6 +66,10 @@ export async function loadSettings(
     select: { timezone: true },
   });
   if (tenant === null) throw new AppError('NOT_FOUND', 'Workspace not found');
+  // Never let a non-IANA zone reach the engine or Google Calendar.
+  if (!isIanaTimezone(tenant.timezone)) {
+    throw new AppError('CONFLICT', 'Workspace timezone is invalid. Please update it in Settings.');
+  }
   const config = await ensureAiConfig(tx, tenantId);
   return {
     timezone: tenant.timezone,
@@ -75,6 +88,33 @@ export async function loadSettings(
   };
 }
 
+const SERVICE_SELECT = {
+  id: true,
+  name: true,
+  durationMinutes: true,
+  priceMinor: true,
+  currency: true,
+  category: true,
+} as const;
+
+function toBookableService(row: {
+  id: string;
+  name: string;
+  durationMinutes: number;
+  priceMinor: number;
+  currency: string;
+  category: string | null;
+}): BookableService {
+  return { ...row, categoryKey: categoryKey(row.category) };
+}
+
+async function loadActiveResources(tx: Tx, tenantId: string): Promise<BookingResourceRow[]> {
+  return tx.bookingResource.findMany({
+    where: { tenantId, isActive: true },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+}
+
 /** Short-TX loader shared by availability and the booking engine. */
 export async function loadBookingContext(
   tx: Tx,
@@ -85,18 +125,51 @@ export async function loadBookingContext(
   const { timezone, settings } = await loadSettings(tx, tenantId);
   const service = await tx.service.findFirst({
     where: { id: serviceId, tenantId, isActive: true },
-    select: { id: true, name: true, durationMinutes: true, priceMinor: true, currency: true },
+    select: SERVICE_SELECT,
   });
   if (service === null) throw new AppError('NOT_FOUND', 'Service not found');
-  const resources = await tx.bookingResource.findMany({
-    where: { tenantId, isActive: true },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  const resources = await loadActiveResources(tx, tenantId);
+  return { timezone, settings, service: toBookableService(service), resources };
+}
+
+export interface ComboContext {
+  timezone: string;
+  settings: BookingSettings;
+  /** In the requested order (duplicates allowed). */
+  services: BookableService[];
+  resources: BookingResourceRow[];
+}
+
+/** Combo variant: every requested service must exist and be active. */
+export async function loadComboContext(
+  tx: Tx,
+  tenantId: string,
+  serviceIds: readonly string[],
+): Promise<ComboContext> {
+  await ensureDefaultResource(tx, tenantId);
+  const { timezone, settings } = await loadSettings(tx, tenantId);
+  const rows = await tx.service.findMany({
+    where: { id: { in: [...new Set(serviceIds)] }, tenantId, isActive: true },
+    select: SERVICE_SELECT,
   });
-  return { timezone, settings, service, resources };
+  const byId = new Map(rows.map((r) => [r.id, toBookableService(r)]));
+  const services = serviceIds.map((id) => {
+    const service = byId.get(id);
+    if (service === undefined) throw new AppError('NOT_FOUND', 'Service not found');
+    return service;
+  });
+  return { timezone, settings, services, resources: await loadActiveResources(tx, tenantId) };
 }
 
 export function toAvailabilityResource(row: BookingResourceRow): AvailabilityResource {
-  return { id: row.id, name: row.name, capacity: row.capacity, kind: row.kind };
+  return {
+    id: row.id,
+    name: row.name,
+    capacity: row.capacity,
+    kind: row.kind,
+    unitCapacity: row.unitCapacity,
+    categoryKey: categoryKey(row.category),
+  };
 }
 
 /** CONFIRMED DB bookings per resource overlapping `window` (optionally excluding one booking). */
@@ -106,8 +179,8 @@ export async function loadDbBusy(
   resourceIds: readonly string[],
   window: TimeInterval,
   excludeBookingId?: string,
-): Promise<Map<string, TimeInterval[]>> {
-  const busy = new Map<string, TimeInterval[]>();
+): Promise<Map<string, BusyInterval[]>> {
+  const busy = new Map<string, BusyInterval[]>();
   if (resourceIds.length === 0) return busy;
   const rows = await tx.booking.findMany({
     where: {
@@ -118,11 +191,11 @@ export async function loadDbBusy(
       endAt: { gt: window.start },
       ...(excludeBookingId !== undefined && { id: { not: excludeBookingId } }),
     },
-    select: { resourceId: true, startAt: true, endAt: true },
+    select: { resourceId: true, startAt: true, endAt: true, quantity: true },
   });
   for (const row of rows) {
     const list = busy.get(row.resourceId) ?? [];
-    list.push({ start: row.startAt, end: row.endAt });
+    list.push({ start: row.startAt, end: row.endAt, units: row.quantity });
     busy.set(row.resourceId, list);
   }
   return busy;
@@ -135,12 +208,66 @@ export function widen(window: TimeInterval, minutes: number): TimeInterval {
   };
 }
 
+export interface CalendarAvailability {
+  /** Full blocks + closures per resource (no `units` → whole resource). */
+  busy: Map<string, BusyInterval[]>;
+  /** Floating `[Category]` blocks pooled over the category's resources per calendar. */
+  pools: CategoryPool[];
+}
+
+const EMPTY_CALENDAR: CalendarAvailability = { busy: new Map(), pools: [] };
+
+/** Resources of `category` on a calendar; uncategorized ones only when none matches. */
+function categoryMembers(
+  onCalendar: readonly BookingResourceRow[],
+  key: string,
+): BookingResourceRow[] {
+  const matching = onCalendar.filter((r) => categoryKey(r.category) === key);
+  return matching.length > 0
+    ? matching
+    : onCalendar.filter((r) => categoryKey(r.category) === null);
+}
+
+/** Pure: maps per-calendar blocks onto the resources bound to each calendar. */
+export function applyCalendarBlocks(
+  resources: readonly BookingResourceRow[],
+  calendarOf: (r: BookingResourceRow) => string,
+  blocksByCalendar: ReadonlyMap<string, CalendarBlocks>,
+): CalendarAvailability {
+  const busy = new Map<string, BusyInterval[]>();
+  const pools: CategoryPool[] = [];
+  const push = (id: string, interval: BusyInterval) => {
+    const list = busy.get(id) ?? [];
+    list.push(interval);
+    busy.set(id, list);
+  };
+  for (const [calendarId, blocks] of blocksByCalendar) {
+    const onCalendar = resources.filter((r) => calendarOf(r) === calendarId);
+    for (const r of onCalendar) {
+      for (const b of blocks.fullBlocks) push(r.id, { start: b.start, end: b.end });
+    }
+    for (const c of blocks.closures) {
+      const targets =
+        c.categoryKey === null ? onCalendar : categoryMembers(onCalendar, c.categoryKey);
+      for (const r of targets) push(r.id, { start: c.start, end: c.end, closure: true });
+    }
+    for (const [key, intervals] of blocks.categoryBlocks) {
+      const members = categoryMembers(onCalendar, key);
+      if (members.length > 0)
+        pools.push({ resourceIds: members.map((r) => r.id), blocks: intervals });
+    }
+  }
+  return { busy, pools };
+}
+
 /**
- * Google FreeBusy per resource: each resource uses its own calendar
- * (`googleCalendarId`) or the tenant default, so a busy calendar only blocks
- * the resources bound to it. Degrades gracefully (logged, empty) on failure.
+ * Google Calendar blocks for every active resource: each resource uses its own
+ * calendar (`googleCalendarId`) or the tenant default. Events of the tenant's
+ * own bookings are recognised (private props / stored event ids) and skipped,
+ * so Postgres stays the single source for them. Degrades gracefully (logged,
+ * empty) on failure; event titles are never logged.
  */
-export async function loadGoogleBusy(
+export async function loadCalendarBlocks(
   calendarService: CalendarConnectionService,
   logger: Logger,
   args: {
@@ -150,37 +277,55 @@ export async function loadGoogleBusy(
     timezone: string;
     correlationId: string;
   },
-): Promise<Map<string, TimeInterval[]>> {
-  const perResource = new Map<string, TimeInterval[]>();
-  if (args.resources.length === 0) return perResource;
+): Promise<CalendarAvailability> {
+  if (args.resources.length === 0) return EMPTY_CALENDAR;
   try {
     const connection = await calendarService.getActiveConnection(args.tenantId);
-    if (connection === null) return perResource;
+    if (connection === null) return EMPTY_CALENDAR;
+    const ownEventIds = await withTenantContext(args.tenantId, async (tx) => {
+      const rows = await tx.booking.findMany({
+        where: {
+          tenantId: args.tenantId,
+          externalCalendarEventId: { not: null },
+          startAt: { lt: args.window.end },
+          endAt: { gt: args.window.start },
+        },
+        select: { externalCalendarEventId: true },
+      });
+      return new Set(
+        rows.flatMap((r) =>
+          r.externalCalendarEventId === null ? [] : [r.externalCalendarEventId],
+        ),
+      );
+    });
     const calendarOf = (r: BookingResourceRow) => r.googleCalendarId ?? connection.calendarId;
-    const byCalendar = await calendarService.getBusyIntervalsByCalendar(args.tenantId, {
+    const byCalendar = await calendarService.listEventsByCalendar(args.tenantId, {
       calendarIds: args.resources.map(calendarOf),
       timeMin: args.window.start,
       timeMax: args.window.end,
       timezone: args.timezone,
     });
-    if (byCalendar === null) return perResource;
-    for (const r of args.resources) {
-      perResource.set(r.id, byCalendar.get(calendarOf(r)) ?? []);
-    }
+    if (byCalendar === null) return EMPTY_CALENDAR;
+    const blocks = new Map(
+      [...byCalendar].map(([id, events]) => [
+        id,
+        classifyCalendarEvents(events, { timezone: args.timezone, ownEventIds }),
+      ]),
+    );
+    return applyCalendarBlocks(args.resources, calendarOf, blocks);
   } catch (err: unknown) {
     logger.warn(
       { err, tenantId: args.tenantId, correlationId: args.correlationId },
-      'google freebusy unavailable; continuing with database availability only',
+      'google calendar events unavailable; continuing with database availability only',
     );
-    return new Map();
+    return EMPTY_CALENDAR;
   }
-  return perResource;
 }
 
 export function mergeBusy(
-  ...maps: readonly ReadonlyMap<string, readonly TimeInterval[]>[]
-): Map<string, TimeInterval[]> {
-  const merged = new Map<string, TimeInterval[]>();
+  ...maps: readonly ReadonlyMap<string, readonly BusyInterval[]>[]
+): Map<string, BusyInterval[]> {
+  const merged = new Map<string, BusyInterval[]>();
   for (const map of maps) {
     for (const [id, intervals] of map) {
       merged.set(id, [...(merged.get(id) ?? []), ...intervals]);

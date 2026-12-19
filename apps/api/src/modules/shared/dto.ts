@@ -71,6 +71,7 @@ export function toServiceDto(row: ServiceRow): ServiceDto {
     durationMinutes: row.durationMinutes,
     priceMinor: row.priceMinor,
     currency: row.currency,
+    category: row.category,
     isActive: row.isActive,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

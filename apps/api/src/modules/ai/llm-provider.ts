@@ -4,6 +4,7 @@ import type {
   BusinessHours,
   DetectedLanguage,
   LlmProviderName,
+  LocalDateMapEntry,
   SupportedCurrency,
 } from '@stratosfera/shared';
 
@@ -39,6 +40,8 @@ export interface UpcomingBookingSummary {
   localEndDate: string;
   localEndTime: string;
   bookingMode: BookingMode;
+  /** Set when the booking is one leg of a sequential combo. */
+  comboGroupId?: string | null;
 }
 
 /** Booking facts for tool-calling turns (only present when booking tools are enabled). */
@@ -48,6 +51,11 @@ export interface BookingChatContext {
   today: string;
   /** Local "now" with weekday, e.g. "Saturday, 2026-12-19 17:54" (tenant timezone). */
   nowLocal: string;
+  /**
+   * Precomputed relative-date table (Today, Tomorrow, In 2 days … with weekday
+   * and YYYY-MM-DD) so small models never compute dates themselves.
+   */
+  dateMap?: readonly LocalDateMapEntry[];
   /** Name already known for this chat contact, if any. */
   customerName: string | null;
   /** This contact's upcoming CONFIRMED bookings (soonest first). */

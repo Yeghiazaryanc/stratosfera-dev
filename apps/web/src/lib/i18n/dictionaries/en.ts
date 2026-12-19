@@ -355,6 +355,7 @@ export const en = {
     bookingActions: {
       checked: 'Checked availability',
       booked: 'Booked',
+      combo_booked: 'Combo booked',
       rescheduled: 'Rescheduled',
       cancelled: 'Cancelled',
       conflict: 'Slot conflict',
@@ -519,6 +520,9 @@ export const en = {
     fieldNameHint: 'Tip: add the Armenian name too, e.g. “Կանացի սանրվածք / Women’s haircut”.',
     fieldDescription: 'Description (optional)',
     fieldDuration: 'Duration (min)',
+    fieldCategory: 'Category (optional)',
+    fieldCategoryHint:
+      'e.g. Hair, Massage. Matching resources only; leave empty to use any resource.',
     fieldPrice: 'Price',
     fieldCurrency: 'Currency',
     priceWholeOnly: 'Whole amounts only, e.g. 12000',
@@ -804,6 +808,22 @@ export const en = {
     fieldCapacity: 'Capacity (guests)',
     fieldCalendar: 'Google calendar ID',
     fieldCalendarHint: 'Leave empty to use the workspace default calendar.',
+    fieldUnitCapacity: 'Parallel units',
+    fieldUnitCapacityHint:
+      'How many identical units can be booked at the same time (e.g. 3 massage beds, 5 identical rooms). Guest capacity is per unit.',
+    fieldResourceCategory: 'Category (optional)',
+    fieldResourceCategoryHint:
+      'Services with the same category are booked only on matching resources. Google Calendar events titled “[Category] Client” take one unit of it.',
+    unitsBadge: '×{count} units',
+    quantityBadge: '×{count}',
+    comboBadge: 'Combo {position}/{total}',
+    fieldQuantity: 'Units',
+    calendarConventionsTitle: 'Google Calendar conventions',
+    calendarConventionsCategory: '“[Category] Client name” blocks one unit of that category.',
+    calendarConventionsClosed:
+      'Titles with CLOSED, BLOCKED, OFF or ՓԱԿ Է close the calendar (or just “[Category] CLOSED”).',
+    calendarConventionsOther:
+      'Any other busy event blocks every resource on that calendar; events marked “Free” are ignored.',
     resourceAdded: 'Resource added',
     resourceUpdated: 'Resource updated',
     resourceDeactivated: '“{name}” deactivated',

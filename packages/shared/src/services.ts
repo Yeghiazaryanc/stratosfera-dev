@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CategoryInputSchema } from './categories';
 import { nonEmptyPatch } from './common';
 import { MinorAmountSchema, SupportedCurrencySchema } from './currency';
 import { CursorPaginationQuerySchema, cursorPageSchema } from './pagination';
@@ -10,6 +11,7 @@ export const ServiceSchema = z.object({
   durationMinutes: z.number().int(),
   priceMinor: z.number().int(),
   currency: SupportedCurrencySchema,
+  category: z.string().nullable(),
   isActive: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -29,12 +31,14 @@ const ServiceFields = {
     .max(1440, { error: 'Maximum 24 hours' }),
   priceMinor: MinorAmountSchema,
   currency: SupportedCurrencySchema,
+  category: CategoryInputSchema,
   isActive: z.boolean(),
 };
 
 export const CreateServiceRequestSchema = z.object({
   ...ServiceFields,
   description: ServiceFields.description.optional(),
+  category: ServiceFields.category.optional(),
   isActive: ServiceFields.isActive.default(true),
 });
 export type CreateServiceRequest = z.infer<typeof CreateServiceRequestSchema>;
@@ -46,6 +50,7 @@ export const UpdateServiceRequestSchema = nonEmptyPatch(
     durationMinutes: ServiceFields.durationMinutes.optional(),
     priceMinor: ServiceFields.priceMinor.optional(),
     currency: ServiceFields.currency.optional(),
+    category: ServiceFields.category.optional(),
     isActive: ServiceFields.isActive.optional(),
   }),
 );

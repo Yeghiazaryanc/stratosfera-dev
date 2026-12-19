@@ -80,6 +80,7 @@ function RescheduleForm({
     partySize: booking.partySize ?? 1,
     adults: booking.adultsCount ?? 1,
     children: booking.childrenCount ?? 0,
+    quantity: booking.quantity,
   };
   const query = buildAvailabilityQuery(
     mode,

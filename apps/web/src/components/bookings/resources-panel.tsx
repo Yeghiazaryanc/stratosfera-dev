@@ -111,6 +111,12 @@ export function ResourcesPanel({ canManage }: { canManage: boolean }) {
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-medium break-words">{r.name}</p>
                       <Badge variant="outline">{t.bookings.kinds[r.kind]}</Badge>
+                      {r.category !== null && <Badge variant="outline">{r.category}</Badge>}
+                      {r.unitCapacity > 1 && (
+                        <Badge variant="muted">
+                          {fmt(t.bookings.unitsBadge, { count: r.unitCapacity })}
+                        </Badge>
+                      )}
                       {!r.isActive && <Badge variant="muted">{t.common.inactive}</Badge>}
                     </div>
                     <p className="mt-0.5 text-xs break-all text-muted-foreground">

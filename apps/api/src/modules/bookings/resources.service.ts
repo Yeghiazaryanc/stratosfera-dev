@@ -1,4 +1,4 @@
-import type { BookingResourceRow, Prisma } from '@stratosfera/db';
+import { type BookingResourceRow, type Prisma, isExclusionViolation } from '@stratosfera/db';
 import {
   AppError,
   type BookingResourceDto,
@@ -19,6 +19,8 @@ export function toBookingResourceDto(row: BookingResourceRow): BookingResourceDt
     name: row.name,
     kind: row.kind,
     capacity: row.capacity,
+    unitCapacity: row.unitCapacity,
+    category: row.category,
     googleCalendarId: row.googleCalendarId,
     isActive: row.isActive,
     createdAt: row.createdAt.toISOString(),
@@ -75,6 +77,8 @@ export async function createResource(
       name: input.name,
       kind: input.kind,
       capacity: input.capacity,
+      unitCapacity: input.unitCapacity,
+      category: input.category ?? null,
       googleCalendarId: input.googleCalendarId ?? null,
       isActive: input.isActive,
     },
@@ -85,7 +89,7 @@ export async function createResource(
     action: 'booking_resource.created',
     resourceType: 'booking_resource',
     resourceId: row.id,
-    metadata: { kind: row.kind, capacity: row.capacity },
+    metadata: { kind: row.kind, capacity: row.capacity, unitCapacity: row.unitCapacity },
     correlationId,
   });
   return toBookingResourceDto(row);
@@ -98,17 +102,38 @@ export async function updateResource(
   patch: UpdateBookingResourceRequest,
   correlationId: string,
 ): Promise<BookingResourceDto> {
+  // Booking lock BEFORE the row lock: the unit-capacity trigger takes the same
+  // advisory lock, so this order can never deadlock with a concurrent booking.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${auth.tenantId} || ':booking'))`;
   await findOwnResource(tx, auth.tenantId, id);
-  const row = await tx.bookingResource.update({
-    where: { id },
-    data: {
-      ...(patch.name !== undefined && { name: patch.name }),
-      ...(patch.kind !== undefined && { kind: patch.kind }),
-      ...(patch.capacity !== undefined && { capacity: patch.capacity }),
-      ...(patch.googleCalendarId !== undefined && { googleCalendarId: patch.googleCalendarId }),
-      ...(patch.isActive !== undefined && { isActive: patch.isActive }),
-    },
-  });
+  let row: BookingResourceRow;
+  try {
+    row = await tx.bookingResource.update({
+      where: { id },
+      data: {
+        ...(patch.name !== undefined && { name: patch.name }),
+        ...(patch.kind !== undefined && { kind: patch.kind }),
+        ...(patch.capacity !== undefined && { capacity: patch.capacity }),
+        ...(patch.unitCapacity !== undefined && { unitCapacity: patch.unitCapacity }),
+        ...(patch.category !== undefined && { category: patch.category }),
+        ...(patch.googleCalendarId !== undefined && { googleCalendarId: patch.googleCalendarId }),
+        ...(patch.isActive !== undefined && { isActive: patch.isActive }),
+      },
+    });
+  } catch (err: unknown) {
+    // DB guard: fewer units than are already booked at the same time.
+    if (
+      isExclusionViolation(err, 'booking_resources_unit_capacity_peak') ||
+      isExclusionViolation(err, 'bookings_no_overlap_confirmed')
+    ) {
+      const message = 'Upcoming bookings already use more units at the same time';
+      throw new AppError('VALIDATION_ERROR', message, {
+        fieldErrors: { unitCapacity: [message] },
+        cause: err,
+      });
+    }
+    throw err;
+  }
   await writeAudit(tx, {
     tenantId: auth.tenantId,
     actorUserId: auth.userId,

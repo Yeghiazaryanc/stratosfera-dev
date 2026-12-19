@@ -110,22 +110,33 @@ describe('MockCalendarProvider', () => {
     expect(provider.buildAuthorizationUrl('s.t')).toBe(
       '/api/v1/integrations/google/callback?state=s.t&code=mock-auth-code',
     );
-    const busy = await provider.getBusyIntervals('token', {
-      calendarIds: ['primary', 'room-2'],
+    const events = await provider.listEvents('token', {
+      calendarId: 'primary',
       timeMin: new Date('2026-12-15T00:00:00+04:00'),
       timeMax: new Date('2026-12-16T00:00:00+04:00'),
       timezone: 'Asia/Yerevan',
     });
-    expect(busy.get('primary')).toEqual([
-      { start: new Date('2026-12-15T09:00:00Z'), end: new Date('2026-12-15T10:00:00Z') },
-    ]);
-    expect(busy.get('room-2')).toEqual([]);
+    expect(events.find((e) => e.id === 'mock_lunch_2026-12-15')).toMatchObject({
+      summary: 'Lunch',
+      transparent: false,
+      start: { dateTime: '2026-12-15T09:00:00.000Z' },
+      end: { dateTime: '2026-12-15T10:00:00.000Z' },
+    });
+    expect(
+      await provider.listEvents('token', {
+        calendarId: 'room-2',
+        timeMin: new Date('2026-12-15T00:00:00+04:00'),
+        timeMax: new Date('2026-12-16T00:00:00+04:00'),
+        timezone: 'Asia/Yerevan',
+      }),
+    ).toEqual([]);
     const event = {
       summary: 'Haircut — Anna',
       description: '',
       startAt: new Date('2026-12-15T06:00:00Z'),
       endAt: new Date('2026-12-15T07:00:00Z'),
       timezone: 'Asia/Yerevan',
+      privateProps: {},
     };
     const a = await provider.createEvent('t', 'primary', event);
     const b = await provider.createEvent('t', 'primary', event);
@@ -334,6 +345,9 @@ describe('booking tools', () => {
     partySize: null,
     adultsCount: 2,
     childrenCount: 1,
+    quantity: 1,
+    comboGroupId: null,
+    comboPosition: null,
     estimatedValueMinor: 100_000,
     currency: 'AMD',
     isAfterHoursBooking: false,
@@ -367,10 +381,15 @@ describe('booking tools', () => {
           };
           return Promise.resolve(result);
         },
+        createCombo: unexpected,
         reschedule: unexpected,
         cancel: unexpected,
       },
-      availabilityService: { getAvailability: unexpected, findAlternativeDays: unexpected },
+      availabilityService: {
+        getAvailability: unexpected,
+        findAlternativeDays: unexpected,
+        getComboAvailability: unexpected,
+      },
       waitlistService: { create: unexpected },
     });
     return { tools, inputs };

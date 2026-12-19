@@ -51,6 +51,7 @@ export function createBookingsRouter(deps: BookingsRouterDeps): Router {
         ...(body.partySize !== undefined && { partySize: body.partySize }),
         ...(body.adultsCount !== undefined && { adultsCount: body.adultsCount }),
         ...(body.childrenCount !== undefined && { childrenCount: body.childrenCount }),
+        ...(body.quantity !== undefined && { quantity: body.quantity }),
         customerName: body.customerName,
         ...(body.customerPhone !== undefined && { customerPhone: body.customerPhone }),
         ...(body.customerEmail !== undefined && { customerEmail: body.customerEmail }),

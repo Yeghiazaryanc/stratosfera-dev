@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  type TimeInterval,
+  type CalendarEventLite,
   addLocalDays,
   toLocalDate,
   zonedDateTimeToUtc,
@@ -8,6 +8,7 @@ import {
 import type {
   CalendarEventInput,
   CalendarProvider,
+  ListEventsQuery,
   OAuthTokens,
   ProviderCalendar,
 } from './calendar-provider';
@@ -62,32 +63,31 @@ export class MockCalendarProvider implements CalendarProvider {
     return Promise.resolve(MOCK_CALENDARS.map((c) => ({ ...c })));
   }
 
-  getBusyIntervals(
-    _accessToken: string,
-    query: { calendarIds: readonly string[]; timeMin: Date; timeMax: Date; timezone: string },
-  ): Promise<Map<string, TimeInterval[]>> {
-    const result = new Map<string, TimeInterval[]>();
-    for (const id of query.calendarIds) {
-      if (id !== MOCK_LUNCH_CALENDAR_ID) {
-        result.set(id, []);
-        continue;
-      }
-      const busy: TimeInterval[] = [];
-      const lastDate = toLocalDate(query.timeMax, query.timezone);
-      for (
-        let date = toLocalDate(query.timeMin, query.timezone);
-        date <= lastDate;
-        date = addLocalDays(date, 1)
-      ) {
-        const lunch = {
-          start: zonedDateTimeToUtc(date, MOCK_LUNCH.start, query.timezone),
-          end: zonedDateTimeToUtc(date, MOCK_LUNCH.end, query.timezone),
-        };
-        if (lunch.start < query.timeMax && lunch.end > query.timeMin) busy.push(lunch);
-      }
-      result.set(id, busy);
+  /** Deterministic untagged "Lunch" busy event 13:00–14:00 local on the lunch calendar. */
+  listEvents(_accessToken: string, query: ListEventsQuery): Promise<CalendarEventLite[]> {
+    const events: CalendarEventLite[] = [];
+    if (query.calendarId !== MOCK_LUNCH_CALENDAR_ID) return Promise.resolve(events);
+    const lastDate = toLocalDate(query.timeMax, query.timezone);
+    for (
+      let date = addLocalDays(toLocalDate(query.timeMin, query.timezone), -1);
+      date <= lastDate;
+      date = addLocalDays(date, 1)
+    ) {
+      events.push({
+        id: `mock_lunch_${date}`,
+        status: 'confirmed',
+        transparent: false,
+        summary: 'Lunch',
+        start: { dateTime: localIso(date, MOCK_LUNCH.start, query.timezone) },
+        end: { dateTime: localIso(date, MOCK_LUNCH.end, query.timezone) },
+        privateProps: {},
+      });
     }
-    return Promise.resolve(result);
+    return Promise.resolve(events);
+  }
+
+  findEventByBookingId(): Promise<string | null> {
+    return Promise.resolve(null);
   }
 
   createEvent(
@@ -116,4 +116,9 @@ export class MockCalendarProvider implements CalendarProvider {
       scope: 'mock',
     };
   }
+}
+
+/** RFC 3339 instant of a local wall-clock time (UTC `Z` form is a valid offset). */
+function localIso(date: string, time: string, timezone: string): string {
+  return zonedDateTimeToUtc(date, time, timezone).toISOString();
 }

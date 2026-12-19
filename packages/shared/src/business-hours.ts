@@ -130,20 +130,33 @@ export function parseBusinessHours(value: unknown): BusinessHours {
   return BusinessHoursSchema.parse(value ?? {});
 }
 
+/** `Area/Location[/Sub]`, `UTC` or `Etc/…` names — rejects raw offsets such as `+04:00`. */
+const IANA_NAME_RE = /^(?:UTC|[A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z0-9_+-]+){1,2})$/;
+
+/**
+ * True for a real IANA timezone name known to the runtime's Intl database.
+ * Offset strings (`+04:00`), which newer engines also accept, are rejected so
+ * that only DST-aware zone names ever reach the engine or Google Calendar.
+ */
+export function isIanaTimezone(tz: string): boolean {
+  if (tz.length === 0 || tz.length > 64 || !IANA_NAME_RE.test(tz)) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch (err: unknown) {
+    if (err instanceof RangeError) return false;
+    throw err;
+  }
+}
+
+/** Throws a `RangeError` unless `tz` is a valid IANA timezone name. */
+export function assertIanaTimezone(tz: string): void {
+  if (!isIanaTimezone(tz)) throw new RangeError('Invalid IANA timezone');
+}
+
 /** Validates an IANA timezone name using the runtime's Intl database. */
 export const TimezoneSchema = z
   .string()
   .min(1)
   .max(64)
-  .refine(
-    (tz) => {
-      try {
-        new Intl.DateTimeFormat('en-US', { timeZone: tz });
-        return true;
-      } catch (err: unknown) {
-        if (err instanceof RangeError) return false;
-        throw err;
-      }
-    },
-    { error: 'Unknown IANA timezone' },
-  );
+  .refine(isIanaTimezone, { error: 'Unknown IANA timezone' });

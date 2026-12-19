@@ -1,11 +1,16 @@
+import { createHash } from 'node:crypto';
 import {
   AppError,
+  COMBO_MAX_LEGS,
+  COMBO_MIN_LEGS,
+  type ComboSlot,
   type BookingActionTelemetry,
   BookingActionTelemetrySchema,
   CustomerEmailSchema,
   CustomerPhoneSchema,
   LocalDateSchema,
   TimeOfDaySchema,
+  addLocalDays,
   resolveLocalDateTime,
   toLocalDate,
   WAITLIST_TIME_NOTE_MAX_LENGTH,
@@ -14,10 +19,10 @@ import {
 } from '@stratosfera/shared';
 import { z } from 'zod';
 import type { LlmToolDefinition, LlmToolResult, LlmToolset } from '../ai/llm-provider';
-import type { AvailabilityService } from './availability.service';
-import { DuplicateBookingError } from './booking-errors';
+import { ALTERNATIVE_DAYS_SCAN, type AvailabilityService } from './availability.service';
+import { ComboRescheduleError, DuplicateBookingError } from './booking-errors';
 import { MAX_SUGGESTED_SLOTS, suggestSlots } from './slot-suggestions';
-import type { BookingActor, BookingResult, BookingService } from './booking.service';
+import type { BookingActor, BookingResult, BookingService, ComboResult } from './booking.service';
 import type { WaitlistService } from './waitlist.service';
 
 const CheckAvailabilityArgs = z
@@ -27,6 +32,7 @@ const CheckAvailabilityArgs = z
     checkInDate: LocalDateSchema.optional(),
     checkOutDate: LocalDateSchema.optional(),
     partySize: z.number().int().min(1).max(1000).optional(),
+    quantity: z.number().int().min(1).max(1000).optional(),
     preferredTime: TimeOfDaySchema.optional(),
     afterTime: TimeOfDaySchema.optional(),
     beforeTime: TimeOfDaySchema.optional(),
@@ -50,6 +56,7 @@ const BookAppointmentArgs = z
     partySize: z.number().int().min(1).max(1000).optional(),
     adultsCount: z.number().int().min(1).max(1000).optional(),
     childrenCount: z.number().int().min(0).max(1000).optional(),
+    quantity: z.number().int().min(1).max(1000).optional(),
     customerName: z.string().trim().min(1).max(120),
     customerPhone: CustomerPhoneSchema.optional(),
     customerEmail: CustomerEmailSchema.optional(),
@@ -63,6 +70,50 @@ const BookAppointmentArgs = z
       (a.date !== undefined && a.time !== undefined) ||
       (a.checkInDate !== undefined && a.checkOutDate !== undefined),
     { error: 'Provide date and time (tenant local), or checkInDate and checkOutDate' },
+  )
+  .refine((a) => a.forSomeoneElse !== true || a.attendeeName !== undefined, {
+    error: 'attendeeName is required when forSomeoneElse is true',
+    path: ['attendeeName'],
+  });
+
+const ComboServiceIds = z
+  .array(z.uuid())
+  .min(COMBO_MIN_LEGS)
+  .max(COMBO_MAX_LEGS, { error: `A combo has at most ${String(COMBO_MAX_LEGS)} services` });
+
+const CheckComboArgs = z.object({
+  serviceIds: ComboServiceIds,
+  date: LocalDateSchema,
+  quantity: z.number().int().min(1).max(1000).optional(),
+  partySize: z.number().int().min(1).max(1000).optional(),
+  preferredTime: TimeOfDaySchema.optional(),
+  afterTime: TimeOfDaySchema.optional(),
+  beforeTime: TimeOfDaySchema.optional(),
+});
+
+const BookComboArgs = z
+  .object({
+    serviceIds: ComboServiceIds,
+    date: LocalDateSchema,
+    /** Business-local start of the FIRST service. */
+    time: TimeOfDaySchema,
+    legResourceIds: z.array(z.uuid()).max(COMBO_MAX_LEGS).optional(),
+    quantity: z.number().int().min(1).max(1000).optional(),
+    partySize: z.number().int().min(1).max(1000).optional(),
+    customerName: z.string().trim().min(1).max(120),
+    customerPhone: CustomerPhoneSchema.optional(),
+    customerEmail: CustomerEmailSchema.optional(),
+    forSomeoneElse: z.boolean().optional(),
+    attendeeName: z.string().trim().min(1).max(120).optional(),
+    attendeePhone: CustomerPhoneSchema.optional(),
+    notes: z.string().trim().max(1000).optional(),
+  })
+  .refine(
+    (a) => a.legResourceIds === undefined || a.legResourceIds.length === a.serviceIds.length,
+    {
+      error: 'legResourceIds must have one id per service',
+      path: ['legResourceIds'],
+    },
   )
   .refine((a) => a.forSomeoneElse !== true || a.attendeeName !== undefined, {
     error: 'attendeeName is required when forSomeoneElse is true',
@@ -111,6 +162,12 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
         checkInDate: { type: 'string', description: 'YYYY-MM-DD (multi-day only)' },
         checkOutDate: { type: 'string', description: 'YYYY-MM-DD (multi-day only)' },
         partySize: { type: 'integer', minimum: 1, description: 'Guests (table bookings)' },
+        quantity: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            'How many identical units the customer wants at once (e.g. 2 rooms, 2 tables, 2 massage beds side by side). Default 1.',
+        },
         preferredTime: {
           type: 'string',
           description: 'HH:MM local time the customer asked for; returns the 2 closest free slots',
@@ -144,6 +201,11 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
         partySize: { type: 'integer', minimum: 1 },
         adultsCount: { type: 'integer', minimum: 1, description: 'Adults (multi-day stays)' },
         childrenCount: { type: 'integer', minimum: 0, description: 'Children (multi-day stays)' },
+        quantity: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Identical units booked at once (same value as in check_availability)',
+        },
         customerName: {
           type: 'string',
           description:
@@ -200,6 +262,76 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
     },
   },
   {
+    name: 'check_combo_availability',
+    description:
+      'Find back-to-back times for 2–3 DIFFERENT services in ONE visit on the same day (e.g. haircut then manicure), with no gap between them. `serviceIds` in the order the customer wants them. Returns at most 2 `suggestedCombos`; call again with preferredTime / afterTime / beforeTime for other times.',
+    parameters: {
+      type: 'object',
+      properties: {
+        serviceIds: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 2,
+          maxItems: 3,
+          description: 'Service ids from the SERVICE CATALOG, in order',
+        },
+        date: { type: 'string', description: 'YYYY-MM-DD (business local)' },
+        quantity: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Identical units at once (default 1)',
+        },
+        partySize: { type: 'integer', minimum: 1, description: 'Guests (table bookings)' },
+        preferredTime: { type: 'string', description: 'HH:MM local start the customer asked for' },
+        afterTime: { type: 'string', description: 'HH:MM local; combos starting at or after' },
+        beforeTime: { type: 'string', description: 'HH:MM local; combos starting at or before' },
+      },
+      required: ['serviceIds', 'date'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'book_combo_appointment',
+    description:
+      'Book a combo returned by check_combo_availability as ONE atomic booking (all services or none). Pass the same `serviceIds`, the combo `localDate` as `date` and its `localStartTime` as `time` (business local — never UTC). Optionally pass each leg `resource.id` as `legResourceIds`.',
+    parameters: {
+      type: 'object',
+      properties: {
+        serviceIds: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 3 },
+        date: { type: 'string', description: 'YYYY-MM-DD, business local date of the combo' },
+        time: {
+          type: 'string',
+          description: 'HH:MM (24h), business local start of the FIRST service',
+        },
+        legResourceIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional resource id per service (same order as serviceIds)',
+        },
+        quantity: { type: 'integer', minimum: 1 },
+        partySize: { type: 'integer', minimum: 1 },
+        customerName: {
+          type: 'string',
+          description: 'Name of the customer you are chatting with (the requester)',
+        },
+        customerPhone: {
+          type: 'string',
+          description: "The chatting customer's own phone, if shared",
+        },
+        customerEmail: {
+          type: 'string',
+          description: "The chatting customer's own email, if shared",
+        },
+        forSomeoneElse: { type: 'boolean', description: 'true when booking for another person' },
+        attendeeName: { type: 'string', description: 'Required when forSomeoneElse is true' },
+        attendeePhone: { type: 'string' },
+        notes: { type: 'string', maxLength: 1000 },
+      },
+      required: ['serviceIds', 'date', 'time', 'customerName'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'join_waitlist',
     description:
       'Add this customer to the waitlist when no suitable time is free (fully booked or closed day) and they agree. The team is notified and will contact them when a slot opens.',
@@ -241,8 +373,11 @@ export interface BookingToolsetDeps {
   messageId: string;
   contactId: string;
   correlationId: string;
-  bookingService: Pick<BookingService, 'create' | 'reschedule' | 'cancel'>;
-  availabilityService: Pick<AvailabilityService, 'getAvailability' | 'findAlternativeDays'>;
+  bookingService: Pick<BookingService, 'create' | 'createCombo' | 'reschedule' | 'cancel'>;
+  availabilityService: Pick<
+    AvailabilityService,
+    'getAvailability' | 'findAlternativeDays' | 'getComboAvailability'
+  >;
   waitlistService: Pick<WaitlistService, 'create'>;
   /**
    * Live Safe Lead-Capture Mode (no connected calendar): only cancelling an
@@ -338,6 +473,69 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
     };
   }
 
+  function comboView(
+    combo: ComboSlot,
+    view: {
+      services: readonly { id: string; name: string; priceMinor: number; currency: string }[];
+      resourceNames: ReadonlyMap<string, string>;
+    },
+    quantity: number,
+  ) {
+    const start = new Date(combo.startAt);
+    const currency = view.services[0]?.currency ?? null;
+    return {
+      localDate: toLocalDate(start, deps.timezone),
+      localStartTime: toLocalTime(start, deps.timezone),
+      localEndTime: toLocalTime(new Date(combo.endAt), deps.timezone),
+      legs: combo.legs.map((leg, i) => ({
+        serviceId: leg.serviceId,
+        serviceName: view.services[i]?.name ?? '',
+        localTime: toLocalTime(new Date(leg.startAt), deps.timezone),
+        localEndTime: toLocalTime(new Date(leg.endAt), deps.timezone),
+        resource: { id: leg.resourceId, name: view.resourceNames.get(leg.resourceId) ?? '' },
+      })),
+      // Only summed when every service shares one currency.
+      ...(currency !== null &&
+        view.services.every((svc) => svc.currency === currency) && {
+          totalPriceMinor: view.services.reduce((sum, svc) => sum + svc.priceMinor, 0) * quantity,
+          currency,
+        }),
+    };
+  }
+
+  function comboConfirmation(result: ComboResult): LlmToolResult {
+    const first = result.legs[0];
+    const last = result.legs.at(-1);
+    record({
+      action: 'combo_booked',
+      comboGroupId: result.comboGroupId,
+      ...(first !== undefined && { bookingId: first.id, startAt: first.startAt }),
+      ...(last !== undefined && { endAt: last.endAt }),
+      ...(first !== undefined && { bookingMode: first.bookingMode }),
+      calendarSynced: result.calendarSynced.every(Boolean),
+    });
+    return {
+      ok: true,
+      data: {
+        status: 'combo_booked',
+        comboGroupId: result.comboGroupId,
+        legs: result.legs.map((b) => ({
+          bookingId: b.id,
+          serviceName: b.serviceName,
+          resourceName: b.resourceName,
+          localDate: toLocalDate(new Date(b.startAt), deps.timezone),
+          localTime: toLocalTime(new Date(b.startAt), deps.timezone),
+          localEndTime: toLocalTime(new Date(b.endAt), deps.timezone),
+        })),
+        totalValueMinor: result.totalValueMinor,
+        currency: first?.currency ?? null,
+        businessAddress: result.businessAddress,
+        googleMapsUrl: result.googleMapsUrl,
+        depositPaymentUrl: result.depositPaymentUrl,
+      },
+    };
+  }
+
   /** Business-local date + time → UTC instant, or a tool error the model can act on. */
   function localInstant(date: string, time: string): Date | LlmToolResult {
     const r = resolveLocalDateTime(date, time, deps.timezone);
@@ -360,6 +558,9 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
     try {
       return await run();
     } catch (err: unknown) {
+      if (err instanceof ComboRescheduleError) {
+        return { ok: false, code: 'COMBO_RESCHEDULE_UNSUPPORTED', message: err.message };
+      }
       if (err instanceof DuplicateBookingError) {
         record({ action: 'conflict', ...conflict });
         const e = err.existing;
@@ -406,6 +607,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
               ? { checkIn: a.checkInDate, checkOut: a.checkOutDate }
               : { date: a.date }),
             ...(a.partySize !== undefined && { partySize: a.partySize }),
+            ...(a.quantity !== undefined && { quantity: a.quantity }),
           },
           deps.correlationId,
         );
@@ -416,6 +618,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
             data: {
               mode: result.mode,
               available: result.available,
+              ...(result.closureOverlapped && { closedByCalendar: true }),
               nightsCount: result.nightsCount,
               totalPriceMinor: result.totalPriceMinor,
               currency: result.currency,
@@ -440,6 +643,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
                   serviceId: a.serviceId,
                   fromDate: result.date,
                   ...(a.partySize !== undefined && { partySize: a.partySize }),
+                  ...(a.quantity !== undefined && { quantity: a.quantity }),
                 },
                 deps.correlationId,
               )
@@ -451,6 +655,9 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
             mode: result.mode,
             date: result.date,
             closed: result.closed,
+            // CALENDAR_CLOSURE = the venue is closed that day (not merely full).
+            ...(result.closedReason !== null && { closedReason: result.closedReason }),
+            ...(result.closureOverlapped && !result.closed && { partlyClosed: true }),
             ...(a.preferredTime !== undefined && { preferredTime: a.preferredTime }),
             ...(a.afterTime !== undefined && { afterTime: a.afterTime }),
             ...(a.beforeTime !== undefined && { beforeTime: a.beforeTime }),
@@ -501,6 +708,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
               ...(a.partySize !== undefined && { partySize: a.partySize }),
               ...(a.adultsCount !== undefined && { adultsCount: a.adultsCount }),
               ...(a.childrenCount !== undefined && { childrenCount: a.childrenCount }),
+              ...(a.quantity !== undefined && { quantity: a.quantity }),
               customerName: a.customerName,
               ...(a.customerPhone !== undefined && { customerPhone: a.customerPhone }),
               ...(a.customerEmail !== undefined && { customerEmail: a.customerEmail }),
@@ -629,9 +837,110 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
             localDate: toLocalDate(startAt, deps.timezone),
             localTime: toLocalTime(startAt, deps.timezone),
             localEndTime: toLocalTime(new Date(b.endAt), deps.timezone),
+            // An AI cancel of one combo leg cancels the whole combo.
+            ...(b.comboGroupId !== null && { comboCancelled: true }),
           },
         };
       });
+    },
+
+    async check_combo_availability(raw) {
+      const parsed = CheckComboArgs.safeParse(raw);
+      if (!parsed.success) return invalidArgs(parsed.error);
+      const a = parsed.data;
+      return guard(async () => {
+        const dates = Array.from({ length: ALTERNATIVE_DAYS_SCAN + 1 }, (_, i) =>
+          addLocalDays(a.date, i),
+        );
+        const view = await deps.availabilityService.getComboAvailability(
+          deps.tenantId,
+          {
+            serviceIds: a.serviceIds,
+            dates,
+            ...(a.quantity !== undefined && { quantity: a.quantity }),
+            ...(a.partySize !== undefined && { partySize: a.partySize }),
+          },
+          deps.correlationId,
+        );
+        record({ action: 'checked', bookingMode: view.mode });
+        const [day, ...later] = view.days;
+        if (day === undefined) throw new Error('combo availability without days');
+        const window = {
+          preferredTime: a.preferredTime,
+          afterTime: a.afterTime,
+          beforeTime: a.beforeTime,
+        };
+        const { suggested, matchingCount } = suggestSlots(day.combos, window, deps.timezone);
+        // Strict cap: suggested + next-day combos never exceed MAX_SUGGESTED_SLOTS.
+        const room = MAX_SUGGESTED_SLOTS - suggested.length;
+        const nextAvailable =
+          suggested.length === 0
+            ? later
+                .filter((d) => d.combos.length > 0)
+                .slice(0, room)
+                .flatMap((d) => d.combos.slice(0, 1))
+            : [];
+        return {
+          ok: true,
+          data: {
+            mode: view.mode,
+            date: day.date,
+            closed: day.closed,
+            ...(day.closedReason !== null && { closedReason: day.closedReason }),
+            totalAvailableCount: day.combos.length,
+            matchingCount,
+            suggestedCombos: suggested.map((c) => comboView(c, view, a.quantity ?? 1)),
+            moreAvailable: day.combos.length > suggested.length,
+            ...(suggested.length === 0 && {
+              nextAvailableCombos: nextAvailable.map((c) => comboView(c, view, a.quantity ?? 1)),
+              waitlistAvailable: true,
+            }),
+          },
+        };
+      });
+    },
+
+    async book_combo_appointment(raw) {
+      const parsed = BookComboArgs.safeParse(raw);
+      if (!parsed.success) return invalidArgs(parsed.error);
+      const a = parsed.data;
+      const instant = localInstant(a.date, a.time);
+      if (!(instant instanceof Date)) return instant;
+      const digest = createHash('sha256')
+        .update(`${a.serviceIds.join(',')}|${a.date}T${a.time}`)
+        .digest('hex')
+        .slice(0, 16);
+      return guard(
+        async () => {
+          const result = await deps.bookingService.createCombo(
+            deps.tenantId,
+            {
+              serviceIds: a.serviceIds,
+              startAt: instant,
+              ...(a.legResourceIds !== undefined && { legResourceIds: a.legResourceIds }),
+              ...(a.quantity !== undefined && { quantity: a.quantity }),
+              ...(a.partySize !== undefined && { partySize: a.partySize }),
+              customerName: a.customerName,
+              ...(a.customerPhone !== undefined && { customerPhone: a.customerPhone }),
+              ...(a.customerEmail !== undefined && { customerEmail: a.customerEmail }),
+              ...(a.forSomeoneElse === true &&
+                a.attendeeName !== undefined && {
+                  attendee: {
+                    name: a.attendeeName,
+                    ...(a.attendeePhone !== undefined && { phone: a.attendeePhone }),
+                  },
+                }),
+              ...(a.notes !== undefined && a.notes !== '' && { notes: a.notes }),
+              // Deterministic: a retried turn can never double-book the combo.
+              idempotencyKey: `chat:${deps.conversationId}:${deps.messageId}:combo:${digest}`,
+            },
+            actor,
+            deps.correlationId,
+          );
+          return comboConfirmation(result);
+        },
+        { startAt: instant.toISOString() },
+      );
     },
   };
 

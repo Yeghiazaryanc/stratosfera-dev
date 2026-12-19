@@ -22,6 +22,7 @@ import { createEngagementScheduler } from './modules/engagement/engagement-queue
 import { createIndexingQueue } from './modules/knowledge/indexing-queue';
 import { createUrlFetcher } from './modules/knowledge/url-fetcher';
 import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto';
+import { createCalendarSyncScheduler } from './modules/bookings/calendar-sync-queue';
 import { createReminderScheduler } from './modules/bookings/reminder-queue';
 import { createRedisOAuthStateStore } from './modules/calendar/oauth-state';
 import { createCalendarProvider } from './modules/calendar/provider-factory';
@@ -51,6 +52,12 @@ const indexingQueue = createIndexingQueue({
 });
 
 const reminderScheduler = createReminderScheduler({
+  connection: queueConnection,
+  prefix: env.BULLMQ_PREFIX,
+  logger,
+});
+
+const calendarSyncScheduler = createCalendarSyncScheduler({
   connection: queueConnection,
   prefix: env.BULLMQ_PREFIX,
   logger,
@@ -114,6 +121,7 @@ const app = createApp({
   tokenCipher: createTokenCipher(resolveTokenMasterSecret(env)),
   oauthStateStore: createRedisOAuthStateStore(redis),
   reminderScheduler,
+  calendarSyncScheduler,
   engagementScheduler,
   outboundWebhookScheduler,
   webhookDeliverer: createWebhookDeliverer(),
@@ -192,6 +200,7 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
     Promise.all([
       indexingQueue.close(),
       reminderScheduler.close(),
+      calendarSyncScheduler.close(),
       engagementScheduler.close(),
       outboundWebhookScheduler.close(),
       metaInboundQueue.close(),

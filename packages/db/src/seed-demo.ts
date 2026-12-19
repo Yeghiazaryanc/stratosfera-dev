@@ -45,6 +45,8 @@ interface DemoService {
   description: string;
   durationMinutes: number;
   priceMinor: number;
+  /** Matches resource categories (null → any resource). */
+  category: string | null;
 }
 
 /** AMD has 0 minor-unit decimals: priceMinor === price in dram. */
@@ -55,6 +57,7 @@ const DEMO_SERVICES: readonly DemoService[] = [
     description: 'Wash, cut and blow-dry styling by a senior stylist.',
     durationMinutes: 60,
     priceMinor: 12_000,
+    category: 'Hair',
   },
   {
     id: '6f1d2b7e-0002-4c3e-9d8a-a0b1c2d3e4f5',
@@ -62,6 +65,7 @@ const DEMO_SERVICES: readonly DemoService[] = [
     description: 'Classic or fade cut, includes wash and styling.',
     durationMinutes: 40,
     priceMinor: 7_000,
+    category: 'Hair',
   },
   {
     id: '6f1d2b7e-0003-4c3e-9d8a-a0b1c2d3e4f5',
@@ -69,6 +73,7 @@ const DEMO_SERVICES: readonly DemoService[] = [
     description: 'Full single-tone coloring with premium ammonia-free dye (medium length).',
     durationMinutes: 150,
     priceMinor: 35_000,
+    category: 'Hair',
   },
   {
     id: '6f1d2b7e-0004-4c3e-9d8a-a0b1c2d3e4f5',
@@ -76,6 +81,7 @@ const DEMO_SERVICES: readonly DemoService[] = [
     description: 'Hygienic manicure with long-lasting gel polish.',
     durationMinutes: 75,
     priceMinor: 10_000,
+    category: 'Nails',
   },
   {
     id: '6f1d2b7e-0005-4c3e-9d8a-a0b1c2d3e4f5',
@@ -83,6 +89,7 @@ const DEMO_SERVICES: readonly DemoService[] = [
     description: 'Spa pedicure with polish of your choice.',
     durationMinutes: 90,
     priceMinor: 13_000,
+    category: 'Nails',
   },
   {
     id: '6f1d2b7e-0006-4c3e-9d8a-a0b1c2d3e4f5',
@@ -90,6 +97,7 @@ const DEMO_SERVICES: readonly DemoService[] = [
     description: 'Deep cleansing facial with hydrating mask.',
     durationMinutes: 60,
     priceMinor: 18_000,
+    category: null,
   },
 ];
 
@@ -116,8 +124,25 @@ const DEMO_TIMEZONE = 'Asia/Yerevan';
 
 /** Starter specialists (each may later be bound to its own Google calendar). */
 const DEMO_RESOURCES = [
-  { id: '6f1d2b7e-0a01-4c3e-9d8a-a0b1c2d3e4f5', name: 'Master Ani' },
-  { id: '6f1d2b7e-0a02-4c3e-9d8a-a0b1c2d3e4f5', name: 'Master Tatev' },
+  {
+    id: '6f1d2b7e-0a01-4c3e-9d8a-a0b1c2d3e4f5',
+    name: 'Master Ani',
+    category: 'Hair',
+    unitCapacity: 1,
+  },
+  {
+    id: '6f1d2b7e-0a02-4c3e-9d8a-a0b1c2d3e4f5',
+    name: 'Master Tatev',
+    category: 'Hair',
+    unitCapacity: 1,
+  },
+  // Two identical manicure stations: parallel bookings up to 2.
+  {
+    id: '6f1d2b7e-0a03-4c3e-9d8a-a0b1c2d3e4f5',
+    name: 'Nail desk',
+    category: 'Nails',
+    unitCapacity: 2,
+  },
 ] as const;
 
 interface DemoBooking {
@@ -172,7 +197,14 @@ function workingDayAhead(n: number): string {
 
 async function seedBookings(tx: Prisma.TransactionClient): Promise<void> {
   for (const resource of DEMO_RESOURCES) {
-    const data = { name: resource.name, kind: 'SPECIALIST', capacity: 1, isActive: true } as const;
+    const data = {
+      name: resource.name,
+      kind: 'SPECIALIST',
+      capacity: 1,
+      unitCapacity: resource.unitCapacity,
+      category: resource.category,
+      isActive: true,
+    } as const;
     await tx.bookingResource.upsert({
       where: { id: resource.id },
       create: { id: resource.id, tenantId: DEMO_TENANT_ID, ...data },
@@ -385,6 +417,7 @@ export async function seedDemo(): Promise<void> {
         description: service.description,
         durationMinutes: service.durationMinutes,
         priceMinor: service.priceMinor,
+        category: service.category,
         currency: 'AMD',
         isActive: true,
       };

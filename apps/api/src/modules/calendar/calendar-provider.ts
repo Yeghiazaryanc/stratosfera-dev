@@ -1,4 +1,4 @@
-import type { CalendarProviderMode, TimeInterval } from '@stratosfera/shared';
+import type { CalendarEventLite, CalendarProviderMode } from '@stratosfera/shared';
 
 export const CALENDAR_HTTP_TIMEOUT_MS = 10_000;
 
@@ -22,6 +22,16 @@ export interface CalendarEventInput {
   startAt: Date;
   endAt: Date;
   timezone: string;
+  /** `extendedProperties.private` (booking / resource / combo ids — never PII). */
+  privateProps: Readonly<Record<string, string>>;
+}
+
+export interface ListEventsQuery {
+  calendarId: string;
+  timeMin: Date;
+  timeMax: Date;
+  /** Tenant IANA timezone (all-day events are pinned to it). */
+  timezone: string;
 }
 
 /** Pluggable calendar backend (Google Calendar or a deterministic offline mock). */
@@ -31,18 +41,29 @@ export interface CalendarProvider {
   exchangeCode(code: string, signal?: AbortSignal): Promise<OAuthTokens>;
   refreshAccessToken(refreshToken: string, signal?: AbortSignal): Promise<OAuthTokens>;
   listCalendars(accessToken: string, signal?: AbortSignal): Promise<ProviderCalendar[]>;
-  /** Busy intervals per calendar id within `[timeMin, timeMax)`. */
-  getBusyIntervals(
+  /**
+   * Single (expanded recurring) events overlapping `[timeMin, timeMax)`,
+   * all pages. Titles are returned for in-memory classification only.
+   */
+  listEvents(
     accessToken: string,
-    query: { calendarIds: readonly string[]; timeMin: Date; timeMax: Date; timezone: string },
+    query: ListEventsQuery,
     signal?: AbortSignal,
-  ): Promise<Map<string, TimeInterval[]>>;
+  ): Promise<CalendarEventLite[]>;
+  /** App-created event of a booking (private-property lookup), or null. */
+  findEventByBookingId(
+    accessToken: string,
+    calendarId: string,
+    bookingId: string,
+    signal?: AbortSignal,
+  ): Promise<string | null>;
   createEvent(
     accessToken: string,
     calendarId: string,
     event: CalendarEventInput,
     signal?: AbortSignal,
   ): Promise<{ eventId: string }>;
+  /** Throws `CalendarProviderError('not_found')` when the event no longer exists. */
   updateEvent(
     accessToken: string,
     calendarId: string,
@@ -60,7 +81,13 @@ export interface CalendarProvider {
 }
 
 export type CalendarProviderErrorKind =
-  'invalid_grant' | 'unauthorized' | 'timeout' | 'network' | 'http_error' | 'invalid_response';
+  | 'invalid_grant'
+  | 'unauthorized'
+  | 'not_found'
+  | 'timeout'
+  | 'network'
+  | 'http_error'
+  | 'invalid_response';
 
 /** Typed provider failure; `message` is internal (logged), never returned to clients. */
 export class CalendarProviderError extends Error {

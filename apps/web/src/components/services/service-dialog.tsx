@@ -3,6 +3,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   CURRENCY_DECIMALS,
+  CATEGORY_MAX_LENGTH,
   type ServiceDto,
   SUPPORTED_CURRENCIES,
   type SupportedCurrency,
@@ -48,6 +49,11 @@ const ServiceFormSchema = z
   .object({
     name: z.string().trim().min(1, { error: 'Enter a service name' }).max(120),
     description: z.string().trim().max(1000),
+    category: z
+      .string()
+      .trim()
+      .max(CATEGORY_MAX_LENGTH)
+      .refine((v) => !/[[\]]/.test(v), { error: 'Square brackets are not allowed' }),
     durationMinutes: z
       .number({ error: 'Enter a duration in minutes' })
       .int({ error: 'Whole minutes only' })
@@ -70,11 +76,20 @@ type ServiceFormValues = z.infer<typeof ServiceFormSchema>;
 
 function defaults(service: ServiceDto | null, currency: SupportedCurrency): ServiceFormValues {
   if (service === null) {
-    return { name: '', description: '', durationMinutes: 60, price: '', currency, isActive: true };
+    return {
+      name: '',
+      description: '',
+      category: '',
+      durationMinutes: 60,
+      price: '',
+      currency,
+      isActive: true,
+    };
   }
   return {
     name: service.name,
     description: service.description ?? '',
+    category: service.category ?? '',
     durationMinutes: service.durationMinutes,
     price: minorToMajorString(service.priceMinor, service.currency),
     currency: service.currency,
@@ -121,6 +136,7 @@ export function ServiceDialog({
     const payload = {
       name: values.name,
       description: values.description === '' ? null : values.description,
+      category: values.category === '' ? null : values.category,
       durationMinutes: values.durationMinutes,
       priceMinor,
       currency: values.currency,
@@ -140,6 +156,7 @@ export function ServiceDialog({
             else if (
               field === 'name' ||
               field === 'description' ||
+              field === 'category' ||
               field === 'durationMinutes' ||
               field === 'currency'
             ) {
@@ -199,6 +216,21 @@ export function ServiceDialog({
               rows={2}
               disabled={pending}
               {...form.register('description')}
+            />
+          </FormField>
+          <FormField
+            id="svc-category"
+            label={t.services.fieldCategory}
+            error={errors.category?.message}
+            description={t.services.fieldCategoryHint}
+          >
+            <Input
+              {...fieldA11y('svc-category', errors.category?.message)}
+              placeholder="Massage"
+              autoComplete="off"
+              maxLength={CATEGORY_MAX_LENGTH}
+              disabled={pending}
+              {...form.register('category')}
             />
           </FormField>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

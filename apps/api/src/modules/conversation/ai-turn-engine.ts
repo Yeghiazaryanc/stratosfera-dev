@@ -12,6 +12,7 @@ import {
   toLocalDate,
   toLocalTime,
   weekdayOfLocalDate,
+  buildLocalDateMap,
 } from '@stratosfera/shared';
 import type { Logger } from '../../lib/logger';
 import type { ObjectStorage } from '../../lib/storage/object-storage';
@@ -236,6 +237,7 @@ export async function loadTurnContext(
       startAt: true,
       endAt: true,
       bookingMode: true,
+      comboGroupId: true,
       service: { select: { name: true } },
       resource: { select: { name: true } },
     },
@@ -244,6 +246,7 @@ export async function loadTurnContext(
     bookingMode: config.bookingMode,
     today: toLocalDate(current, tenant.timezone),
     nowLocal: localNowLabel(current, tenant.timezone),
+    dateMap: buildLocalDateMap(current, tenant.timezone),
     customerName: contact.displayName,
     upcomingBookings: upcoming.map((b) => ({
       id: b.id,
@@ -254,6 +257,7 @@ export async function loadTurnContext(
       localEndDate: toLocalDate(b.endAt, tenant.timezone),
       localEndTime: toLocalTime(b.endAt, tenant.timezone),
       bookingMode: b.bookingMode,
+      comboGroupId: b.comboGroupId,
     })),
     businessAddress: config.businessAddress,
     googleMapsUrl: config.googleMapsUrl,

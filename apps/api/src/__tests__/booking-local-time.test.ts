@@ -30,6 +30,9 @@ function dto(startAt: Date, endAt: Date): BookingDto {
     partySize: null,
     adultsCount: null,
     childrenCount: null,
+    quantity: 1,
+    comboGroupId: null,
+    comboPosition: null,
     estimatedValueMinor: 500_000,
     currency: 'AMD',
     isAfterHoursBooking: false,
@@ -73,9 +76,14 @@ function recordingToolset(timezone: string) {
         const startAt = 'startAt' in input ? input.startAt : new Date(0);
         return Promise.resolve(result(startAt));
       },
+      createCombo: unexpected,
       cancel: unexpected,
     },
-    availabilityService: { getAvailability: unexpected, findAlternativeDays: unexpected },
+    availabilityService: {
+      getAvailability: unexpected,
+      findAlternativeDays: unexpected,
+      getComboAvailability: unexpected,
+    },
     waitlistService: { create: unexpected },
   });
   return { tools, creates, reschedules };

@@ -1,10 +1,11 @@
-import type { TimeInterval } from '@stratosfera/shared';
+import { CALENDAR_PRIVATE_BOOKING_ID, type CalendarEventLite } from '@stratosfera/shared';
 import { z } from 'zod';
 import {
   CALENDAR_HTTP_TIMEOUT_MS,
   type CalendarEventInput,
   type CalendarProvider,
   CalendarProviderError,
+  type ListEventsQuery,
   type OAuthTokens,
   type ProviderCalendar,
 } from './calendar-provider';
@@ -40,22 +41,33 @@ const CalendarListSchema = z.object({
     .default([]),
 });
 
-const FreeBusySchema = z.object({
-  calendars: z.record(
-    z.string(),
-    z.object({
-      busy: z
-        .array(
-          z.object({
-            start: z.iso.datetime({ offset: true }),
-            end: z.iso.datetime({ offset: true }),
-          }),
-        )
-        .default([]),
-      errors: z.array(z.object({ reason: z.string() })).optional(),
-    }),
-  ),
+const EventTimeSchema = z.union([
+  z.object({ dateTime: z.iso.datetime({ offset: true }) }),
+  z.object({ date: z.iso.date() }),
+]);
+
+const EventItemSchema = z.object({
+  id: z.string().min(1),
+  status: z.enum(['confirmed', 'tentative', 'cancelled']).default('confirmed'),
+  transparency: z.enum(['opaque', 'transparent']).optional(),
+  summary: z.string().default(''),
+  // Cancelled instances may omit times; they are skipped before use.
+  start: EventTimeSchema.optional(),
+  end: EventTimeSchema.optional(),
+  extendedProperties: z.object({ private: z.record(z.string(), z.string()).optional() }).optional(),
 });
+
+const EventsPageSchema = z.object({
+  items: z.array(EventItemSchema).default([]),
+  nextPageToken: z.string().min(1).optional(),
+});
+
+/** Partial response: only what classification needs (no attendees / descriptions). */
+const EVENT_LIST_FIELDS =
+  'nextPageToken,items(id,status,transparency,summary,start(date,dateTime),end(date,dateTime),extendedProperties/private)';
+const EVENTS_PAGE_SIZE = 250;
+/** 10 × 250 events per calendar and window; beyond that the lookup fails closed to DB-only. */
+export const MAX_EVENT_PAGES = 10;
 
 const EventSchema = z.object({ id: z.string().min(1) });
 
@@ -126,41 +138,82 @@ export class GoogleCalendarProvider implements CalendarProvider {
     return parsed.items.map((c) => ({ id: c.id, summary: c.summary, primary: c.primary === true }));
   }
 
-  async getBusyIntervals(
+  async listEvents(
     accessToken: string,
-    query: { calendarIds: readonly string[]; timeMin: Date; timeMax: Date; timezone: string },
+    query: ListEventsQuery,
     signal?: AbortSignal,
-  ): Promise<Map<string, TimeInterval[]>> {
-    const result = new Map<string, TimeInterval[]>();
-    if (query.calendarIds.length === 0) return result;
-    const json = await this.apiRequest(
-      accessToken,
-      'POST',
-      '/freeBusy',
-      {
+  ): Promise<CalendarEventLite[]> {
+    const events: CalendarEventLite[] = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
+      const params = new URLSearchParams({
         timeMin: query.timeMin.toISOString(),
         timeMax: query.timeMax.toISOString(),
         timeZone: query.timezone,
-        items: query.calendarIds.map((id) => ({ id })),
-      },
+        singleEvents: 'true',
+        showDeleted: 'false',
+        maxResults: String(EVENTS_PAGE_SIZE),
+        fields: EVENT_LIST_FIELDS,
+      });
+      if (pageToken !== undefined) params.set('pageToken', pageToken);
+      const json = await this.apiRequest(
+        accessToken,
+        'GET',
+        `/calendars/${encodeURIComponent(query.calendarId)}/events?${params.toString()}`,
+        undefined,
+        signal,
+      );
+      const parsed = this.validate(EventsPageSchema, json, 'events.list');
+      for (const item of parsed.items) {
+        if (item.start === undefined || item.end === undefined) continue;
+        events.push({
+          id: item.id,
+          status: item.status,
+          transparent: item.transparency === 'transparent',
+          summary: item.summary,
+          start: item.start,
+          end: item.end,
+          privateProps: item.extendedProperties?.private ?? {},
+        });
+      }
+      pageToken = parsed.nextPageToken;
+      if (pageToken === undefined) return events;
+    }
+    throw new CalendarProviderError(
+      'invalid_response',
+      `Google events.list exceeded ${String(MAX_EVENT_PAGES)} pages`,
+    );
+  }
+
+  async findEventByBookingId(
+    accessToken: string,
+    calendarId: string,
+    bookingId: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const params = new URLSearchParams({
+      privateExtendedProperty: `${CALENDAR_PRIVATE_BOOKING_ID}=${bookingId}`,
+      showDeleted: 'false',
+      maxResults: '5',
+      fields: 'items(id,status)',
+    });
+    const json = await this.apiRequest(
+      accessToken,
+      'GET',
+      `/calendars/${encodeURIComponent(calendarId)}/events?${params.toString()}`,
+      undefined,
       signal,
     );
-    const parsed = this.validate(FreeBusySchema, json, 'freeBusy');
-    for (const id of query.calendarIds) {
-      const entry = parsed.calendars[id];
-      if (entry === undefined) continue;
-      if (entry.errors !== undefined && entry.errors.length > 0) {
-        throw new CalendarProviderError(
-          'http_error',
-          `freeBusy reported errors for a calendar: ${entry.errors.map((e) => e.reason).join(',')}`,
-        );
-      }
-      result.set(
-        id,
-        entry.busy.map((b) => ({ start: new Date(b.start), end: new Date(b.end) })),
-      );
-    }
-    return result;
+    const parsed = this.validate(
+      z.object({
+        items: z
+          .array(z.object({ id: z.string().min(1), status: z.string().optional() }))
+          .default([]),
+      }),
+      json,
+      'events.list(privateExtendedProperty)',
+    );
+    return parsed.items.find((i) => i.status !== 'cancelled')?.id ?? null;
   }
 
   async createEvent(
@@ -281,7 +334,11 @@ export class GoogleCalendarProvider implements CalendarProvider {
       // Drain without logging: Google error bodies can echo request data.
       await response.body?.cancel();
       throw new CalendarProviderError(
-        response.status === 401 ? 'unauthorized' : 'http_error',
+        response.status === 401
+          ? 'unauthorized'
+          : response.status === 404 || response.status === 410
+            ? 'not_found'
+            : 'http_error',
         `Google Calendar ${method} responded with HTTP ${String(response.status)}`,
         { httpStatus: response.status },
       );
@@ -341,5 +398,6 @@ function toGoogleEvent(event: CalendarEventInput) {
     description: event.description,
     start: { dateTime: event.startAt.toISOString(), timeZone: event.timezone },
     end: { dateTime: event.endAt.toISOString(), timeZone: event.timezone },
+    extendedProperties: { private: { ...event.privateProps } },
   };
 }

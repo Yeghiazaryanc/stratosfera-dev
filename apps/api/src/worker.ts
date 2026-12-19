@@ -1,6 +1,6 @@
 /**
  * Background worker process: consumes the `knowledge-indexing`,
- * `booking-reminders`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`,
+ * `booking-reminders`, `calendar-sync`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`,
  * `ai-reply-debounce` and `password-reset` BullMQ queues.
  *
  *   pnpm --filter @stratosfera/api dev:worker
@@ -18,6 +18,8 @@ import {
   createLlmProvider,
   createMediaProvider,
 } from './modules/ai/provider-factory';
+import { createCalendarSyncScheduler } from './modules/bookings/calendar-sync-queue';
+import { createCalendarSyncWorker } from './modules/bookings/calendar-sync-worker';
 import { createReminderScheduler } from './modules/bookings/reminder-queue';
 import {
   createBookingReminderWorker,
@@ -74,6 +76,11 @@ const producers = {
     prefix: env.BULLMQ_PREFIX,
     logger,
   }),
+  calendarSync: createCalendarSyncScheduler({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
   engagement: createEngagementScheduler({
     connection: producerConnection,
     prefix: env.BULLMQ_PREFIX,
@@ -91,10 +98,13 @@ const producers = {
   }),
 };
 
+const calendarProvider = createCalendarProvider(env, logger);
+
 const bookingDomain = createBookingDomain({
-  calendarProvider: createCalendarProvider(env, logger),
+  calendarProvider,
   cipher,
   reminders: producers.reminders,
+  calendarSync: producers.calendarSync,
   engagement: producers.engagement,
   outboundWebhooks: producers.outboundWebhooks,
   emailProvider,
@@ -136,6 +146,13 @@ const reminders = createBookingReminderWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
   dispatcher: createReminderDispatcher({ logger, emailProvider, meta: metaOutbound }),
+  logger,
+});
+
+const calendarSync = createCalendarSyncWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  sync: { calendarService: bookingDomain.calendarService, calendarProvider },
   logger,
 });
 
@@ -200,6 +217,7 @@ const passwordResets = createPasswordResetWorker({
 const consumers = [
   indexing,
   reminders,
+  calendarSync,
   engagement,
   webhooks,
   metaInbound,

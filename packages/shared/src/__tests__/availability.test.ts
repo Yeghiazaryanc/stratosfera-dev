@@ -96,7 +96,13 @@ describe('computeHourlyAvailability (Asia/Yerevan)', () => {
 
   it('returns no slots on a closed day', () => {
     const result = hourly({ date: '2026-12-13' });
-    expect(result).toEqual({ date: '2026-12-13', closed: true, slots: [] });
+    expect(result).toEqual({
+      date: '2026-12-13',
+      closed: true,
+      closedReason: 'BUSINESS_HOURS',
+      closureOverlapped: false,
+      slots: [],
+    });
   });
 
   it('excludes past slots and slots inside the minimum lead time', () => {
@@ -264,6 +270,7 @@ describe('computeMultiDayAvailability (hotel)', () => {
       totalPriceMinor: 150_000,
       totalGuests: 2,
       resourceIds: [DOUBLE.id, FAMILY.id],
+      closureOverlapped: false,
     });
   });
 

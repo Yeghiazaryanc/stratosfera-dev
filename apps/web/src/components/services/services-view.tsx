@@ -187,6 +187,11 @@ export function ServicesView() {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="font-medium break-words">{s.name}</p>
+                    {s.category !== null && (
+                      <Badge variant="outline" className="mt-1">
+                        {s.category}
+                      </Badge>
+                    )}
                     {s.description !== null && (
                       <p className="mt-0.5 line-clamp-2 text-xs break-words text-muted-foreground">
                         {s.description}
@@ -240,6 +245,11 @@ export function ServicesView() {
                     <tr key={s.id} className={s.isActive ? undefined : 'text-muted-foreground'}>
                       <td className="px-4 py-3">
                         <p className="font-medium">{s.name}</p>
+                        {s.category !== null && (
+                          <Badge variant="outline" className="mt-1">
+                            {s.category}
+                          </Badge>
+                        )}
                         {s.description !== null && (
                           <p className="line-clamp-1 text-xs text-muted-foreground">
                             {s.description}

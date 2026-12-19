@@ -46,6 +46,13 @@ export function AppointmentsList({
   const [nowIso] = useState(() => new Date().toISOString());
   const bookings = useBookings(filter, nowIso);
   const items = bookings.data?.pages.flatMap((p) => p.items) ?? [];
+  // Legs per combo among loaded rows (badge shows "Combo 1/2").
+  const comboSizes = new Map<string, number>();
+  for (const b of items) {
+    if (b.comboGroupId !== null) {
+      comboSizes.set(b.comboGroupId, (comboSizes.get(b.comboGroupId) ?? 0) + 1);
+    }
+  }
   const filterLabel: Readonly<Record<BookingFilter, string>> = {
     upcoming: t.bookings.filterUpcoming,
     all: t.bookings.filterAll,
@@ -77,6 +84,17 @@ export function AppointmentsList({
         <Badge variant="info">
           <BotIcon aria-hidden="true" /> {t.bookings.bookedByAi}
         </Badge>
+      )}
+      {b.comboGroupId !== null && b.comboPosition !== null && (
+        <Badge variant="outline">
+          {fmt(t.bookings.comboBadge, {
+            position: b.comboPosition,
+            total: Math.max(comboSizes.get(b.comboGroupId) ?? 1, b.comboPosition),
+          })}
+        </Badge>
+      )}
+      {b.quantity > 1 && (
+        <Badge variant="outline">{fmt(t.bookings.quantityBadge, { count: b.quantity })}</Badge>
       )}
       {b.isAfterHoursBooking && (
         <Badge variant="warning">

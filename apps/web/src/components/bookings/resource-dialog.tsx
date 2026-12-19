@@ -3,6 +3,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   BOOKING_RESOURCE_MAX_CAPACITY,
+  CATEGORY_MAX_LENGTH,
   type BookingResourceDto,
   RESOURCE_KINDS,
   ResourceKindSchema,
@@ -42,16 +43,37 @@ const ResourceFormSchema = z.object({
     .int({ error: 'Whole numbers only' })
     .min(1, { error: 'Minimum 1' })
     .max(BOOKING_RESOURCE_MAX_CAPACITY),
+  unitCapacity: z
+    .number({ error: 'Enter the number of units' })
+    .int({ error: 'Whole numbers only' })
+    .min(1, { error: 'Minimum 1' })
+    .max(BOOKING_RESOURCE_MAX_CAPACITY),
+  category: z
+    .string()
+    .trim()
+    .max(CATEGORY_MAX_LENGTH)
+    .refine((v) => !/[[\]]/.test(v), { error: 'Square brackets are not allowed' }),
   googleCalendarId: z.string().trim().max(255),
 });
 type ResourceFormValues = z.infer<typeof ResourceFormSchema>;
 
 function defaults(resource: BookingResourceDto | null): ResourceFormValues {
-  if (resource === null) return { name: '', kind: 'SPECIALIST', capacity: 1, googleCalendarId: '' };
+  if (resource === null) {
+    return {
+      name: '',
+      kind: 'SPECIALIST',
+      capacity: 1,
+      unitCapacity: 1,
+      category: '',
+      googleCalendarId: '',
+    };
+  }
   return {
     name: resource.name,
     kind: resource.kind,
     capacity: resource.capacity,
+    unitCapacity: resource.unitCapacity,
+    category: resource.category ?? '',
     googleCalendarId: resource.googleCalendarId ?? '',
   };
 }
@@ -81,6 +103,8 @@ export function ResourceDialog({
       name: v.name,
       kind: v.kind,
       capacity: v.capacity,
+      unitCapacity: v.unitCapacity,
+      category: v.category === '' ? null : v.category,
       googleCalendarId: v.googleCalendarId === '' ? null : v.googleCalendarId,
     };
     const callbacks = {
@@ -97,6 +121,8 @@ export function ResourceDialog({
               field === 'name' ||
               field === 'kind' ||
               field === 'capacity' ||
+              field === 'unitCapacity' ||
+              field === 'category' ||
               field === 'googleCalendarId'
             ) {
               form.setError(field, { message });
@@ -181,6 +207,37 @@ export function ResourceDialog({
               />
             </FormField>
           </div>
+          <FormField
+            id="res-units"
+            label={t.bookings.fieldUnitCapacity}
+            error={errors.unitCapacity?.message}
+            description={t.bookings.fieldUnitCapacityHint}
+          >
+            <Input
+              {...fieldA11y('res-units', errors.unitCapacity?.message)}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={BOOKING_RESOURCE_MAX_CAPACITY}
+              disabled={pending}
+              {...form.register('unitCapacity', { valueAsNumber: true })}
+            />
+          </FormField>
+          <FormField
+            id="res-category"
+            label={t.bookings.fieldResourceCategory}
+            error={errors.category?.message}
+            description={t.bookings.fieldResourceCategoryHint}
+          >
+            <Input
+              {...fieldA11y('res-category', errors.category?.message)}
+              placeholder="Massage"
+              autoComplete="off"
+              maxLength={CATEGORY_MAX_LENGTH}
+              disabled={pending}
+              {...form.register('category')}
+            />
+          </FormField>
           <FormField
             id="res-calendar"
             label={t.bookings.fieldCalendar}

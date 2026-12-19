@@ -357,6 +357,7 @@ export const hy = {
     bookingActions: {
       checked: 'Ստուգվել են ազատ ժամերը',
       booked: 'Ամրագրված է',
+      combo_booked: 'Կոմբո ամրագրված է',
       rescheduled: 'Տեղափոխված է',
       cancelled: 'Չեղարկված է',
       conflict: 'Ժամը զբաղված է',
@@ -521,6 +522,9 @@ export const hy = {
       'Խորհուրդ՝ ավելացրեք նաև անգլերեն անվանումը, օրինակ՝ «Կանացի սանրվածք / Women’s haircut»։',
     fieldDescription: 'Նկարագրություն (ըստ ցանկության)',
     fieldDuration: 'Տևողություն (րոպե)',
+    fieldCategory: 'Կատեգորիա (ոչ պարտադիր)',
+    fieldCategoryHint:
+      'օր.՝ Վարսահարդարում, Մերսում։ Միայն համապատասխան ռեսուրսներ, դատարկ՝ ցանկացած ռեսուրս։',
     fieldPrice: 'Գին',
     fieldCurrency: 'Արժույթ',
     priceWholeOnly: 'Միայն ամբողջ գումար, օրինակ՝ 12000',
@@ -812,6 +816,23 @@ export const hy = {
     fieldCapacity: 'Տարողություն (հյուր)',
     fieldCalendar: 'Google օրացույցի ID',
     fieldCalendarHint: 'Թողեք դատարկ՝ աշխատանքային տարածքի հիմնական օրացույցն օգտագործելու համար։',
+    fieldUnitCapacity: 'Զուգահեռ միավորներ',
+    fieldUnitCapacityHint:
+      'Քանի նույնական միավոր կարելի է ամրագրել միաժամանակ (օր.՝ 3 մերսման մահճակալ, 5 նույնական սենյակ)։ Հյուրերի տարողությունը մեկ միավորի համար է։',
+    fieldResourceCategory: 'Կատեգորիա (ոչ պարտադիր)',
+    fieldResourceCategoryHint:
+      'Նույն կատեգորիայի ծառայությունները ամրագրվում են միայն համապատասխան ռեսուրսներում։ «[Կատեգորիա] Հաճախորդ» վերնագրով Google Calendar իրադարձությունը զբաղեցնում է մեկ միավոր։',
+    unitsBadge: '×{count} միավոր',
+    quantityBadge: '×{count}',
+    comboBadge: 'Կոմբո {position}/{total}',
+    fieldQuantity: 'Միավորներ',
+    calendarConventionsTitle: 'Google Calendar-ի կանոններ',
+    calendarConventionsCategory:
+      '«[Կատեգորիա] Հաճախորդի անուն»-ը զբաղեցնում է այդ կատեգորիայի մեկ միավոր։',
+    calendarConventionsClosed:
+      'CLOSED, BLOCKED, OFF կամ ՓԱԿ Է վերնագրերը փակում են օրացույցը (կամ միայն «[Կատեգորիա] CLOSED»)։',
+    calendarConventionsOther:
+      'Մյուս զբաղված իրադարձությունները փակում են օրացույցի բոլոր ռեսուրսները, «Ազատ» նշվածներն անտեսվում են։',
     resourceAdded: 'Ռեսուրսն ավելացված է',
     resourceUpdated: 'Ռեսուրսը թարմացված է',
     resourceDeactivated: '«{name}»-ն ապաակտիվացված է',

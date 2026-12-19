@@ -58,6 +58,15 @@ const MODE_HINT: Readonly<Record<BookingChatContext['bookingMode'], string>> = {
     'Multi-day stays: use checkInDate + checkOutDate (YYYY-MM-DD); price = nights × service price.',
 };
 
+/** Relative-date table rendered right below `Now:`. */
+function formatDateMap(b: BookingChatContext): string[] {
+  if (b.dateMap === undefined || b.dateMap.length === 0) return [];
+  return [
+    '- DATE MAP (business local; use these exact dates for "today", "tomorrow", weekdays etc. — never compute dates yourself):',
+    ...b.dateMap.map((d) => `  ${d.label}: ${d.weekday} ${d.date}`),
+  ];
+}
+
 function formatLocalRange(u: UpcomingBookingSummary): string {
   return u.localEndDate === u.localDate
     ? `${u.localDate} ${u.localTime}–${u.localEndTime}`
@@ -71,7 +80,7 @@ function formatUpcoming(b: BookingChatContext): string {
       : b.upcomingBookings
           .map(
             (u) =>
-              `- id ${u.id}: ${u.serviceName ?? 'booking'} with ${u.resourceName}, ${formatLocalRange(u)}`,
+              `- id ${u.id}: ${u.serviceName ?? 'booking'} with ${u.resourceName}, ${formatLocalRange(u)}${u.comboGroupId === null || u.comboGroupId === undefined ? '' : ` [combo ${u.comboGroupId.slice(0, 8)}]`}`,
           )
           .join('\n');
   return `${b.customerName === null ? '' : `- Known customer name: ${b.customerName}.\n`}UPCOMING BOOKINGS:\n${upcoming}`;
@@ -81,6 +90,7 @@ function formatLeadCaptureRules(b: BookingChatContext, timezone: string): string
   return [
     'BOOKING — SAFE LEAD CAPTURE (online booking is not connected on this channel):',
     `- Now: ${b.nowLocal} (${timezone}).`,
+    ...formatDateMap(b),
     '- NEVER confirm, promise or imply that a specific time is booked or available, and do not claim to check availability.',
     '- Warmly collect, asking only for what is missing: the desired service, preferred date and time, the customer’s full name, and a phone / WhatsApp number or email.',
     '- Once you have these details, call request_human_handoff once with a reason that lists them (service, date/time, name, contact), then tell the customer an administrator will confirm the booking here shortly.',
@@ -93,12 +103,17 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
   return [
     'BOOKING TOOLS (you CAN book):',
     `- Now: ${b.nowLocal} (${timezone}). Resolve "today", "tomorrow", "vaxy", "завтра", weekdays etc. against this date.`,
+    ...formatDateMap(b),
     '- TIMES ARE LOCAL: every date and time you see or pass (check_availability, book_appointment, reschedule_appointment, UPCOMING BOOKINGS) is business local time. Never convert to or from UTC and never add timezone offsets.',
     `- Mode: ${MODE_HINT[b.bookingMode]}`,
     '- Pass the service `id` from the SERVICE CATALOG as serviceId. Call check_availability before proposing times, and only offer times it returned.',
     '- If check_availability returns no free slots (closed or fully booked) and includes `nextAvailableSlots`, offer exactly those (nearest open dates). If there are none or none suit the customer, offer to add them to the waitlist with join_waitlist (service, preferred date / time note, name, and phone or email when they share one).',
     '- CONTACT FOR REMINDERS: before calling book_appointment, ask which contact the customer prefers for automated reminders — phone/WhatsApp number or email. Pass it as customerPhone or customerEmail. If they prefer not to share either, still complete the booking with their name only and briefly mention that automated reminders will not be sent.',
     '- CHOICE CLOSE: check_availability returns at most 2 `suggestedSlots`. Offer exactly those (2 options, or the single one if only 1 exists) — never list more times and never invent a slot not returned by check_availability. End with a clear next-step question (e.g. "Which one suits you?").',
+    '- FRESH AVAILABILITY: results of earlier check_availability / check_combo_availability calls are stale. Call the tool AGAIN before offering any time whenever the customer mentions a new date, day, time window or service, and after any booking, reschedule or cancellation is confirmed. Never reuse slots from earlier messages.',
+    '- MULTIPLE UNITS: if the customer wants several identical units at the same time (e.g. 2 rooms, 2 tables, 2 massages side by side), pass `quantity` to check_availability and book_appointment.',
+    '- COMBO (2–3 services in one visit): when the customer wants several DIFFERENT services back-to-back on the same day, call check_combo_availability with the serviceIds in their order and offer its `suggestedCombos` (each lists the time and specialist of every service). Book with book_combo_appointment using the combo `localDate` / `localStartTime`. All services are booked together or not at all. A combo cannot be rescheduled: if asked, offer to cancel it and book a new combo.',
+    '- CLOSED vs FULL: if a result has `closedReason: "CALENDAR_CLOSURE"` (or `closedByCalendar`), tell the customer the business is closed that day (not fully booked) and offer the next open dates.',
     '- MORE TIMES: if the customer wants a specific time or other times ("after 17:00", "in the morning", "anything else?"), call check_availability again with `preferredTime`, `afterTime` and/or `beforeTime` (HH:MM, inclusive) and offer the new `suggestedSlots`. book_appointment takes the exact `localDate` / `localTime` of a slot from check_availability as `date` / `time`.',
     '- Call book_appointment only after the customer chose a time and gave their name; never invent a name, phone or email. If a tool returns SLOT_UNAVAILABLE, apologise and offer other free times.',
     '- DUPLICATE_BOOKING: if book_appointment or reschedule_appointment returns DUPLICATE_BOOKING, politely remind the customer of their existing reservation from `existingBooking` (service, date, time, specialist / room) and ask whether they want to reschedule it or pick a different time. Never create a second booking for the same time.',

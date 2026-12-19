@@ -103,7 +103,12 @@ function NewBookingForm({
   const [serviceId, setServiceId] = useState<string | null>(services[0]?.id ?? null);
   const [resourceId, setResourceId] = useState<string | null>(null);
   const [selection, setSelection] = useState<TimeSelection>(() => initialTimeSelection(today));
-  const [guests, setGuests] = useState<Guests>({ partySize: 2, adults: 2, children: 0 });
+  const [guests, setGuests] = useState<Guests>({
+    partySize: 2,
+    adults: 2,
+    children: 0,
+    quantity: 1,
+  });
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
@@ -112,7 +117,16 @@ function NewBookingForm({
   const [formError, setFormError] = useState('');
   const pending = create.isPending;
 
-  const query = buildAvailabilityQuery(mode, serviceId, resourceId, selection, guests);
+  // Units input only when the chosen (or any) resource can host parallel bookings.
+  const multiUnit =
+    resourceId === null
+      ? resources.some((r) => r.unitCapacity > 1)
+      : resources.some((r) => r.id === resourceId && r.unitCapacity > 1);
+  const quantity = multiUnit ? guests.quantity : 1;
+  const query = buildAvailabilityQuery(mode, serviceId, resourceId, selection, {
+    ...guests,
+    quantity,
+  });
   const availability = useAvailability(query);
   const bookable = isSelectionBookable(mode, selection, availability.data);
 
@@ -138,6 +152,7 @@ function NewBookingForm({
       serviceId,
       ...time,
       ...(resourceId === null ? {} : { resourceId }),
+      ...(quantity > 1 ? { quantity } : {}),
       customerName,
       ...(customerPhone.trim() === '' ? {} : { customerPhone }),
       ...(customerEmail.trim() === '' ? {} : { customerEmail }),
@@ -254,9 +269,12 @@ function NewBookingForm({
         </FormField>
       </div>
 
-      {mode === 'TABLE' && (
+      {(mode === 'TABLE' || multiUnit) && (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-          {guestInput('nb-party', t.bookings.fieldPartySize, guests.partySize, 1, 'partySize')}
+          {mode === 'TABLE' &&
+            guestInput('nb-party', t.bookings.fieldPartySize, guests.partySize, 1, 'partySize')}
+          {multiUnit &&
+            guestInput('nb-quantity', t.bookings.fieldQuantity, guests.quantity, 1, 'quantity')}
         </div>
       )}
       {mode === 'MULTI_DAY' && (

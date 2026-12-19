@@ -5,7 +5,9 @@ import {
   type HourlySlot,
   type AvailabilityResponse,
   AvailabilityResponseSchema,
+  type ComboAvailabilityResult,
   addLocalDays,
+  computeComboAvailability,
   computeHourlyAvailability,
   computeMultiDayAvailability,
   computeStay,
@@ -16,9 +18,11 @@ import {
 import type { Logger } from '../../lib/logger';
 import type { CalendarConnectionService } from '../calendar/calendar-connection.service';
 import {
+  type BookableService,
   loadBookingContext,
+  loadCalendarBlocks,
+  loadComboContext,
   loadDbBusy,
-  loadGoogleBusy,
   mergeBusy,
   toAvailabilityResource,
   widen,
@@ -39,6 +43,25 @@ export interface AlternativeDaysQuery {
   /** The requested (full / closed) date; the scan starts the next day. */
   fromDate: string;
   partySize?: number;
+  quantity?: number;
+}
+
+export interface ComboAvailabilityQuery {
+  /** 2–3 service ids in the order they are performed. */
+  serviceIds: string[];
+  /** Local dates to evaluate (requested day first, then fallbacks). */
+  dates: string[];
+  quantity?: number;
+  partySize?: number;
+}
+
+export interface ComboAvailabilityView {
+  mode: 'HOURLY' | 'TABLE';
+  timezone: string;
+  services: BookableService[];
+  resourceNames: Map<string, string>;
+  /** Same order as `query.dates`. */
+  days: ComboAvailabilityResult[];
 }
 
 export interface AvailabilityServiceDeps {
@@ -68,6 +91,10 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
         resources = resources.filter((r) => r.id === query.resourceId);
         if (resources.length === 0) throw new AppError('NOT_FOUND', 'Resource not found');
       }
+      const unitOptions = {
+        serviceCategoryKey: ctx.service.categoryKey,
+        ...(query.quantity !== undefined && { quantity: query.quantity }),
+      };
       const { checkIn, checkOut, date } = query;
       let window: { start: Date; end: Date };
       let hourlyDate = '';
@@ -94,9 +121,11 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
         });
       }
 
-      const google = await loadGoogleBusy(calendarService, logger, {
+      // Calendar blocks + DB usage of ALL active resources: category pools
+      // span resources outside a `resourceId` filter.
+      const google = await loadCalendarBlocks(calendarService, logger, {
         tenantId,
-        resources,
+        resources: ctx.resources,
         window,
         timezone: ctx.timezone,
         correlationId,
@@ -105,12 +134,16 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
         loadDbBusy(
           tx,
           tenantId,
-          resources.map((r) => r.id),
+          ctx.resources.map((r) => r.id),
           window,
         ),
       );
-      const busy = mergeBusy(db, google);
+      const busy = mergeBusy(db, google.busy);
       const resourceDtos = resources.map(toAvailabilityResource);
+      const pools = {
+        categoryPools: google.pools,
+        allResources: ctx.resources.map(toAvailabilityResource),
+      };
 
       if (checkIn !== undefined && checkOut !== undefined) {
         const currency = ctx.service.currency;
@@ -129,6 +162,8 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
           ...(query.adults !== undefined && { adultsCount: query.adults }),
           ...(query.children !== undefined && { childrenCount: query.children }),
           unitPriceMinor: ctx.service.priceMinor,
+          ...unitOptions,
+          ...pools,
         });
         if (!result.ok) throw multiDayRejection(result.reason);
         return AvailabilityResponseSchema.parse({
@@ -142,6 +177,7 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
           totalPriceMinor: result.totalPriceMinor,
           currency,
           available: result.resourceIds.length > 0,
+          closureOverlapped: result.closureOverlapped,
           resourceIds: result.resourceIds,
           resources: resourceDtos,
         });
@@ -159,12 +195,16 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
         busyIntervalsByResource: busy,
         is24x7: ctx.settings.is24x7,
         ...(query.partySize !== undefined && { partySize: query.partySize }),
+        ...unitOptions,
+        ...pools,
       });
       return AvailabilityResponseSchema.parse({
         mode,
         date: hourlyDate,
         timezone: ctx.timezone,
         closed: result.closed,
+        closedReason: result.closedReason,
+        closureOverlapped: result.closureOverlapped,
         durationMinutes: ctx.service.durationMinutes,
         slots: result.slots,
         resources: resourceDtos,
@@ -204,7 +244,7 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
         ctx.settings.bufferMinutes,
       );
       const resources = ctx.resources;
-      const google = await loadGoogleBusy(calendarService, logger, {
+      const google = await loadCalendarBlocks(calendarService, logger, {
         tenantId,
         resources,
         window,
@@ -219,7 +259,7 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
           window,
         ),
       );
-      const busy = mergeBusy(db, google);
+      const busy = mergeBusy(db, google.busy);
       const resourceDtos = resources.map(toAvailabilityResource);
       const nowValue = now();
       const found: AlternativeDay[] = [];
@@ -235,11 +275,101 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
           busyIntervalsByResource: busy,
           is24x7: ctx.settings.is24x7,
           ...(query.partySize !== undefined && { partySize: query.partySize }),
+          ...(query.quantity !== undefined && { quantity: query.quantity }),
+          serviceCategoryKey: ctx.service.categoryKey,
+          categoryPools: google.pools,
         });
         if (result.slots.length > 0) found.push({ date, slots: result.slots });
         if (found.length >= maxResults) break;
       }
       return found;
+    },
+
+    /**
+     * Sequential combo slots for one or more local dates with ONE calendar
+     * lookup and ONE DB busy query over the whole span (requested day plus
+     * fallback days), then pure per-day planning.
+     */
+    async getComboAvailability(
+      tenantId: string,
+      query: ComboAvailabilityQuery,
+      correlationId: string,
+    ): Promise<ComboAvailabilityView> {
+      const dates = query.dates.filter((d) => parseLocalDate(d) !== null);
+      const first = dates[0];
+      const last = dates.at(-1);
+      if (first === undefined || last === undefined) {
+        throw new AppError('VALIDATION_ERROR', 'Invalid date', {
+          fieldErrors: { date: ['Use a real calendar date (YYYY-MM-DD)'] },
+        });
+      }
+      const ctx = await withTenantContext(tenantId, (tx) =>
+        loadComboContext(tx, tenantId, query.serviceIds),
+      );
+      if (ctx.settings.bookingMode === 'MULTI_DAY') {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Combo bookings are only available for appointments and table reservations',
+        );
+      }
+      const total = ctx.services.reduce((sum, svc) => sum + svc.durationMinutes, 0);
+      const window = widen(
+        {
+          start: zonedDateTimeToUtc(first, '00:00', ctx.timezone),
+          // + chain length: 24/7 chains that start late may run past midnight.
+          end: new Date(
+            zonedDateTimeToUtc(addLocalDays(last, 1), '00:00', ctx.timezone).getTime() +
+              total * 60_000,
+          ),
+        },
+        ctx.settings.bufferMinutes,
+      );
+      const google = await loadCalendarBlocks(calendarService, logger, {
+        tenantId,
+        resources: ctx.resources,
+        window,
+        timezone: ctx.timezone,
+        correlationId,
+      });
+      const db = await withTenantContext(tenantId, (tx) =>
+        loadDbBusy(
+          tx,
+          tenantId,
+          ctx.resources.map((r) => r.id),
+          window,
+        ),
+      );
+      const busy = mergeBusy(db, google.busy);
+      const resources = ctx.resources.map(toAvailabilityResource);
+      const mode = ctx.settings.bookingMode === 'TABLE' ? 'TABLE' : 'HOURLY';
+      const nowValue = now();
+      const days = dates.map((date) =>
+        computeComboAvailability({
+          date,
+          timezone: ctx.timezone,
+          businessHours: ctx.settings.businessHours,
+          is24x7: ctx.settings.is24x7,
+          bufferMinutes: ctx.settings.bufferMinutes,
+          now: nowValue,
+          legs: ctx.services.map((svc) => ({
+            serviceId: svc.id,
+            durationMinutes: svc.durationMinutes,
+            serviceCategoryKey: svc.categoryKey,
+          })),
+          resources,
+          busyIntervalsByResource: busy,
+          categoryPools: google.pools,
+          ...(query.quantity !== undefined && { quantity: query.quantity }),
+          ...(mode === 'TABLE' && { partySize: query.partySize ?? 1 }),
+        }),
+      );
+      return {
+        mode,
+        timezone: ctx.timezone,
+        services: ctx.services,
+        resourceNames: new Map(ctx.resources.map((r) => [r.id, r.name])),
+        days,
+      };
     },
   };
 }

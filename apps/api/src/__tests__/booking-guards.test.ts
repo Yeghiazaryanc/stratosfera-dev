@@ -27,12 +27,14 @@ function toolset(opts: { leadCapture?: boolean; create?: BookingService['create'
           calls.push('create');
           return Promise.reject(new Error('create must not be called'));
         }),
+      createCombo: unexpected('createCombo'),
       reschedule: unexpected('reschedule'),
       cancel: unexpected('cancel'),
     },
     availabilityService: {
       getAvailability: unexpected('getAvailability'),
       findAlternativeDays: unexpected('findAlternativeDays'),
+      getComboAvailability: unexpected('getComboAvailability'),
     },
     waitlistService: { create: unexpected('waitlist') },
     ...(opts.leadCapture !== undefined && { leadCapture: opts.leadCapture }),

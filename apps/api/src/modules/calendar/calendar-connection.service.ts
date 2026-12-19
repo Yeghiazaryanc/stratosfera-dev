@@ -4,7 +4,7 @@ import {
   type CalendarListResponse,
   type GoogleCalendarStatus,
   GoogleCalendarStatusSchema,
-  type TimeInterval,
+  type CalendarEventLite,
 } from '@stratosfera/shared';
 import { z } from 'zod';
 import type { Logger } from '../../lib/logger';
@@ -371,21 +371,30 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
     },
 
     /**
-     * Busy intervals per calendar id in one FreeBusy call. Returns null when
-     * the tenant has no active connection.
+     * Events per calendar id (`events.list`, one request chain per distinct
+     * calendar, run in parallel; HTTP strictly outside any TX). Returns null
+     * when the tenant has no active connection.
      */
-    async getBusyIntervalsByCalendar(
+    async listEventsByCalendar(
       tenantId: string,
       query: { calendarIds: readonly string[]; timeMin: Date; timeMax: Date; timezone: string },
-    ): Promise<Map<string, TimeInterval[]> | null> {
+    ): Promise<Map<string, CalendarEventLite[]> | null> {
       const active = await getActiveConnection(tenantId);
       if (active === null) return null;
-      return withValidGoogleAccessToken(tenantId, (token) =>
-        provider.getBusyIntervals(token, {
-          ...query,
-          calendarIds: [...new Set(query.calendarIds)],
-        }),
-      );
+      const calendarIds = [...new Set(query.calendarIds)];
+      return withValidGoogleAccessToken(tenantId, async (token) => {
+        const lists = await Promise.all(
+          calendarIds.map((calendarId) =>
+            provider.listEvents(token, {
+              calendarId,
+              timeMin: query.timeMin,
+              timeMax: query.timeMax,
+              timezone: query.timezone,
+            }),
+          ),
+        );
+        return new Map(calendarIds.map((id, i) => [id, lists[i] ?? []]));
+      });
     },
   };
 }

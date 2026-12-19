@@ -43,3 +43,14 @@ export class DuplicateBookingError extends AppError {
     this.existing = existing;
   }
 }
+
+/** AI tools cannot move a single leg of a sequential combo (zero-gap chain). */
+export class ComboRescheduleError extends AppError {
+  constructor() {
+    super(
+      'CONFLICT',
+      'This booking is part of a combo; cancel the combo and book it again to change the time',
+    );
+    this.name = 'ComboRescheduleError';
+  }
+}

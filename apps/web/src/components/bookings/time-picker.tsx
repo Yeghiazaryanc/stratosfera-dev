@@ -33,6 +33,8 @@ export interface Guests {
   partySize: number;
   adults: number;
   children: number;
+  /** Identical parallel units (multi-unit resources); 1 = default. */
+  quantity: number;
 }
 
 /** null until the selection is complete enough to ask the API. */
@@ -44,7 +46,10 @@ export function buildAvailabilityQuery(
   guests: Guests,
 ): AvailabilityQuery | null {
   if (serviceId === null) return null;
-  const resource = resourceId === null ? {} : { resourceId };
+  const resource = {
+    ...(resourceId === null ? {} : { resourceId }),
+    ...(guests.quantity > 1 ? { quantity: guests.quantity } : {}),
+  };
   if (mode === 'MULTI_DAY') {
     if (selection.checkIn === '' || selection.checkOut === '') return null;
     return {

@@ -58,6 +58,7 @@ export async function createService(
       durationMinutes: input.durationMinutes,
       priceMinor: input.priceMinor,
       currency: input.currency,
+      category: input.category ?? null,
       isActive: input.isActive,
     },
   });
@@ -88,6 +89,7 @@ export async function updateService(
       ...(p.durationMinutes !== undefined && { durationMinutes: p.durationMinutes }),
       ...(p.priceMinor !== undefined && { priceMinor: p.priceMinor }),
       ...(p.currency !== undefined && { currency: p.currency }),
+      ...(p.category !== undefined && { category: p.category }),
       ...(p.isActive !== undefined && { isActive: p.isActive }),
     },
   });

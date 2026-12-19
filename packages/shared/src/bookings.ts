@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CategoryInputSchema } from './categories';
 import { IsoDateTimeSchema, UuidSchema, nonEmptyPatch } from './common';
 import { SupportedCurrencySchema } from './currency';
 import { CursorPaginationQuerySchema, cursorPageSchema } from './pagination';
@@ -47,6 +48,8 @@ export const BookingResourceSchema = z.object({
   name: z.string(),
   kind: ResourceKindSchema,
   capacity: z.number().int(),
+  unitCapacity: z.number().int(),
+  category: z.string().nullable(),
   googleCalendarId: z.string().nullable(),
   isActive: z.boolean(),
   createdAt: z.string(),
@@ -65,6 +68,12 @@ const ResourceFields = {
     .int()
     .min(1, { error: 'Minimum 1' })
     .max(BOOKING_RESOURCE_MAX_CAPACITY),
+  unitCapacity: z
+    .number({ error: 'Enter the number of units' })
+    .int()
+    .min(1, { error: 'Minimum 1' })
+    .max(BOOKING_RESOURCE_MAX_CAPACITY),
+  category: CategoryInputSchema,
   googleCalendarId: z.string().trim().min(1).max(255).nullable(),
   isActive: z.boolean(),
 };
@@ -73,6 +82,8 @@ export const CreateBookingResourceRequestSchema = z.object({
   name: ResourceFields.name,
   kind: ResourceFields.kind.default('SPECIALIST'),
   capacity: ResourceFields.capacity.default(1),
+  unitCapacity: ResourceFields.unitCapacity.default(1),
+  category: ResourceFields.category.optional(),
   googleCalendarId: ResourceFields.googleCalendarId.optional(),
   isActive: ResourceFields.isActive.default(true),
 });
@@ -83,6 +94,8 @@ export const UpdateBookingResourceRequestSchema = nonEmptyPatch(
     name: ResourceFields.name.optional(),
     kind: ResourceFields.kind.optional(),
     capacity: ResourceFields.capacity.optional(),
+    unitCapacity: ResourceFields.unitCapacity.optional(),
+    category: ResourceFields.category.optional(),
     googleCalendarId: ResourceFields.googleCalendarId.optional(),
     isActive: ResourceFields.isActive.optional(),
   }),
@@ -112,6 +125,8 @@ export const AvailabilityQuerySchema = z
     partySize: GuestCountSchema.optional(),
     adults: GuestCountSchema.optional(),
     children: z.coerce.number().int().min(0).max(BOOKING_RESOURCE_MAX_CAPACITY).optional(),
+    /** Parallel units requested (e.g. 2 rooms, 2 massage beds). */
+    quantity: GuestCountSchema.optional(),
   })
   .refine((q) => (q.date !== undefined) !== (q.checkIn !== undefined || q.checkOut !== undefined), {
     error: 'Provide either date, or checkIn and checkOut',
@@ -128,13 +143,19 @@ export const AvailabilityResourceSchema = z.object({
   name: z.string(),
   kind: ResourceKindSchema,
   capacity: z.number().int(),
+  unitCapacity: z.number().int(),
+  categoryKey: z.string().nullable(),
 });
+
+export const ClosedReasonSchema = z.enum(['BUSINESS_HOURS', 'CALENDAR_CLOSURE']);
 
 export const HourlyAvailabilityResponseSchema = z.object({
   mode: z.enum(['HOURLY', 'TABLE']),
   date: z.string(),
   timezone: z.string(),
   closed: z.boolean(),
+  closedReason: ClosedReasonSchema.nullable(),
+  closureOverlapped: z.boolean(),
   durationMinutes: z.number().int(),
   slots: z.array(
     z.object({ startAt: z.string(), endAt: z.string(), resourceIds: z.array(z.uuid()) }),
@@ -153,6 +174,7 @@ export const MultiDayAvailabilityResponseSchema = z.object({
   totalPriceMinor: z.number().int(),
   currency: SupportedCurrencySchema,
   available: z.boolean(),
+  closureOverlapped: z.boolean(),
   resourceIds: z.array(z.uuid()),
   resources: z.array(AvailabilityResourceSchema),
 });
@@ -209,6 +231,9 @@ export const BookingSchema = z.object({
   partySize: z.number().int().nullable(),
   adultsCount: z.number().int().nullable(),
   childrenCount: z.number().int().nullable(),
+  quantity: z.number().int(),
+  comboGroupId: z.uuid().nullable(),
+  comboPosition: z.number().int().nullable(),
   estimatedValueMinor: z.number().int(),
   currency: z.string(),
   isAfterHoursBooking: z.boolean(),
@@ -233,6 +258,7 @@ export const CreateBookingRequestSchema = z
     partySize: z.number().int().min(1).max(BOOKING_RESOURCE_MAX_CAPACITY).optional(),
     adultsCount: z.number().int().min(1).max(BOOKING_RESOURCE_MAX_CAPACITY).optional(),
     childrenCount: z.number().int().min(0).max(BOOKING_RESOURCE_MAX_CAPACITY).optional(),
+    quantity: z.number().int().min(1).max(BOOKING_RESOURCE_MAX_CAPACITY).optional(),
     customerName: z.string().trim().min(1, { error: 'Enter the customer name' }).max(120),
     customerPhone: CustomerPhoneSchema.optional(),
     customerEmail: CustomerEmailSchema.optional(),
@@ -292,6 +318,7 @@ export const BookingActionKindSchema = z.enum([
   'cancelled',
   'conflict',
   'waitlisted',
+  'combo_booked',
 ]);
 export type BookingActionKind = z.infer<typeof BookingActionKindSchema>;
 
@@ -304,6 +331,7 @@ export const BookingActionTelemetrySchema = z.object({
   endAt: z.string().optional(),
   bookingMode: BookingModeSchema.optional(),
   calendarSynced: z.boolean().optional(),
+  comboGroupId: z.uuid().optional(),
 });
 export type BookingActionTelemetry = z.infer<typeof BookingActionTelemetrySchema>;
 
@@ -331,3 +359,16 @@ export const ReminderJobPayloadSchema = z.object({
   correlationId: z.string().min(1).max(128),
 });
 export type ReminderJobPayload = z.infer<typeof ReminderJobPayloadSchema>;
+
+// ---------------------------------------------------------------------------
+// Google Calendar sync retry queue (BullMQ)
+// ---------------------------------------------------------------------------
+
+export const CALENDAR_SYNC_QUEUE = 'calendar-sync';
+
+export const CalendarSyncJobPayloadSchema = z.object({
+  tenantId: UuidSchema,
+  bookingId: UuidSchema,
+  correlationId: z.string().min(1).max(128),
+});
+export type CalendarSyncJobPayload = z.infer<typeof CalendarSyncJobPayloadSchema>;

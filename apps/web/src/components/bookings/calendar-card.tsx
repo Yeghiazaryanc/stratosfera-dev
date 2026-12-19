@@ -222,6 +222,18 @@ export function CalendarCard({ canManage }: { canManage: boolean }) {
         ) : (
           <p className="text-sm text-muted-foreground">{t.bookings.managersOnlyCalendar}</p>
         )}
+        {connected && (
+          <details className="rounded-lg border p-3 text-sm">
+            <summary className="cursor-pointer font-medium">
+              {t.bookings.calendarConventionsTitle}
+            </summary>
+            <ul className="mt-2 grid list-disc gap-1 ps-5 text-muted-foreground">
+              <li>{t.bookings.calendarConventionsCategory}</li>
+              <li>{t.bookings.calendarConventionsClosed}</li>
+              <li>{t.bookings.calendarConventionsOther}</li>
+            </ul>
+          </details>
+        )}
       </CardContent>
 
       <AlertDialog

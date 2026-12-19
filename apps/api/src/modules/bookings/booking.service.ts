@@ -7,20 +7,29 @@ import {
 } from '@stratosfera/db';
 import {
   AppError,
+  type AvailabilityResource,
   type BookingDto,
   type BookingMode,
   type BookingPage,
   BookingSchema,
+  type BusyInterval,
+  CALENDAR_PRIVATE_BOOKING_ID,
+  CALENDAR_PRIVATE_COMBO_GROUP_ID,
+  CALENDAR_PRIVATE_RESOURCE_ID,
   type CalendarSyncStatus,
+  type CategoryPool,
   DEFAULT_MIN_LEAD_MINUTES,
   type ListBookingsQuery,
   type TimeInterval,
+  bookableResources,
+  categoryTitlePrefix,
+  computeComboAvailability,
   computeStay,
-  eligibleResources,
+  freeResourceIds,
   isAfterHours,
-  isIntervalFree,
   isWithinBusinessHours,
   toLocalDate,
+  weekdayOfLocalDate,
   zonedDateTimeToUtc,
 } from '@stratosfera/shared';
 import { z } from 'zod';
@@ -30,9 +39,11 @@ import type { CalendarEventInput, CalendarProvider } from '../calendar/calendar-
 import { writeAudit } from '../shared/audit';
 import {
   type BookingContext,
+  type CalendarAvailability,
   loadBookingContext,
+  loadCalendarBlocks,
+  loadComboContext,
   loadDbBusy,
-  loadGoogleBusy,
   mergeBusy,
   toAvailabilityResource,
   widen,
@@ -45,7 +56,13 @@ import {
   friendNotes,
   resolveAttendee,
 } from './attendee';
-import { DuplicateBookingError, multiDayRejection, slotUnavailable } from './booking-errors';
+import {
+  ComboRescheduleError,
+  DuplicateBookingError,
+  multiDayRejection,
+  slotUnavailable,
+} from './booking-errors';
+import type { CalendarSyncScheduler } from './calendar-sync-queue';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
 import type { ReminderScheduler } from './reminder-queue';
 import type { OutboundWebhookScheduler } from '../webhooks/outbound-webhook-queue';
@@ -54,13 +71,14 @@ type Tx = Prisma.TransactionClient;
 
 const MINUTE_MS = 60_000;
 const NO_OVERLAP_CONSTRAINT = 'bookings_no_overlap_confirmed';
+const UNIT_CAPACITY_CONSTRAINT = 'bookings_unit_capacity';
 
-const BOOKING_INCLUDE = {
-  service: { select: { name: true } },
-  resource: { select: { name: true, kind: true, googleCalendarId: true } },
+export const BOOKING_INCLUDE = {
+  service: { select: { name: true, category: true } },
+  resource: { select: { name: true, kind: true, googleCalendarId: true, category: true } },
   contact: { select: { displayName: true, phone: true, email: true } },
 } as const;
-type BookingWithRelations = Prisma.BookingGetPayload<{ include: typeof BOOKING_INCLUDE }>;
+export type BookingWithRelations = Prisma.BookingGetPayload<{ include: typeof BOOKING_INCLUDE }>;
 
 export function toBookingDto(row: BookingWithRelations): BookingDto {
   return BookingSchema.parse({
@@ -82,6 +100,9 @@ export function toBookingDto(row: BookingWithRelations): BookingDto {
     partySize: row.partySize,
     adultsCount: row.adultsCount,
     childrenCount: row.childrenCount,
+    quantity: row.quantity,
+    comboGroupId: row.comboGroupId,
+    comboPosition: row.comboPosition,
     estimatedValueMinor: row.estimatedValueMinor,
     currency: row.currency,
     isAfterHoursBooking: row.isAfterHoursBooking,
@@ -113,6 +134,8 @@ export interface CreateBookingInput extends BookingTime {
   partySize?: number;
   adultsCount?: number;
   childrenCount?: number;
+  /** Parallel units (rooms / tables / beds) booked at once; default 1. */
+  quantity?: number;
   customerName: string;
   customerPhone?: string;
   /** Normalized (lowercase) email for reminders / Review Booster. */
@@ -121,6 +144,37 @@ export interface CreateBookingInput extends BookingTime {
   attendee?: Attendee;
   notes?: string;
   idempotencyKey: string;
+}
+
+export interface CreateComboInput {
+  /** 2–3 service ids, in the order they are performed. */
+  serviceIds: string[];
+  /** First leg start (resolved from tenant-local date + time). */
+  startAt: Date;
+  /** Optional per-leg resource choice (same index as `serviceIds`). */
+  legResourceIds?: (string | undefined)[];
+  quantity?: number;
+  partySize?: number;
+  customerName: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  attendee?: Attendee;
+  notes?: string;
+  /** Base key; each leg uses `<key>:leg<n>`. */
+  idempotencyKey: string;
+}
+
+export interface ComboResult {
+  comboGroupId: string;
+  /** Ordered by `comboPosition`. */
+  legs: BookingDto[];
+  created: boolean;
+  /** Per leg: Google event written (false → PENDING_SYNC, retried in the background). */
+  calendarSynced: boolean[];
+  totalValueMinor: number;
+  businessAddress: string | null;
+  googleMapsUrl: string | null;
+  depositPaymentUrl: string | null;
 }
 
 export interface RescheduleBookingInput extends BookingTime {
@@ -142,6 +196,8 @@ export interface BookingServiceDeps {
   calendarService: CalendarConnectionService;
   calendarProvider: CalendarProvider;
   reminders: ReminderScheduler;
+  /** PENDING_SYNC retries (absent → failed syncs stay PENDING_SYNC until the next change). */
+  calendarSync?: CalendarSyncScheduler;
   /** Review Booster + follow-up cancellation (absent → engagement jobs are not touched). */
   engagement?: EngagementScheduler;
   /** Outbound booking webhooks (absent → no events are enqueued). */
@@ -197,6 +253,34 @@ interface GuestCounts {
   partySize?: number;
   adultsCount?: number;
   childrenCount?: number;
+  quantity?: number;
+}
+
+/**
+ * Closing-time boundary guard. A start inside opening hours whose service
+ * would run past closing gets a distinct message, so the assistant can say
+ * "we close at 18:00" instead of a generic "outside working hours".
+ */
+function assertWithinWorkingHours(
+  ctx: Pick<BookingContext, 'timezone' | 'settings'>,
+  interval: TimeInterval,
+): void {
+  const options = { is24x7: ctx.settings.is24x7 };
+  if (isWithinBusinessHours(interval, ctx.timezone, ctx.settings.businessHours, options)) return;
+  const startsOpen = isWithinBusinessHours(
+    { start: interval.start, end: new Date(interval.start.getTime() + MINUTE_MS) },
+    ctx.timezone,
+    ctx.settings.businessHours,
+    options,
+  );
+  if (startsOpen) {
+    const day =
+      ctx.settings.businessHours[weekdayOfLocalDate(toLocalDate(interval.start, ctx.timezone))];
+    throw slotUnavailable(
+      `This service would end after closing time (${day.close}); choose an earlier start`,
+    );
+  }
+  throw slotUnavailable('This time is outside working hours');
 }
 
 /** Adults for a stay: explicit count, else the generic party size, else 1. */
@@ -224,7 +308,7 @@ function planInterval(
     return {
       mode: 'MULTI_DAY',
       interval,
-      estimatedValueMinor: stay.nightsCount * ctx.service.priceMinor,
+      estimatedValueMinor: stay.nightsCount * ctx.service.priceMinor * (guests.quantity ?? 1),
       guests: Math.max(1, stayAdults(guests) + (guests.childrenCount ?? 0)),
     };
   }
@@ -242,23 +326,20 @@ function planInterval(
       fieldErrors: { startAt: ['Choose a later time'] },
     });
   }
-  if (
-    !isWithinBusinessHours(interval, ctx.timezone, ctx.settings.businessHours, {
-      is24x7: ctx.settings.is24x7,
-    })
-  ) {
-    throw slotUnavailable('This time is outside working hours');
-  }
+  assertWithinWorkingHours(ctx, interval);
   const mode: BookingMode = ctx.settings.bookingMode === 'TABLE' ? 'TABLE' : 'HOURLY';
   return {
     mode,
     interval,
-    estimatedValueMinor: ctx.service.priceMinor,
+    estimatedValueMinor: ctx.service.priceMinor * (guests.quantity ?? 1),
     guests: mode === 'TABLE' ? (guests.partySize ?? 1) : undefined,
   };
 }
 
-/** Candidate resources, best fit first; `preferredId` first when it qualifies. */
+/**
+ * Candidate resources, best fit first; `preferredId` first when it qualifies.
+ * Category eligibility applies to explicitly requested resources too.
+ */
 function candidateResources(
   ctx: BookingContext,
   plan: PlannedInterval,
@@ -267,17 +348,25 @@ function candidateResources(
 ): BookingResourceRow[] {
   let pool = ctx.resources;
   if (plan.mode === 'MULTI_DAY') pool = pool.filter((r) => r.kind === 'ROOM');
-  if (requestedId !== undefined) {
-    const requested = ctx.resources.find((r) => r.id === requestedId);
-    if (requested === undefined) throw new AppError('NOT_FOUND', 'Resource not found');
-    pool = [requested];
-  }
-  const fitting = eligibleResources(pool.map(toAvailabilityResource), plan.guests);
+  const fitting = bookableResources(
+    pool.map(toAvailabilityResource),
+    ctx.service.categoryKey,
+    plan.guests,
+  );
   const byId = new Map(pool.map((r) => [r.id, r]));
-  const ordered = fitting.flatMap((r) => {
+  let ordered = fitting.flatMap((r) => {
     const row = byId.get(r.id);
     return row === undefined ? [] : [row];
   });
+  if (requestedId !== undefined) {
+    if (!ctx.resources.some((r) => r.id === requestedId)) {
+      throw new AppError('NOT_FOUND', 'Resource not found');
+    }
+    ordered = ordered.filter((r) => r.id === requestedId);
+    if (ordered.length === 0) {
+      throw slotUnavailable('This resource cannot host this booking');
+    }
+  }
   if (ordered.length === 0) {
     throw slotUnavailable(
       plan.guests !== undefined && plan.guests > 1
@@ -291,15 +380,41 @@ function candidateResources(
   return ordered;
 }
 
+interface AllocationContext {
+  busy: ReadonlyMap<string, readonly BusyInterval[]>;
+  pools: readonly CategoryPool[];
+  allResources: readonly AvailabilityResource[];
+}
+
 function pickFreeResource(
   candidates: readonly BookingResourceRow[],
   interval: TimeInterval,
-  busy: ReadonlyMap<string, readonly TimeInterval[]>,
+  allocation: AllocationContext,
   bufferMinutes: number,
+  quantity: number,
 ): BookingResourceRow | null {
-  return (
-    candidates.find((r) => isIntervalFree(interval, busy.get(r.id) ?? [], bufferMinutes)) ?? null
-  );
+  const free = freeResourceIds(candidates.map(toAvailabilityResource), {
+    interval,
+    busyIntervalsByResource: allocation.busy,
+    bufferMinutes,
+    quantity,
+    categoryPools: allocation.pools,
+    allResources: allocation.allResources,
+  });
+  const first = free[0];
+  return first === undefined ? null : (candidates.find((r) => r.id === first) ?? null);
+}
+
+function allocationOf(
+  ctx: Pick<BookingContext, 'resources'>,
+  db: ReadonlyMap<string, readonly BusyInterval[]>,
+  google: CalendarAvailability,
+): AllocationContext {
+  return {
+    busy: mergeBusy(db, google.busy),
+    pools: google.pools,
+    allResources: ctx.resources.map(toAvailabilityResource),
+  };
 }
 
 /**
@@ -341,7 +456,7 @@ async function findOverlappingActiveBooking(
   });
 }
 
-async function lockTenantBookings(tx: Tx, tenantId: string): Promise<void> {
+export async function lockTenantBookings(tx: Tx, tenantId: string): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${tenantId} || ':booking'))`;
 }
 
@@ -437,7 +552,51 @@ async function findOwnBooking(
 }
 
 function mapConstraintError(err: unknown): unknown {
-  return isExclusionViolation(err, NO_OVERLAP_CONSTRAINT) ? slotUnavailable() : err;
+  return isExclusionViolation(err, NO_OVERLAP_CONSTRAINT) ||
+    isExclusionViolation(err, UNIT_CAPACITY_CONSTRAINT)
+    ? slotUnavailable()
+    : err;
+}
+
+/** Serializes every booking write of a tenant (same key as the DB unit guard). */
+export async function lockResourcesForUpdate(
+  tx: Tx,
+  resourceIds: readonly string[],
+): Promise<void> {
+  const ids = [...new Set(resourceIds)].sort();
+  if (ids.length === 0) return;
+  // Sorted ids: concurrent multi-resource writers always lock in the same order.
+  await tx.$queryRaw`SELECT id FROM booking_resources WHERE id = ANY(${ids}::uuid[]) ORDER BY id FOR UPDATE`;
+}
+
+/**
+ * Google event of a booking: `[Category] ` title prefix (resource category,
+ * else service category) so shared-calendar readers see the category, plus
+ * private ids so availability never double-counts the app's own events.
+ */
+export function calendarEventFor(row: BookingWithRelations, timezone: string): CalendarEventInput {
+  const who = row.contact.displayName ?? 'Customer';
+  const lines = [
+    `Customer: ${who}`,
+    ...(row.contact.phone === null ? [] : [`Phone: ${row.contact.phone}`]),
+    ...(row.partySize === null ? [] : [`Guests: ${String(row.partySize)}`]),
+    ...(row.quantity > 1 ? [`Units: ${String(row.quantity)}`] : []),
+    ...(row.notes === null ? [] : [`Notes: ${row.notes}`]),
+    `Booked via Stratosfera (${row.id})`,
+  ];
+  const prefix = categoryTitlePrefix(row.resource.category ?? row.service?.category ?? null);
+  return {
+    summary: `${prefix}${row.service?.name ?? 'Booking'} — ${who}`,
+    description: lines.join('\n'),
+    startAt: row.startAt,
+    endAt: row.endAt,
+    timezone,
+    privateProps: {
+      [CALENDAR_PRIVATE_BOOKING_ID]: row.id,
+      [CALENDAR_PRIVATE_RESOURCE_ID]: row.resourceId,
+      ...(row.comboGroupId !== null && { [CALENDAR_PRIVATE_COMBO_GROUP_ID]: row.comboGroupId }),
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -449,28 +608,29 @@ export function createBookingService(deps: BookingServiceDeps) {
     calendarService,
     calendarProvider,
     reminders,
+    calendarSync,
     engagement,
     outboundWebhooks,
     logger,
     now,
   } = deps;
 
+  /** Best-effort retry scheduling for a PENDING_SYNC booking (Redis outage → logged). */
+  async function scheduleSyncRetry(
+    tenantId: string,
+    bookingId: string,
+    correlationId: string,
+  ): Promise<void> {
+    if (calendarSync === undefined) return;
+    try {
+      await calendarSync.enqueue({ tenantId, bookingId, correlationId });
+    } catch (err: unknown) {
+      logger.error({ err, tenantId, bookingId, correlationId }, 'calendar sync enqueue failed');
+    }
+  }
+
   function eventFor(row: BookingWithRelations, timezone: string): CalendarEventInput {
-    const who = row.contact.displayName ?? 'Customer';
-    const lines = [
-      `Customer: ${who}`,
-      ...(row.contact.phone === null ? [] : [`Phone: ${row.contact.phone}`]),
-      ...(row.partySize === null ? [] : [`Guests: ${String(row.partySize)}`]),
-      ...(row.notes === null ? [] : [`Notes: ${row.notes}`]),
-      `Booked via Stratosfera (${row.id})`,
-    ];
-    return {
-      summary: `${row.service?.name ?? 'Booking'} — ${who}`,
-      description: lines.join('\n'),
-      startAt: row.startAt,
-      endAt: row.endAt,
-      timezone,
-    };
+    return calendarEventFor(row, timezone);
   }
 
   async function setSync(
@@ -519,6 +679,7 @@ export function createBookingService(deps: BookingServiceDeps) {
         'calendar event create failed; booking kept as PENDING_SYNC',
       );
       await setSync(tenantId, row.id, 'PENDING_SYNC');
+      await scheduleSyncRetry(tenantId, row.id, correlationId);
       return false;
     }
   }
@@ -567,6 +728,7 @@ export function createBookingService(deps: BookingServiceDeps) {
         'calendar event update failed; booking marked PENDING_SYNC',
       );
       await setSync(tenantId, after.id, 'PENDING_SYNC');
+      await scheduleSyncRetry(tenantId, after.id, correlationId);
       return false;
     }
   }
@@ -757,10 +919,11 @@ export function createBookingService(deps: BookingServiceDeps) {
         loadBookingContext(tx, tenantId, input.serviceId),
       );
       const plan = planInterval(ctx, input, input, actor, now());
+      const quantity = input.quantity ?? 1;
       const candidates = candidateResources(ctx, plan, input.resourceId);
-      const google = await loadGoogleBusy(calendarService, logger, {
+      const google = await loadCalendarBlocks(calendarService, logger, {
         tenantId,
-        resources: candidates,
+        resources: ctx.resources,
         window: widen(plan.interval, ctx.settings.bufferMinutes),
         timezone: ctx.timezone,
         correlationId,
@@ -800,14 +963,15 @@ export function createBookingService(deps: BookingServiceDeps) {
           const db = await loadDbBusy(
             tx,
             tenantId,
-            candidates.map((r) => r.id),
+            ctx.resources.map((r) => r.id),
             widen(plan.interval, ctx.settings.bufferMinutes),
           );
           const resource = pickFreeResource(
             candidates,
             plan.interval,
-            mergeBusy(db, google),
+            allocationOf(ctx, db, google),
             plan.mode === 'MULTI_DAY' ? 0 : ctx.settings.bufferMinutes,
+            quantity,
           );
           if (resource === null) throw slotUnavailable();
 
@@ -829,6 +993,7 @@ export function createBookingService(deps: BookingServiceDeps) {
               partySize: plan.mode === 'TABLE' ? (input.partySize ?? 1) : null,
               adultsCount: plan.mode === 'MULTI_DAY' ? stayAdults(input) : null,
               childrenCount: plan.mode === 'MULTI_DAY' ? (input.childrenCount ?? 0) : null,
+              quantity,
               estimatedValueMinor: plan.estimatedValueMinor,
               currency: ctx.service.currency,
               // "After-hours booking" = captured while the business was closed
@@ -853,6 +1018,7 @@ export function createBookingService(deps: BookingServiceDeps) {
               mode: plan.mode,
               bookedBy: actor.kind,
               resourceId: resource.id,
+              quantity,
               startAt: row.startAt.toISOString(),
             },
             correlationId,
@@ -903,6 +1069,7 @@ export function createBookingService(deps: BookingServiceDeps) {
       if (before.status !== 'CONFIRMED') {
         throw new AppError('CONFLICT', 'Only confirmed bookings can be rescheduled');
       }
+      if (actor.kind === 'AI' && before.comboGroupId !== null) throw new ComboRescheduleError();
       const serviceId = before.serviceId;
       if (serviceId === null) {
         throw new AppError('CONFLICT', 'This booking has no active service to reschedule');
@@ -924,31 +1091,21 @@ export function createBookingService(deps: BookingServiceDeps) {
           ...(before.partySize !== null && { partySize: before.partySize }),
           ...(before.adultsCount !== null && { adultsCount: before.adultsCount }),
           ...(before.childrenCount !== null && { childrenCount: before.childrenCount }),
+          quantity: before.quantity,
         },
         actor,
         now(),
       );
       const candidates = candidateResources(ctx, plan, input.resourceId, before.resourceId);
-      const googleRaw = await loadGoogleBusy(calendarService, logger, {
+      // The booking's own synced event is recognised (private props / stored
+      // event id) and skipped; its DB row is excluded below.
+      const google = await loadCalendarBlocks(calendarService, logger, {
         tenantId,
-        resources: candidates,
+        resources: ctx.resources,
         window: widen(plan.interval, ctx.settings.bufferMinutes),
         timezone: ctx.timezone,
         correlationId,
       });
-      // The booking's own synced event shows up in FreeBusy: ignore exactly that block.
-      const google = new Map(
-        [...googleRaw].map(([id, list]) => [
-          id,
-          list.filter(
-            (b) =>
-              !(
-                b.start.getTime() === before.startAt.getTime() &&
-                b.end.getTime() === before.endAt.getTime()
-              ),
-          ),
-        ]),
-      );
 
       let after: BookingWithRelations;
       try {
@@ -971,15 +1128,16 @@ export function createBookingService(deps: BookingServiceDeps) {
           const db = await loadDbBusy(
             tx,
             tenantId,
-            candidates.map((r) => r.id),
+            ctx.resources.map((r) => r.id),
             widen(plan.interval, ctx.settings.bufferMinutes),
             bookingId,
           );
           const resource = pickFreeResource(
             candidates,
             plan.interval,
-            mergeBusy(db, google),
+            allocationOf(ctx, db, google),
             plan.mode === 'MULTI_DAY' ? 0 : ctx.settings.bufferMinutes,
+            current.quantity,
           );
           if (resource === null) throw slotUnavailable();
           const updated = await tx.booking.update({
@@ -1036,7 +1194,11 @@ export function createBookingService(deps: BookingServiceDeps) {
       };
     },
 
-    /** Idempotent: cancelling a cancelled booking returns it unchanged. */
+    /**
+     * Idempotent: cancelling a cancelled booking returns it unchanged. An AI
+     * cancel of one combo leg cancels the whole combo (the chain is only
+     * bookable as a unit); staff may cancel single legs.
+     */
     async cancel(
       tenantId: string,
       bookingId: string,
@@ -1044,41 +1206,296 @@ export function createBookingService(deps: BookingServiceDeps) {
       reason: string | undefined,
       correlationId: string,
     ): Promise<BookingDto> {
-      const { row, changed, webhookUrl } = await withTenantContext(tenantId, async (tx) => {
-        await lockTenantBookings(tx, tenantId);
-        const current = await findOwnBooking(tx, tenantId, bookingId, actor);
-        if (current.status === 'CANCELLED') {
-          return { row: current, changed: false, webhookUrl: null };
-        }
-        // cancel() skips loadBookingContext: read the webhook target here.
-        const config = await tx.aiConfig.findUnique({
-          where: { tenantId },
-          select: { bookingWebhookUrl: true },
+      const { changedRows, requested, webhookUrl } = await withTenantContext(
+        tenantId,
+        async (tx) => {
+          await lockTenantBookings(tx, tenantId);
+          const current = await findOwnBooking(tx, tenantId, bookingId, actor);
+          const targets =
+            actor.kind === 'AI' && current.comboGroupId !== null
+              ? await tx.booking.findMany({
+                  where: {
+                    tenantId,
+                    comboGroupId: current.comboGroupId,
+                    contactId: actor.contactId,
+                    status: { not: 'CANCELLED' },
+                  },
+                  include: BOOKING_INCLUDE,
+                  orderBy: { comboPosition: 'asc' },
+                })
+              : current.status === 'CANCELLED'
+                ? []
+                : [current];
+          if (targets.length === 0) {
+            return { changedRows: [], requested: current, webhookUrl: null };
+          }
+          // cancel() skips loadBookingContext: read the webhook target here.
+          const config = await tx.aiConfig.findUnique({
+            where: { tenantId },
+            select: { bookingWebhookUrl: true },
+          });
+          const updated: BookingWithRelations[] = [];
+          for (const target of targets) {
+            // CANCELLED rows fall outside the partial GiST constraint: the slot frees immediately.
+            updated.push(
+              await tx.booking.update({
+                where: { id: target.id },
+                data: { status: 'CANCELLED' },
+                include: BOOKING_INCLUDE,
+              }),
+            );
+            await writeAudit(tx, {
+              tenantId,
+              actorUserId: actor.kind === 'HUMAN' ? actor.userId : null,
+              action: 'booking.cancelled',
+              resourceType: 'booking',
+              resourceId: target.id,
+              metadata: {
+                by: actor.kind,
+                ...(reason !== undefined && { reason }),
+                ...(target.comboGroupId !== null && { comboGroupId: target.comboGroupId }),
+              },
+              correlationId,
+            });
+          }
+          return {
+            changedRows: updated,
+            requested: updated.find((r) => r.id === bookingId) ?? current,
+            webhookUrl: config?.bookingWebhookUrl ?? null,
+          };
+        },
+      );
+      if (changedRows.length === 0) return toBookingDto(requested);
+      for (const row of changedRows) {
+        await cancelReminders(tenantId, row.id, correlationId);
+        await cancelEngagement(tenantId, row.id, correlationId);
+        await syncDelete(tenantId, row, correlationId);
+        const booking = toBookingDto(await reload(tenantId, row.id));
+        await emitWebhook(tenantId, 'booking.cancelled', webhookUrl, booking, correlationId);
+      }
+      return toBookingDto(await reload(tenantId, bookingId));
+    },
+
+    /**
+     * Sequential combo (2–3 services back-to-back, zero gap): plan + calendar
+     * blocks outside any TX, then ONE short TX under the tenant advisory lock
+     * and sorted resource row locks re-checks every leg against Postgres and
+     * inserts all legs — any conflict (engine, GiST, unit trigger) rolls back
+     * every leg. Google sync runs per leg after commit: a failed leg stays
+     * CONFIRMED + PENDING_SYNC (retried by the calendar-sync queue) and never
+     * undoes the others.
+     */
+    async createCombo(
+      tenantId: string,
+      input: CreateComboInput,
+      actor: BookingActor,
+      correlationId: string,
+    ): Promise<ComboResult> {
+      const ctx = await withTenantContext(tenantId, (tx) =>
+        loadComboContext(tx, tenantId, input.serviceIds),
+      );
+      if (ctx.settings.bookingMode === 'MULTI_DAY') {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Combo bookings are only available for appointments and table reservations',
+        );
+      }
+      const quantity = input.quantity ?? 1;
+      const totalMinutes = ctx.services.reduce((sum, svc) => sum + svc.durationMinutes, 0);
+      const chain = {
+        start: input.startAt,
+        end: new Date(input.startAt.getTime() + totalMinutes * MINUTE_MS),
+      };
+      const leadMs = actor.kind === 'AI' ? DEFAULT_MIN_LEAD_MINUTES * MINUTE_MS : 0;
+      if (chain.start.getTime() < now().getTime() + leadMs) {
+        throw new AppError('VALIDATION_ERROR', 'This time is in the past or too soon', {
+          fieldErrors: { startAt: ['Choose a later time'] },
         });
-        // CANCELLED rows fall outside the partial GiST constraint: the slot frees immediately.
-        const updated = await tx.booking.update({
-          where: { id: bookingId },
-          data: { status: 'CANCELLED' },
-          include: BOOKING_INCLUDE,
-        });
-        await writeAudit(tx, {
-          tenantId,
-          actorUserId: actor.kind === 'HUMAN' ? actor.userId : null,
-          action: 'booking.cancelled',
-          resourceType: 'booking',
-          resourceId: bookingId,
-          metadata: { by: actor.kind, ...(reason !== undefined && { reason }) },
-          correlationId,
-        });
-        return { row: updated, changed: true, webhookUrl: config?.bookingWebhookUrl ?? null };
+      }
+      assertWithinWorkingHours(ctx, chain);
+      const window = widen(chain, ctx.settings.bufferMinutes);
+      const google = await loadCalendarBlocks(calendarService, logger, {
+        tenantId,
+        resources: ctx.resources,
+        window,
+        timezone: ctx.timezone,
+        correlationId,
       });
-      if (!changed) return toBookingDto(row);
-      await cancelReminders(tenantId, bookingId, correlationId);
-      await cancelEngagement(tenantId, bookingId, correlationId);
-      await syncDelete(tenantId, row, correlationId);
-      const booking = toBookingDto(await reload(tenantId, bookingId));
-      await emitWebhook(tenantId, 'booking.cancelled', webhookUrl, booking, correlationId);
-      return booking;
+      const connected = (await calendarService.getActiveConnection(tenantId)) !== null;
+      const mode: BookingMode = ctx.settings.bookingMode === 'TABLE' ? 'TABLE' : 'HOURLY';
+      const legKey = (i: number) => `${input.idempotencyKey}:leg${String(i + 1)}`;
+
+      let outcome: { rows: BookingWithRelations[]; created: boolean };
+      try {
+        outcome = await withTenantContext(tenantId, async (tx) => {
+          await lockTenantBookings(tx, tenantId);
+          const existing = await tx.booking.findMany({
+            where: {
+              tenantId,
+              idempotencyKey: { in: ctx.services.map((_, i) => legKey(i)) },
+            },
+            include: BOOKING_INCLUDE,
+            orderBy: { comboPosition: 'asc' },
+          });
+          if (existing.length > 0) return { rows: existing, created: false };
+
+          const { contactId, resolution } = await resolveContact(tx, tenantId, actor, {
+            name: input.customerName,
+            phone: input.customerPhone,
+            email: input.customerEmail,
+            attendee: input.attendee,
+          });
+          if (actor.kind === 'AI' && !resolution.onBehalf) {
+            const duplicate = await findOverlappingActiveBooking(
+              tx,
+              tenantId,
+              actor.contactId,
+              chain,
+            );
+            if (duplicate !== null) throw duplicate;
+          }
+          const db = await loadDbBusy(
+            tx,
+            tenantId,
+            ctx.resources.map((r) => r.id),
+            window,
+          );
+          const allocation = allocationOf(ctx, db, google);
+          const planned = computeComboAvailability({
+            date: toLocalDate(chain.start, ctx.timezone),
+            timezone: ctx.timezone,
+            businessHours: ctx.settings.businessHours,
+            is24x7: ctx.settings.is24x7,
+            bufferMinutes: ctx.settings.bufferMinutes,
+            now: now(),
+            minLeadMinutes: actor.kind === 'AI' ? DEFAULT_MIN_LEAD_MINUTES : 0,
+            legs: ctx.services.map((svc, i) => {
+              const requested = input.legResourceIds?.[i];
+              return {
+                serviceId: svc.id,
+                durationMinutes: svc.durationMinutes,
+                serviceCategoryKey: svc.categoryKey,
+                ...(requested !== undefined && { requestedResourceId: requested }),
+              };
+            }),
+            resources: ctx.resources.map(toAvailabilityResource),
+            busyIntervalsByResource: allocation.busy,
+            categoryPools: allocation.pools,
+            quantity,
+            ...(mode === 'TABLE' && { partySize: input.partySize ?? 1 }),
+            onlyStart: chain.start,
+          }).combos[0];
+          if (planned === undefined) throw slotUnavailable();
+          await lockResourcesForUpdate(
+            tx,
+            planned.legs.map((l) => l.resourceId),
+          );
+
+          const comboGroupId = randomUUID();
+          const notes =
+            resolution.attendee !== null
+              ? friendNotes(resolution.attendee, input.notes)
+              : (input.notes ?? null);
+          const afterHours = isAfterHours(now(), ctx.timezone, ctx.settings.businessHours, {
+            is24x7: ctx.settings.is24x7,
+          });
+          const rows: BookingWithRelations[] = [];
+          for (const [i, leg] of planned.legs.entries()) {
+            const svc = ctx.services[i];
+            if (svc === undefined) throw new Error('combo leg without a service');
+            rows.push(
+              await tx.booking.create({
+                data: {
+                  tenantId,
+                  contactId,
+                  conversationId: actor.kind === 'AI' ? actor.conversationId : null,
+                  serviceId: svc.id,
+                  resourceId: leg.resourceId,
+                  bookingMode: mode,
+                  status: 'CONFIRMED',
+                  startAt: new Date(leg.startAt),
+                  endAt: new Date(leg.endAt),
+                  partySize: mode === 'TABLE' ? (input.partySize ?? 1) : null,
+                  quantity,
+                  comboGroupId,
+                  comboPosition: i + 1,
+                  estimatedValueMinor: svc.priceMinor * quantity,
+                  currency: svc.currency,
+                  isAfterHoursBooking: afterHours,
+                  bookedBy: actor.kind,
+                  calendarSyncStatus: connected ? 'PENDING_SYNC' : 'NOT_CONNECTED',
+                  idempotencyKey: legKey(i),
+                  notes,
+                },
+                include: BOOKING_INCLUDE,
+              }),
+            );
+          }
+          await writeAudit(tx, {
+            tenantId,
+            actorUserId: actor.kind === 'HUMAN' ? actor.userId : null,
+            action: 'booking.combo_created',
+            resourceType: 'booking_combo',
+            resourceId: comboGroupId,
+            metadata: {
+              comboGroupId,
+              bookedBy: actor.kind,
+              legs: rows.map((r) => ({ bookingId: r.id, resourceId: r.resourceId })),
+              quantity,
+              startAt: chain.start.toISOString(),
+            },
+            correlationId,
+          });
+          return { rows, created: true };
+        });
+      } catch (err: unknown) {
+        throw mapConstraintError(err);
+      }
+
+      const synced: boolean[] = [];
+      for (const row of outcome.rows) {
+        if (outcome.created) {
+          synced.push(await syncCreate(tenantId, row, ctx.timezone, correlationId));
+          await scheduleReminders(tenantId, row, correlationId);
+        } else {
+          synced.push(row.calendarSyncStatus === 'SYNCED');
+        }
+      }
+      const last = outcome.rows.at(-1);
+      // One Review Booster per visit: after the final leg.
+      if (outcome.created && last !== undefined) {
+        await scheduleEngagement(tenantId, last, correlationId);
+      }
+      const legs: BookingDto[] = [];
+      for (const row of outcome.rows) {
+        const booking = outcome.created
+          ? toBookingDto(await reload(tenantId, row.id))
+          : toBookingDto(row);
+        legs.push(booking);
+        if (outcome.created) {
+          await emitWebhook(
+            tenantId,
+            'booking.created',
+            ctx.settings.bookingWebhookUrl,
+            booking,
+            correlationId,
+          );
+        }
+      }
+      const comboGroupId = legs[0]?.comboGroupId;
+      if (comboGroupId === undefined || comboGroupId === null) {
+        throw new Error('combo legs without a group id');
+      }
+      return {
+        comboGroupId,
+        legs,
+        created: outcome.created,
+        calendarSynced: synced,
+        totalValueMinor: legs.reduce((sum, l) => sum + l.estimatedValueMinor, 0),
+        businessAddress: ctx.settings.businessAddress,
+        googleMapsUrl: ctx.settings.googleMapsUrl,
+        depositPaymentUrl: ctx.settings.depositPaymentUrl,
+      };
     },
   };
 }
