@@ -57,12 +57,22 @@ describe('buildSystemPrompt — production messaging rules', () => {
   it('adds Choice Close, Book First / Clarify Later and referral tagging with booking tools', () => {
     const prompt = buildSystemPrompt({ ...BASE, booking: BOOKING });
     expect(prompt).toContain('CHOICE CLOSE');
-    expect(prompt).toContain('offer 2 concrete options when available');
-    expect(prompt).toContain('or the single available option if only 1 exists');
+    expect(prompt).toContain('at most 2 `suggestedSlots`');
+    expect(prompt).toContain('or the single one if only 1 exists');
     expect(prompt).toContain('never invent a slot not returned by check_availability');
+    expect(prompt).toContain('MORE TIMES');
+    expect(prompt).toMatch(/`preferredTime`, `afterTime` and\/or `beforeTime`/);
     expect(prompt).toContain('BOOK FIRST, CLARIFY LATER');
     expect(prompt).toMatch(/do NOT hand off[\s\S]*add the question to the booking `notes`/);
     expect(prompt).toContain('`[Friend / Referral: <referrer name>]`');
+  });
+
+  it('tells the model to keep the requester in customer fields when booking for someone else', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: BOOKING });
+    expect(prompt).toContain('BOOKING FOR SOMEONE ELSE');
+    expect(prompt).toContain('`forSomeoneElse: true`');
+    expect(prompt).toContain('`attendeeName`');
+    expect(prompt).toMatch(/Never put the other person's name or phone into the customer fields/);
   });
 
   it('omits booking-tool rules when booking is disabled', () => {

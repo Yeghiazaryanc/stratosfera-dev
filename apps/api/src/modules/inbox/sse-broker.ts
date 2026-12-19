@@ -2,6 +2,7 @@ import {
   AppError,
   INBOX_STREAM_KEEPALIVE_MS,
   INBOX_STREAM_MAX_PER_USER,
+  INBOX_STREAM_REPLACED_EVENT,
   type InboxStreamEvent,
   InboxStreamEventSchema,
 } from '@stratosfera/shared';
@@ -33,8 +34,11 @@ export function createRedisPubSubSubscriber(redis: Redis): PubSubSubscriber {
 
 /** The subset of an Express response the broker writes to. */
 export interface SseSink {
+  /** False when the frame could not be written or the socket is stalled (backpressure). */
   write(chunk: string): boolean;
   end(): void;
+  /** Tears the socket down (stalled / dead client). */
+  destroy(): void;
 }
 
 interface Client {
@@ -58,6 +62,12 @@ export function formatSseEvent(event: InboxStreamEvent): string {
 }
 
 /**
+ * Sent to a user's oldest stream right before it is closed to make room for a
+ * new one. Clients must not auto-reconnect on it (no eviction ping-pong).
+ */
+export const REPLACED_FRAME = `event: ${INBOX_STREAM_REPLACED_EVENT}\ndata: ${JSON.stringify({ reason: 'max_connections' })}\n\n`;
+
+/**
  * Tenant-scoped SSE fan-out over ONE shared Redis subscriber connection per
  * API process: the first stream of a tenant subscribes `sse:tenant:<id>`, the
  * last one unsubscribes, so 100 open tabs never mean 100 Redis connections.
@@ -68,18 +78,31 @@ export interface SseResponseLike {
   readonly destroyed: boolean;
   write(chunk: string): boolean;
   end(): void;
+  destroy(): void;
 }
 
 /**
  * Sink over an HTTP response. A slow / dropped client may already be gone when
  * a broadcast or keepalive fires (before `close` detaches it): never write to,
- * or end, a response that is already ended or destroyed.
+ * or end, a response that is already ended or destroyed. A throwing write
+ * (socket torn down underneath) reports failure instead of propagating.
  */
 export function responseSink(res: SseResponseLike): SseSink {
   return {
-    write: (chunk) => (res.writableEnded || res.destroyed ? false : res.write(chunk)),
+    write: (chunk) => {
+      if (res.writableEnded || res.destroyed) return false;
+      try {
+        return res.write(chunk);
+      } catch (err: unknown) {
+        if (err instanceof Error) return false;
+        throw err;
+      }
+    },
     end: () => {
       if (!res.writableEnded && !res.destroyed) res.end();
+    },
+    destroy: () => {
+      if (!res.destroyed) res.destroy();
     },
   };
 }
@@ -89,7 +112,8 @@ export function createSseBroker(options: SseBrokerOptions) {
   const maxPerUser = options.maxPerUser ?? INBOX_STREAM_MAX_PER_USER;
   const keepaliveMs = options.keepaliveMs ?? INBOX_STREAM_KEEPALIVE_MS;
   const byTenant = new Map<string, Set<Client>>();
-  const perUser = new Map<string, number>();
+  /** Open streams per user, oldest first (Set keeps insertion order). */
+  const perUser = new Map<string, Set<Client>>();
   let nextId = 1;
   let heartbeat: NodeJS.Timeout | null = null;
   let closed = false;
@@ -112,8 +136,15 @@ export function createSseBroker(options: SseBrokerOptions) {
       return;
     }
     const frame = formatSseEvent(event.data);
-    for (const client of clients) client.sink.write(frame);
+    for (const client of [...clients]) send(client, frame);
   });
+
+  /** Writes a frame; a failed or back-pressured write tears the stalled stream down. */
+  function send(client: Client, frame: string): void {
+    if (client.sink.write(frame)) return;
+    client.sink.destroy();
+    remove(client);
+  }
 
   function clientCount(): number {
     let total = 0;
@@ -124,8 +155,8 @@ export function createSseBroker(options: SseBrokerOptions) {
   function ensureHeartbeat(): void {
     if (heartbeat !== null) return;
     heartbeat = setInterval(() => {
-      for (const set of byTenant.values())
-        for (const client of set) client.sink.write(': keepalive\n\n');
+      const all = [...byTenant.values()].flatMap((set) => [...set]);
+      for (const client of all) send(client, ': keepalive\n\n');
     }, keepaliveMs);
     heartbeat.unref();
   }
@@ -152,9 +183,9 @@ export function createSseBroker(options: SseBrokerOptions) {
   function remove(client: Client): void {
     const set = byTenant.get(client.tenantId);
     if (!set?.delete(client)) return;
-    const remaining = (perUser.get(client.userId) ?? 1) - 1;
-    if (remaining <= 0) perUser.delete(client.userId);
-    else perUser.set(client.userId, remaining);
+    const own = perUser.get(client.userId);
+    own?.delete(client);
+    if (own?.size === 0) perUser.delete(client.userId);
     if (set.size === 0) {
       byTenant.delete(client.tenantId);
       unsubscribeTenant(client.tenantId);
@@ -163,14 +194,21 @@ export function createSseBroker(options: SseBrokerOptions) {
   }
 
   /**
-   * Registers a stream. Throws (before any byte is written) when the user
-   * already has `maxPerUser` open streams. Returns the detach function.
+   * Registers a stream and returns its (idempotent) detach function. When the
+   * user is at `maxPerUser`, the OLDEST stream is told it was `replaced` and
+   * closed: a ghost stream left behind by a proxy (closed tab whose upstream
+   * socket lingers) can never lock a live tab out, and memory stays bounded.
    */
   function register(auth: { tenantId: string; userId: string }, sink: SseSink): () => void {
     if (closed) throw new AppError('SERVICE_UNAVAILABLE', 'Server is shutting down');
-    const open = perUser.get(auth.userId) ?? 0;
-    if (open >= maxPerUser) {
-      throw new AppError('RATE_LIMITED', 'Too many open live inbox tabs. Close one and retry.');
+    let own = perUser.get(auth.userId);
+    while (own !== undefined && own.size >= maxPerUser) {
+      const [oldest] = own;
+      if (oldest === undefined) break;
+      oldest.sink.write(REPLACED_FRAME);
+      oldest.sink.end();
+      remove(oldest);
+      own = perUser.get(auth.userId);
     }
     const client: Client = { id: nextId++, tenantId: auth.tenantId, userId: auth.userId, sink };
     let set = byTenant.get(auth.tenantId);
@@ -180,7 +218,11 @@ export function createSseBroker(options: SseBrokerOptions) {
       subscribeTenant(auth.tenantId);
     }
     set.add(client);
-    perUser.set(auth.userId, open + 1);
+    if (own === undefined) {
+      own = new Set();
+      perUser.set(auth.userId, own);
+    }
+    own.add(client);
     ensureHeartbeat();
     return () => {
       remove(client);
@@ -202,7 +244,9 @@ export function createSseBroker(options: SseBrokerOptions) {
       });
       res.flushHeaders();
       res.write('retry: 5000\n\n: connected\n\n');
+      // Either side may report the disconnect first (proxies vary); detach is idempotent.
       req.on('close', detach);
+      res.on('close', detach);
     },
 
     stats(): { tenants: number; clients: number } {

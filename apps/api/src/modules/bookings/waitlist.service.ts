@@ -147,7 +147,7 @@ export function createWaitlistService(deps: WaitlistServiceDeps) {
       correlationId: string,
     ): Promise<WaitlistCreateResult> {
       const outcome = await withTenantContext(tenantId, async (tx) => {
-        const contactId = await resolveContact(tx, tenantId, actor, input.contact);
+        const { contactId } = await resolveContact(tx, tenantId, actor, input.contact);
         // Lock BEFORE the duplicate check so concurrent retries serialize.
         await lockContactWaitlist(tx, tenantId, contactId);
         if (input.serviceId !== undefined) {

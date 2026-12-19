@@ -258,3 +258,147 @@ describe('AI duplicate booking guard (same contact, multi-resource tenant)', () 
     expect(second.booking.resourceId).not.toBe(first.booking.resourceId);
   });
 });
+
+describe('AI booking for someone else (requester contact integrity)', () => {
+  const ARMEN = { name: 'Արմեն Թեստ', phone: '+37491000001' };
+  const DAVIT = { name: 'Դավիթ', phone: '+37491000002' };
+  let carol: { id: string; contactId: string };
+  let ownId: string;
+
+  const Unavailable = z.object({ ok: z.literal(false), code: z.literal('SLOT_UNAVAILABLE') });
+
+  function bookFriend(time: string, friend: { name: string; phone?: string }) {
+    return toolsFor(carol).execute('book_appointment', {
+      serviceId: haircutId,
+      startAt: at(time),
+      customerName: ARMEN.name,
+      customerPhone: ARMEN.phone,
+      forSomeoneElse: true,
+      attendeeName: friend.name,
+      ...(friend.phone !== undefined && { attendeePhone: friend.phone }),
+    });
+  }
+
+  async function contactOf(contactId: string) {
+    return withTenantContext(salon.me.tenant.id, (tx) =>
+      tx.contact.findUniqueOrThrow({
+        where: { id: contactId },
+        select: { displayName: true, phone: true },
+      }),
+    );
+  }
+
+  async function bookingRow(id: string) {
+    return withTenantContext(salon.me.tenant.id, (tx) =>
+      tx.booking.findUniqueOrThrow({
+        where: { id },
+        select: {
+          contactId: true,
+          notes: true,
+          resourceId: true,
+          contact: { select: { displayName: true, phone: true } },
+        },
+      }),
+    );
+  }
+
+  beforeAll(async () => {
+    carol = await whatsappConversation(salon);
+  });
+
+  it('(a) a friend booking after the requester own booking preserves the requester contact', async () => {
+    ownId = Booked.parse(
+      await toolsFor(carol).execute('book_appointment', {
+        serviceId: haircutId,
+        startAt: at('13:00'),
+        customerName: ARMEN.name,
+        customerPhone: ARMEN.phone,
+      }),
+    ).data.bookingId;
+    expect(await contactOf(carol.contactId)).toEqual({
+      displayName: ARMEN.name,
+      phone: ARMEN.phone,
+    });
+
+    const friendId = Booked.parse(await bookFriend('14:00', DAVIT)).data.bookingId;
+
+    expect(await contactOf(carol.contactId)).toEqual({
+      displayName: ARMEN.name,
+      phone: ARMEN.phone,
+    });
+    // The earlier booking still shows the requester, not the friend.
+    expect((await bookingRow(ownId)).contact).toEqual({
+      displayName: ARMEN.name,
+      phone: ARMEN.phone,
+    });
+    // (b) the tag is written by the backend, deterministically.
+    const friend = await bookingRow(friendId);
+    expect(friend.contactId).toBe(carol.contactId);
+    expect(friend.notes).toBe('[Friend / Referral: Դավիթ (+37491000002)]');
+  });
+
+  it('(c) a same-contact duplicate self-booking still returns DUPLICATE_BOOKING', async () => {
+    const before = await activeBookingsOf(carol.contactId);
+    const result = Duplicate.parse(
+      await toolsFor(carol).execute('book_appointment', {
+        serviceId: haircutId,
+        startAt: at('13:30'),
+        customerName: ARMEN.name,
+        customerPhone: ARMEN.phone,
+      }),
+    );
+    expect(result.existingBooking).toMatchObject({
+      id: ownId,
+      localTime: '13:00',
+      localEndTime: '14:00',
+    });
+    expect(await activeBookingsOf(carol.contactId)).toBe(before);
+  });
+
+  it('(d) a friend booking at the same time succeeds on a second free resource, then SLOT_UNAVAILABLE', async () => {
+    const sideBySide = Booked.parse(await bookFriend('13:00', { name: 'Մարիամ' })).data.bookingId;
+    const row = await bookingRow(sideBySide);
+    expect(row.resourceId).not.toBe((await bookingRow(ownId)).resourceId);
+    expect(row.notes).toBe('[Friend / Referral: Մարիամ]');
+    // Both chairs are now taken at 13:00: slot conflicts still apply.
+    Unavailable.parse(await bookFriend('13:00', { name: 'Գոռ', phone: '+37491000003' }));
+    expect(await contactOf(carol.contactId)).toEqual({
+      displayName: ARMEN.name,
+      phone: ARMEN.phone,
+    });
+  });
+
+  it('(b) an inferred friend booking (friend details in customer fields) leaves the contact alone and tags notes', async () => {
+    const id = Booked.parse(
+      await toolsFor(carol).execute('book_appointment', {
+        serviceId: haircutId,
+        startAt: at('17:00'),
+        customerName: DAVIT.name,
+        customerPhone: DAVIT.phone,
+        customerEmail: 'davit@example.com',
+        notes: '[Friend / Referral: David] first visit',
+      }),
+    ).data.bookingId;
+    expect(await contactOf(carol.contactId)).toEqual({
+      displayName: ARMEN.name,
+      phone: ARMEN.phone,
+    });
+    const email = await withTenantContext(salon.me.tenant.id, (tx) =>
+      tx.contact.findUniqueOrThrow({ where: { id: carol.contactId }, select: { email: true } }),
+    );
+    expect(email.email).toBeNull();
+    expect((await bookingRow(id)).notes).toBe(
+      '[Friend / Referral: Դավիթ (+37491000002)]\nfirst visit',
+    );
+  });
+
+  it('rejects forSomeoneElse without attendeeName', async () => {
+    const result = await toolsFor(carol).execute('book_appointment', {
+      serviceId: haircutId,
+      startAt: at('12:00'),
+      customerName: ARMEN.name,
+      forSomeoneElse: true,
+    });
+    expect(result).toMatchObject({ ok: false, code: 'INVALID_ARGUMENTS' });
+  });
+});

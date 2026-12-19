@@ -103,15 +103,22 @@ const day = (n: number) => addLocalDays(today, n);
 const at = (date: string, time: string) => zonedDateTimeToUtc(date, time, TZ).toISOString();
 
 const ToolOk = z.object({ ok: z.literal(true), data: z.record(z.string(), z.unknown()) });
-const SlotView = z.object({ startAt: z.string(), localTime: z.string() });
+const SlotView = z.object({ startAt: z.string(), localDate: z.string(), localTime: z.string() });
 const CheckData = z.object({
-  totalFreeSlots: z.number(),
-  slots: z.array(SlotView),
+  totalAvailableCount: z.number(),
+  matchingCount: z.number(),
+  suggestedSlots: z.array(SlotView),
+  moreAvailable: z.boolean(),
   alternativeDays: z
-    .array(z.object({ date: z.string(), totalFreeSlots: z.number(), slots: z.array(SlotView) }))
+    .array(z.object({ date: z.string(), totalAvailableCount: z.number() }).strict())
     .optional(),
+  nextAvailableSlots: z.array(SlotView).optional(),
   waitlistAvailable: z.boolean().optional(),
 });
+/** Every slot object anywhere in a check_availability payload. */
+function slotCount(data: z.infer<typeof CheckData>): number {
+  return data.suggestedSlots.length + (data.nextAvailableSlots?.length ?? 0);
+}
 const BookedData = z.object({
   status: z.literal('booked'),
   bookingId: z.uuid(),
@@ -137,6 +144,18 @@ async function sandboxConversation(owner: Owner) {
     tx.conversation.findUniqueOrThrow({ where: { id: conv.id }, select: { contactId: true } }),
   );
   return { id: conv.id, contactId: row.contactId };
+}
+
+/** A fresh chat customer (own WhatsApp contact, no name / phone / email yet). */
+async function freshChatConversation(owner: Owner) {
+  const tenantId = owner.me.tenant.id;
+  return withTenantContext(tenantId, async (tx) => {
+    const contact = await tx.contact.create({
+      data: { tenantId, channelType: 'WHATSAPP', externalUserId: randomUUID() },
+    });
+    const conv = await tx.conversation.create({ data: { tenantId, contactId: contact.id } });
+    return { id: conv.id, contactId: contact.id };
+  });
 }
 
 function toolsFor(tenantId: string, conv: { id: string; contactId: string }) {
@@ -544,7 +563,7 @@ describe('Outbound booking webhooks', () => {
 });
 
 describe('check_availability: nearest open days', () => {
-  it('returns alternativeDays with slots when the requested day is fully booked', async () => {
+  it('returns alternative day summaries and at most 2 next slots when the day is fully booked', async () => {
     await salon.agent
       .post('/api/v1/bookings')
       .send({ serviceId: fullDayId, startAt: at(day(2), '09:00'), customerName: 'Full Day' })
@@ -555,12 +574,15 @@ describe('check_availability: nearest open days', () => {
       await tools.execute('check_availability', { serviceId: fullDayId, date: day(2) }),
     );
     const data = CheckData.parse(result.data);
-    expect(data.totalFreeSlots).toBe(0);
+    expect(data.totalAvailableCount).toBe(0);
+    expect(data.suggestedSlots).toEqual([]);
     expect(data.waitlistAvailable).toBe(true);
     expect(data.alternativeDays?.map((d) => d.date)).toEqual([day(3), day(4), day(5)]);
-    for (const alt of data.alternativeDays ?? []) {
-      expect(alt.slots[0]?.localTime).toBe('09:00');
-    }
+    expect(data.nextAvailableSlots?.map((s) => [s.localDate, s.localTime])).toEqual([
+      [day(3), '09:00'],
+      [day(4), '09:00'],
+    ]);
+    expect(slotCount(data)).toBeLessThanOrEqual(2);
   });
 
   it('does not scan when the requested day has free slots', async () => {
@@ -572,8 +594,57 @@ describe('check_availability: nearest open days', () => {
       }),
     );
     const data = CheckData.parse(result.data);
-    expect(data.totalFreeSlots).toBeGreaterThan(0);
+    expect(data.totalAvailableCount).toBeGreaterThan(0);
     expect(data.alternativeDays).toBeUndefined();
+    expect(data.nextAvailableSlots).toBeUndefined();
+  });
+
+  it('never hands the model more than 2 slots, even on a wide-open day', async () => {
+    const conv = await sandboxConversation(salon);
+    const tools = toolsFor(salon.me.tenant.id, conv);
+    const data = CheckData.parse(
+      ToolOk.parse(
+        await tools.execute('check_availability', { serviceId: haircutId, date: day(4) }),
+      ).data,
+    );
+    expect(data.totalAvailableCount).toBeGreaterThan(12);
+    expect(data.matchingCount).toBe(data.totalAvailableCount);
+    expect(data.suggestedSlots).toHaveLength(2);
+    expect(data.moreAvailable).toBe(true);
+    expect(slotCount(data)).toBeLessThanOrEqual(2);
+    // Well spaced, not two adjacent slots.
+    expect(data.suggestedSlots[0]?.localTime).toBe('09:00');
+    expect(data.suggestedSlots[1]?.localTime).not.toBe('09:30');
+  });
+
+  it('narrows to a preferred time / window, still capped at 2', async () => {
+    const conv = await sandboxConversation(salon);
+    const tools = toolsFor(salon.me.tenant.id, conv);
+    const preferred = CheckData.parse(
+      ToolOk.parse(
+        await tools.execute('check_availability', {
+          serviceId: haircutId,
+          date: day(4),
+          preferredTime: '14:00',
+        }),
+      ).data,
+    );
+    expect(preferred.suggestedSlots.map((s) => s.localTime)).toContain('14:00');
+    expect(preferred.suggestedSlots.length).toBeLessThanOrEqual(2);
+
+    const after = CheckData.parse(
+      ToolOk.parse(
+        await tools.execute('check_availability', {
+          serviceId: haircutId,
+          date: day(4),
+          afterTime: '16:00',
+        }),
+      ).data,
+    );
+    expect(after.suggestedSlots.length).toBeGreaterThan(0);
+    expect(after.suggestedSlots.length).toBeLessThanOrEqual(2);
+    for (const s of after.suggestedSlots) expect(s.localTime >= '16:00').toBe(true);
+    expect(after.matchingCount).toBeLessThan(after.totalAvailableCount);
   });
 });
 
@@ -581,7 +652,7 @@ describe('Waitlist', () => {
   let entryId: string;
 
   it('join_waitlist creates one entry, notifies managers by email, and dedupes retries', async () => {
-    const conv = await sandboxConversation(salon);
+    const conv = await freshChatConversation(salon);
     const tools = toolsFor(salon.me.tenant.id, conv);
     const args = {
       serviceId: fullDayId,
@@ -608,6 +679,24 @@ describe('Waitlist', () => {
     );
     expect(retry).toEqual({ status: 'already_waitlisted', waitlistEntryId: entryId });
     expect(mail.deliveries).toHaveLength(before + 1);
+  });
+
+  it('join_waitlist only backfills the chat contact, never overwrites a known customer', async () => {
+    // The owner's sandbox contact already carries "Lilit" from an earlier booking.
+    const conv = await sandboxConversation(salon);
+    const result = await toolsFor(salon.me.tenant.id, conv).execute('join_waitlist', {
+      preferredDate: day(9),
+      customerName: 'Someone Else',
+      customerEmail: 'someone@example.com',
+    });
+    expect(WaitlistedData.parse(ToolOk.parse(result).data).status).toBe('waitlisted');
+    const contact = await withTenantContext(salon.me.tenant.id, (tx) =>
+      tx.contact.findUniqueOrThrow({
+        where: { id: conv.contactId },
+        select: { displayName: true, email: true },
+      }),
+    );
+    expect(contact).toEqual({ displayName: 'Lilit', email: 'lilit@example.com' });
   });
 
   it('serializes concurrent retries into exactly one row', async () => {

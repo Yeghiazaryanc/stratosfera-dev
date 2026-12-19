@@ -3,13 +3,20 @@ import { AppError } from '@stratosfera/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../lib/logger';
 import { sseTenantChannel } from '../modules/inbox/inbox-events';
-import { type SseSink, createSseBroker, responseSink } from '../modules/inbox/sse-broker';
+import {
+  REPLACED_FRAME,
+  type SseSink,
+  createSseBroker,
+  responseSink,
+} from '../modules/inbox/sse-broker';
 import { createFakePubSub } from './helpers/test-app';
 
 const logger = createLogger({ level: 'silent' });
 
-function sink(): SseSink & { chunks: string[]; ended: boolean } {
-  const state = { chunks: [] as string[], ended: false };
+function sink(
+  opts: { accept?: () => boolean } = {},
+): SseSink & { chunks: string[]; ended: boolean; destroyed: boolean } {
+  const state = { chunks: [] as string[], ended: false, destroyed: false };
   return {
     get chunks() {
       return state.chunks;
@@ -17,12 +24,18 @@ function sink(): SseSink & { chunks: string[]; ended: boolean } {
     get ended() {
       return state.ended;
     },
+    get destroyed() {
+      return state.destroyed;
+    },
     write(chunk: string) {
       state.chunks.push(chunk);
-      return true;
+      return opts.accept?.() ?? true;
     },
     end() {
       state.ended = true;
+    },
+    destroy() {
+      state.destroyed = true;
     },
   };
 }
@@ -72,21 +85,73 @@ describe('SSE broker', () => {
     expect(s.chunks).toHaveLength(0);
   });
 
-  it('caps open streams per user (RATE_LIMITED) and frees a slot on detach', () => {
+  it('replaces the oldest stream at the per-user cap (never rejects a new tab)', () => {
+    const pubsub = createFakePubSub();
+    const broker = createSseBroker({ subscriber: pubsub, logger, maxPerUser: 2 });
+    const tenantId = randomUUID();
+    const auth = { tenantId, userId: 'u1' };
+    const oldest = sink();
+    const middle = sink();
+    const newest = sink();
+    broker.register(auth, oldest);
+    broker.register(auth, middle);
+    expect(() => broker.register(auth, newest)).not.toThrow();
+
+    expect(oldest.chunks).toEqual([REPLACED_FRAME]);
+    expect(REPLACED_FRAME).toBe('event: replaced\ndata: {"reason":"max_connections"}\n\n');
+    expect(oldest.ended).toBe(true);
+    expect(middle.ended || newest.ended).toBe(false);
+    expect(broker.stats()).toEqual({ tenants: 1, clients: 2 });
+
+    // The evicted stream no longer receives events; the other two do.
+    pubsub.publish(sseTenantChannel(tenantId), event());
+    expect(oldest.chunks).toHaveLength(1);
+    expect(middle.chunks).toHaveLength(1);
+    expect(newest.chunks).toHaveLength(1);
+  });
+
+  it('caps per user only: another user is never evicted', () => {
+    const broker = createSseBroker({ subscriber: createFakePubSub(), logger, maxPerUser: 1 });
+    const tenantId = randomUUID();
+    const other = sink();
+    broker.register({ tenantId, userId: 'u2' }, other);
+    broker.register({ tenantId, userId: 'u1' }, sink());
+    broker.register({ tenantId, userId: 'u1' }, sink());
+    expect(other.ended).toBe(false);
+    expect(broker.stats().clients).toBe(2);
+  });
+
+  it('a detached stream frees its slot without evicting anyone', () => {
     const broker = createSseBroker({ subscriber: createFakePubSub(), logger, maxPerUser: 2 });
     const auth = { tenantId: randomUUID(), userId: 'u1' };
-    const detach1 = broker.register(auth, sink());
-    broker.register(auth, sink());
-    let error: unknown;
-    try {
-      broker.register(auth, sink());
-    } catch (err: unknown) {
-      error = err;
-    }
-    expect(error).toBeInstanceOf(AppError);
-    expect(error).toMatchObject({ code: 'RATE_LIMITED' });
+    const first = sink();
+    const detach1 = broker.register(auth, first);
+    const second = sink();
+    broker.register(auth, second);
     detach1();
-    expect(() => broker.register(auth, sink())).not.toThrow();
+    broker.register(auth, sink());
+    expect(second.ended).toBe(false);
+    expect(broker.stats().clients).toBe(2);
+  });
+
+  it('destroys and detaches a stalled stream whose keepalive write fails (backpressure)', () => {
+    vi.useFakeTimers();
+    try {
+      const broker = createSseBroker({ subscriber: createFakePubSub(), logger, keepaliveMs: 1_000 });
+      const stalled = sink({ accept: () => false });
+      const healthy = sink();
+      broker.register({ tenantId: randomUUID(), userId: 'u1' }, stalled);
+      broker.register({ tenantId: randomUUID(), userId: 'u2' }, healthy);
+      vi.advanceTimersByTime(1_100);
+      expect(stalled.destroyed).toBe(true);
+      expect(healthy.destroyed).toBe(false);
+      expect(broker.stats().clients).toBe(1);
+      vi.advanceTimersByTime(1_000);
+      expect(stalled.chunks).toHaveLength(1);
+      expect(healthy.chunks).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('unsubscribes a tenant when its last stream closes', () => {
@@ -139,6 +204,9 @@ describe('SSE broker', () => {
         this.ends += 1;
         this.writableEnded = true;
       },
+      destroy() {
+        this.destroyed = true;
+      },
     };
     const s = responseSink(res);
     expect(s.write('a')).toBe(true);
@@ -165,6 +233,7 @@ describe('SSE broker', () => {
         throw new Error('ERR_STREAM_DESTROYED');
       },
       end: () => undefined,
+      destroy: () => undefined,
     });
     const healthy = sink();
     broker.register({ tenantId, userId: 'u1' }, dropped);
@@ -173,5 +242,24 @@ describe('SSE broker', () => {
       pubsub.publish(sseTenantChannel(tenantId), event());
     }).not.toThrow();
     expect(healthy.chunks).toHaveLength(1);
+    expect(broker.stats().clients).toBe(1);
+  });
+
+  it('a write that throws on a torn-down socket reports failure and destroys it', () => {
+    let destroyed = 0;
+    const s = responseSink({
+      writableEnded: false,
+      destroyed: false,
+      write: () => {
+        throw new Error('EPIPE');
+      },
+      end: () => undefined,
+      destroy: () => {
+        destroyed += 1;
+      },
+    });
+    expect(s.write(': keepalive\n\n')).toBe(false);
+    s.destroy();
+    expect(destroyed).toBe(1);
   });
 });

@@ -188,7 +188,7 @@ describe('buildSystemPrompt', () => {
     );
     expect(prompt).toContain('`depositPaymentUrl`');
     expect(prompt).toMatch(/at most ONE short, polite suggestion/);
-    expect(prompt).toContain('`alternativeDays`');
+    expect(prompt).toContain('`nextAvailableSlots`');
     expect(prompt).toContain('join_waitlist');
   });
 });

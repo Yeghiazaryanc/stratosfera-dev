@@ -37,6 +37,14 @@ import {
   toAvailabilityResource,
   widen,
 } from './booking-context';
+import {
+  type Attendee,
+  type AttendeeResolution,
+  OWN_BOOKING,
+  aiContactPatch,
+  friendNotes,
+  resolveAttendee,
+} from './attendee';
 import { DuplicateBookingError, multiDayRejection, slotUnavailable } from './booking-errors';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
 import type { ReminderScheduler } from './reminder-queue';
@@ -109,6 +117,8 @@ export interface CreateBookingInput extends BookingTime {
   customerPhone?: string;
   /** Normalized (lowercase) email for reminders / Review Booster. */
   customerEmail?: string;
+  /** AI only: booking made by the customer for someone else. */
+  attendee?: Attendee;
   notes?: string;
   idempotencyKey: string;
 }
@@ -340,6 +350,14 @@ export interface ContactDetails {
   phone?: string | undefined;
   /** Already normalized (trimmed + lowercase) by `CustomerEmailSchema`. */
   email?: string | undefined;
+  /** AI "booking for someone else": the person attending (not the requester). */
+  attendee?: Attendee | undefined;
+}
+
+export interface ResolvedContact {
+  contactId: string;
+  /** Own vs on-behalf booking (always own for HUMAN actors). */
+  resolution: AttendeeResolution;
 }
 
 /**
@@ -352,25 +370,34 @@ export function manualExternalUserId(details: ContactDetails, uuid: () => string
   return `manual:${uuid()}`;
 }
 
-/** Contact of the booking / waitlist entry; AI actors always use their own conversation contact. */
+/**
+ * Contact of the booking / waitlist entry; AI actors always use their own
+ * conversation contact. For AI actors the contact is only ever backfilled
+ * (missing name / phone / email) — never overwritten, so a booking made for a
+ * friend can never rewrite the requester's earlier bookings.
+ */
 export async function resolveContact(
   tx: Tx,
   tenantId: string,
   actor: BookingActor,
   details: ContactDetails,
-): Promise<string> {
+): Promise<ResolvedContact> {
   const { name, phone, email } = details;
   if (actor.kind === 'AI') {
-    // Keep the chat contact's details fresh with what the customer told the AI.
-    await tx.contact.update({
-      where: { id: actor.contactId },
-      data: {
-        displayName: name,
-        ...(phone !== undefined && { phone }),
-        ...(email !== undefined && { email }),
-      },
+    const contact = await tx.contact.findFirstOrThrow({
+      where: { id: actor.contactId, tenantId },
+      select: { displayName: true, phone: true, email: true },
     });
-    return actor.contactId;
+    const resolution = resolveAttendee(contact, {
+      customerName: name,
+      customerPhone: phone,
+      attendee: details.attendee,
+    });
+    const patch = aiContactPatch(contact, details, resolution);
+    if (Object.keys(patch).length > 0) {
+      await tx.contact.update({ where: { id: actor.contactId }, data: patch });
+    }
+    return { contactId: actor.contactId, resolution };
   }
   const externalUserId = manualExternalUserId(details, randomUUID);
   const contact = await tx.contact.upsert({
@@ -392,7 +419,7 @@ export async function resolveContact(
     },
     select: { id: true },
   });
-  return contact.id;
+  return { contactId: contact.id, resolution: OWN_BOOKING };
 }
 
 async function findOwnBooking(
@@ -750,7 +777,17 @@ export function createBookingService(deps: BookingServiceDeps) {
           });
           if (existing !== null) return { row: existing, created: false };
 
-          if (actor.kind === 'AI') {
+          // Resolved first (rolled back with the TX on any rejection below).
+          const { contactId, resolution } = await resolveContact(tx, tenantId, actor, {
+            name: input.customerName,
+            phone: input.customerPhone,
+            email: input.customerEmail,
+            attendee: input.attendee,
+          });
+
+          // A booking for someone else may sit next to the requester's own one
+          // (e.g. two chairs at 10:00); slot conflicts still apply below.
+          if (actor.kind === 'AI' && !resolution.onBehalf) {
             const duplicate = await findOverlappingActiveBooking(
               tx,
               tenantId,
@@ -774,11 +811,10 @@ export function createBookingService(deps: BookingServiceDeps) {
           );
           if (resource === null) throw slotUnavailable();
 
-          const contactId = await resolveContact(tx, tenantId, actor, {
-            name: input.customerName,
-            phone: input.customerPhone,
-            email: input.customerEmail,
-          });
+          const notes =
+            resolution.attendee !== null
+              ? friendNotes(resolution.attendee, input.notes)
+              : (input.notes ?? null);
           const row = await tx.booking.create({
             data: {
               tenantId,
@@ -803,7 +839,7 @@ export function createBookingService(deps: BookingServiceDeps) {
               bookedBy: actor.kind,
               calendarSyncStatus: connected ? 'PENDING_SYNC' : 'NOT_CONNECTED',
               idempotencyKey: input.idempotencyKey,
-              notes: input.notes ?? null,
+              notes,
             },
             include: BOOKING_INCLUDE,
           });

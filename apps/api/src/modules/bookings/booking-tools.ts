@@ -6,6 +6,7 @@ import {
   CustomerPhoneSchema,
   IsoDateTimeSchema,
   LocalDateSchema,
+  TimeOfDaySchema,
   toLocalDate,
   WAITLIST_TIME_NOTE_MAX_LENGTH,
   type HourlySlot,
@@ -15,13 +16,9 @@ import { z } from 'zod';
 import type { LlmToolDefinition, LlmToolResult, LlmToolset } from '../ai/llm-provider';
 import type { AvailabilityService } from './availability.service';
 import { DuplicateBookingError } from './booking-errors';
+import { MAX_SUGGESTED_SLOTS, suggestSlots } from './slot-suggestions';
 import type { BookingActor, BookingResult, BookingService } from './booking.service';
 import type { WaitlistService } from './waitlist.service';
-
-/** Max slots echoed back to the model (keeps tool payloads and prompts small). */
-const MAX_SLOTS_RETURNED = 12;
-/** Max slots per alternative day echoed back to the model. */
-const MAX_ALTERNATIVE_SLOTS = 6;
 
 const CheckAvailabilityArgs = z
   .object({
@@ -30,6 +27,9 @@ const CheckAvailabilityArgs = z
     checkInDate: LocalDateSchema.optional(),
     checkOutDate: LocalDateSchema.optional(),
     partySize: z.number().int().min(1).max(1000).optional(),
+    preferredTime: TimeOfDaySchema.optional(),
+    afterTime: TimeOfDaySchema.optional(),
+    beforeTime: TimeOfDaySchema.optional(),
   })
   .refine(
     (a) => a.date !== undefined || (a.checkInDate !== undefined && a.checkOutDate !== undefined),
@@ -51,12 +51,19 @@ const BookAppointmentArgs = z
     customerName: z.string().trim().min(1).max(120),
     customerPhone: CustomerPhoneSchema.optional(),
     customerEmail: CustomerEmailSchema.optional(),
+    forSomeoneElse: z.boolean().optional(),
+    attendeeName: z.string().trim().min(1).max(120).optional(),
+    attendeePhone: CustomerPhoneSchema.optional(),
     notes: z.string().trim().max(1000).optional(),
   })
   .refine(
     (a) => a.startAt !== undefined || (a.checkInDate !== undefined && a.checkOutDate !== undefined),
     { error: 'Provide startAt, or checkInDate and checkOutDate' },
-  );
+  )
+  .refine((a) => a.forSomeoneElse !== true || a.attendeeName !== undefined, {
+    error: 'attendeeName is required when forSomeoneElse is true',
+    path: ['attendeeName'],
+  });
 
 const JoinWaitlistArgs = z.object({
   serviceId: z.uuid().optional(),
@@ -81,7 +88,7 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
   {
     name: 'check_availability',
     description:
-      'List free booking slots for a service. Use `date` (YYYY-MM-DD, tenant local) for hourly/table bookings, or checkInDate + checkOutDate for multi-day stays. Call this before suggesting times.',
+      'Find free booking slots for a service. Use `date` (YYYY-MM-DD, tenant local) for hourly/table bookings, or checkInDate + checkOutDate for multi-day stays. Returns at most 2 `suggestedSlots` to offer, plus `totalAvailableCount` / `moreAvailable`; call it again with preferredTime / afterTime / beforeTime to explore other times. Call this before suggesting times.',
     parameters: {
       type: 'object',
       properties: {
@@ -90,6 +97,18 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
         checkInDate: { type: 'string', description: 'YYYY-MM-DD (multi-day only)' },
         checkOutDate: { type: 'string', description: 'YYYY-MM-DD (multi-day only)' },
         partySize: { type: 'integer', minimum: 1, description: 'Guests (table bookings)' },
+        preferredTime: {
+          type: 'string',
+          description: 'HH:MM local time the customer asked for; returns the 2 closest free slots',
+        },
+        afterTime: {
+          type: 'string',
+          description: 'HH:MM local; only slots starting at or after this time (inclusive)',
+        },
+        beforeTime: {
+          type: 'string',
+          description: 'HH:MM local; only slots starting at or before this time (inclusive)',
+        },
       },
       required: ['serviceId'],
       additionalProperties: false,
@@ -110,20 +129,38 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
         partySize: { type: 'integer', minimum: 1 },
         adultsCount: { type: 'integer', minimum: 1, description: 'Adults (multi-day stays)' },
         childrenCount: { type: 'integer', minimum: 0, description: 'Children (multi-day stays)' },
-        customerName: { type: 'string' },
+        customerName: {
+          type: 'string',
+          description:
+            'Name of the customer you are chatting with (the requester), even when they book for someone else',
+        },
         customerPhone: {
           type: 'string',
-          description: 'Phone / WhatsApp number for reminders, only if the customer shared it',
+          description:
+            "The chatting customer's own phone / WhatsApp number, only if they shared it. Never put another person's phone here.",
         },
         customerEmail: {
           type: 'string',
-          description: 'Email for reminders, only if the customer shared it',
+          description: "The chatting customer's own email, only if they shared it",
+        },
+        forSomeoneElse: {
+          type: 'boolean',
+          description:
+            'true when the customer books for another person (friend, family member, colleague, child). Then set attendeeName (and attendeePhone if given).',
+        },
+        attendeeName: {
+          type: 'string',
+          description: 'Name of the person who will attend (required when forSomeoneElse is true)',
+        },
+        attendeePhone: {
+          type: 'string',
+          description: "Attendee's phone, only if the customer shared it",
         },
         notes: {
           type: 'string',
           maxLength: 1000,
           description:
-            'Optional booking notes: unanswered customer questions, insurance details, occasion, or a "[Friend / Referral: <name>]" tag',
+            'Optional booking notes: unanswered customer questions, insurance details, occasion, or a "[Friend / Referral: <referrer>]" tag for a customer referred by the owner / a specialist',
         },
       },
       required: ['serviceId', 'customerName'],
@@ -268,10 +305,17 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
   function slotView(
     slot: HourlySlot,
     names: ReadonlyMap<string, string>,
-  ): { startAt: string; localTime: string; resources: { id: string; name: string }[] } {
+  ): {
+    startAt: string;
+    localDate: string;
+    localTime: string;
+    resources: { id: string; name: string }[];
+  } {
+    const startAt = new Date(slot.startAt);
     return {
       startAt: slot.startAt,
-      localTime: toLocalTime(new Date(slot.startAt), deps.timezone),
+      localDate: toLocalDate(startAt, deps.timezone),
+      localTime: toLocalTime(startAt, deps.timezone),
       resources: slot.resourceIds.map((id) => ({ id, name: names.get(id) ?? '' })),
     };
   }
@@ -349,6 +393,12 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
           };
         }
         const names = new Map(result.resources.map((r) => [r.id, r.name]));
+        const window = {
+          preferredTime: a.preferredTime,
+          afterTime: a.afterTime,
+          beforeTime: a.beforeTime,
+        };
+        const { suggested, matchingCount } = suggestSlots(result.slots, window, deps.timezone);
         // Full or closed day: scan the nearest open days (one batched lookup).
         const alternativeDays =
           result.slots.length === 0
@@ -362,20 +412,29 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
                 deps.correlationId,
               )
             : [];
+        const openDays = alternativeDays.filter((d) => d.slots.length > 0);
         return {
           ok: true,
           data: {
             mode: result.mode,
             date: result.date,
             closed: result.closed,
-            totalFreeSlots: result.slots.length,
-            slots: result.slots.slice(0, MAX_SLOTS_RETURNED).map((s) => slotView(s, names)),
+            ...(a.preferredTime !== undefined && { preferredTime: a.preferredTime }),
+            ...(a.afterTime !== undefined && { afterTime: a.afterTime }),
+            ...(a.beforeTime !== undefined && { beforeTime: a.beforeTime }),
+            totalAvailableCount: result.slots.length,
+            matchingCount,
+            suggestedSlots: suggested.map((s) => slotView(s, names)),
+            moreAvailable: result.slots.length > suggested.length,
             ...(result.slots.length === 0 && {
+              // Day summaries only; the slots themselves stay capped at 2.
               alternativeDays: alternativeDays.map((d) => ({
                 date: d.date,
-                totalFreeSlots: d.slots.length,
-                slots: d.slots.slice(0, MAX_ALTERNATIVE_SLOTS).map((s) => slotView(s, names)),
+                totalAvailableCount: d.slots.length,
               })),
+              nextAvailableSlots: openDays
+                .slice(0, MAX_SUGGESTED_SLOTS)
+                .flatMap((d) => d.slots.slice(0, 1).map((s) => slotView(s, names))),
               waitlistAvailable: true,
             }),
           },
@@ -404,6 +463,13 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
               customerName: a.customerName,
               ...(a.customerPhone !== undefined && { customerPhone: a.customerPhone }),
               ...(a.customerEmail !== undefined && { customerEmail: a.customerEmail }),
+              ...(a.forSomeoneElse === true &&
+                a.attendeeName !== undefined && {
+                  attendee: {
+                    name: a.attendeeName,
+                    ...(a.attendeePhone !== undefined && { phone: a.attendeePhone }),
+                  },
+                }),
               ...(a.notes !== undefined && a.notes !== '' && { notes: a.notes }),
               // Deterministic: a retried turn can never double-book.
               idempotencyKey: `chat:${deps.conversationId}:${deps.messageId}:${a.serviceId}:${anchor}`,

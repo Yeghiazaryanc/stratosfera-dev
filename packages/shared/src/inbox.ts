@@ -18,9 +18,15 @@ export type HandoffReason = z.infer<typeof HandoffReasonSchema>;
 export const INBOX_MAX_LIMIT = 50;
 export const INBOX_DEFAULT_LIMIT = 20;
 export const AGENT_MESSAGE_MAX_LENGTH = 4096;
-/** Concurrent SSE streams allowed per user (per API process). */
+/**
+ * Concurrent SSE streams kept per user (per API process). A new stream beyond
+ * the cap replaces the user's oldest one instead of being rejected.
+ */
 export const INBOX_STREAM_MAX_PER_USER = 5;
-export const INBOX_STREAM_KEEPALIVE_MS = 25_000;
+/** Keepalive comment interval: short enough to spot dead sockets and beat idle proxy timeouts. */
+export const INBOX_STREAM_KEEPALIVE_MS = 15_000;
+/** SSE event sent to a stream closed to make room for a newer one; clients must not auto-reconnect. */
+export const INBOX_STREAM_REPLACED_EVENT = 'replaced';
 
 export const InboxContactSchema = z.object({
   id: z.uuid(),
