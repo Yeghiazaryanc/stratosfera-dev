@@ -136,7 +136,8 @@ function toolsFor(conv: { id: string; contactId: string }) {
 function book(conv: { id: string; contactId: string }, time: string, name: string) {
   return toolsFor(conv).execute('book_appointment', {
     serviceId: haircutId,
-    startAt: at(time),
+    date: DATE,
+    time: time,
     customerName: name,
   });
 }
@@ -219,7 +220,8 @@ describe('AI duplicate booking guard (same contact, multi-resource tenant)', () 
     const clash = Duplicate.parse(
       await tools.execute('reschedule_appointment', {
         bookingId: adjacentId,
-        newStartAt: at('10:30'),
+        newDate: DATE,
+        newTime: '10:30',
       }),
     );
     expect(clash.existingBooking.id).toBe(firstId);
@@ -228,7 +230,8 @@ describe('AI duplicate booking guard (same contact, multi-resource tenant)', () 
     Booked.parse(
       await tools.execute('reschedule_appointment', {
         bookingId: adjacentId,
-        newStartAt: at('11:30'),
+        newDate: DATE,
+        newTime: '11:30',
       }),
     );
   });
@@ -270,7 +273,8 @@ describe('AI booking for someone else (requester contact integrity)', () => {
   function bookFriend(time: string, friend: { name: string; phone?: string }) {
     return toolsFor(carol).execute('book_appointment', {
       serviceId: haircutId,
-      startAt: at(time),
+      date: DATE,
+      time: time,
       customerName: ARMEN.name,
       customerPhone: ARMEN.phone,
       forSomeoneElse: true,
@@ -310,7 +314,8 @@ describe('AI booking for someone else (requester contact integrity)', () => {
     ownId = Booked.parse(
       await toolsFor(carol).execute('book_appointment', {
         serviceId: haircutId,
-        startAt: at('13:00'),
+        date: DATE,
+        time: '13:00',
         customerName: ARMEN.name,
         customerPhone: ARMEN.phone,
       }),
@@ -342,7 +347,8 @@ describe('AI booking for someone else (requester contact integrity)', () => {
     const result = Duplicate.parse(
       await toolsFor(carol).execute('book_appointment', {
         serviceId: haircutId,
-        startAt: at('13:30'),
+        date: DATE,
+        time: '13:30',
         customerName: ARMEN.name,
         customerPhone: ARMEN.phone,
       }),
@@ -372,7 +378,8 @@ describe('AI booking for someone else (requester contact integrity)', () => {
     const id = Booked.parse(
       await toolsFor(carol).execute('book_appointment', {
         serviceId: haircutId,
-        startAt: at('17:00'),
+        date: DATE,
+        time: '17:00',
         customerName: DAVIT.name,
         customerPhone: DAVIT.phone,
         customerEmail: 'davit@example.com',
@@ -395,7 +402,8 @@ describe('AI booking for someone else (requester contact integrity)', () => {
   it('rejects forSomeoneElse without attendeeName', async () => {
     const result = await toolsFor(carol).execute('book_appointment', {
       serviceId: haircutId,
-      startAt: at('12:00'),
+      date: DATE,
+      time: '12:00',
       customerName: ARMEN.name,
       forSomeoneElse: true,
     });

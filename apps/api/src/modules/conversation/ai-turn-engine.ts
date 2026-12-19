@@ -7,13 +7,16 @@ import {
   type MessageContentType,
   TTS_LANGUAGES,
   isAfterHours,
+  type Weekday,
   isSupportedCurrency,
   toLocalDate,
+  toLocalTime,
+  weekdayOfLocalDate,
 } from '@stratosfera/shared';
 import type { Logger } from '../../lib/logger';
 import type { ObjectStorage } from '../../lib/storage/object-storage';
 import type { EmbeddingProvider } from '../ai/embedding-provider';
-import { detectLanguage, replyLanguage } from '../ai/language';
+import { detectLanguage, languageTagOf } from '../ai/language';
 import {
   type BookingChatContext,
   type CatalogService,
@@ -57,6 +60,22 @@ export const TURN_HISTORY_LIMIT = 15;
 export const TURN_RAG_TOP_N = 4;
 /** Upcoming bookings of the chat contact exposed to booking tools. */
 const UPCOMING_BOOKINGS_LIMIT = 5;
+
+const WEEKDAY_NAMES: Readonly<Record<Weekday, string>> = {
+  mon: 'Monday',
+  tue: 'Tuesday',
+  wed: 'Wednesday',
+  thu: 'Thursday',
+  fri: 'Friday',
+  sat: 'Saturday',
+  sun: 'Sunday',
+};
+
+/** Local "now" for the prompt, e.g. "Saturday, 2026-12-19 17:54" (no UTC for the model). */
+export function localNowLabel(instant: Date, timezone: string): string {
+  const date = toLocalDate(instant, timezone);
+  return `${WEEKDAY_NAMES[weekdayOfLocalDate(date)]}, ${date} ${toLocalTime(instant, timezone)}`;
+}
 const VOICE_LANGUAGES: readonly string[] = TTS_LANGUAGES;
 
 export interface TurnContext {
@@ -224,14 +243,16 @@ export async function loadTurnContext(
   const booking: BookingChatContext = {
     bookingMode: config.bookingMode,
     today: toLocalDate(current, tenant.timezone),
-    nowIso: current.toISOString(),
+    nowLocal: localNowLabel(current, tenant.timezone),
     customerName: contact.displayName,
     upcomingBookings: upcoming.map((b) => ({
       id: b.id,
       serviceName: b.service?.name ?? null,
       resourceName: b.resource.name,
-      startAt: b.startAt.toISOString(),
-      endAt: b.endAt.toISOString(),
+      localDate: toLocalDate(b.startAt, tenant.timezone),
+      localTime: toLocalTime(b.startAt, tenant.timezone),
+      localEndDate: toLocalDate(b.endAt, tenant.timezone),
+      localEndTime: toLocalTime(b.endAt, tenant.timezone),
       bookingMode: b.bookingMode,
     })),
     businessAddress: config.businessAddress,
@@ -293,8 +314,9 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
 
   /** Language the customer most likely wants (typed text, else the tenant's first language). */
   function languageHint(ctx: TurnContext, typed: string): string {
-    if (typed.trim() !== '') return replyLanguage(detectLanguage(typed));
-    return ctx.config.supportedLanguages[0] ?? 'en';
+    const fallback = ctx.config.supportedLanguages[0] ?? 'en';
+    if (typed.trim() !== '') return languageTagOf(detectLanguage(typed)) ?? fallback;
+    return fallback;
   }
 
   return {
@@ -372,6 +394,7 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
       };
       const systemPrompt = buildSystemPrompt({
         ...context,
+        latestMessageLanguage: detectLanguage(media.text),
         toneOfVoice: ctx.config.toneOfVoice,
         systemPromptOverride: ctx.config.systemPromptOverride,
         ...(options.humanHandoffAvailable === true && { humanHandoffAvailable: true }),
@@ -463,8 +486,11 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
       force: boolean,
       correlationId: string,
     ): Promise<VoiceReply | null> {
-      const language = replyLanguage(detected);
-      const wanted = force || (ctx.config.voiceReplyEnabled && VOICE_LANGUAGES.includes(language));
+      // `null` (undetermined Latin-script language): the voice follows the text.
+      const language = languageTagOf(detected);
+      const wanted =
+        force ||
+        (ctx.config.voiceReplyEnabled && (language === null || VOICE_LANGUAGES.includes(language)));
       if (!wanted || replyText.trim() === '') return null;
       try {
         const speech = await mediaProvider.synthesizeSpeech(

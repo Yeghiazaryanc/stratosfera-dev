@@ -26,6 +26,8 @@ const LANGUAGE_LABEL: Readonly<Record<DetectedLanguage, string>> = {
   'hy-translit': 'Armenian (Latin translit)',
   ru: 'Russian',
   en: 'English',
+  ar: 'Arabic',
+  auto: 'Auto (mirrors the customer)',
 };
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -114,10 +116,7 @@ export function TelemetryInspector({
 
 function BookingActionSummary({ action }: { action: BookingActionTelemetry }) {
   const { t, locale } = useI18n();
-  const when =
-    action.startAt === undefined
-      ? null
-      : formatDateTime(locale, action.startAt);
+  const when = action.startAt === undefined ? null : formatDateTime(locale, action.startAt);
   return (
     <section
       aria-label={t.sandbox.telemetryBooking}

@@ -17,6 +17,7 @@ import {
   renderTemplateFaqChunks,
   starterPriceMinor,
   templateFaqTitle,
+  DEFAULT_AI_LANGUAGES,
 } from '@stratosfera/shared';
 import type { Logger } from '../../lib/logger';
 import { EMBEDDING_TIMEOUT_MS, type EmbeddingProvider } from '../ai/embedding-provider';
@@ -258,7 +259,7 @@ export function createTemplatesService(deps: TemplatesServiceDeps) {
             systemPromptOverride: buildTemplateInstructions(template, locale),
             fallbackMessage: aiConfig.fallbackMessage[locale],
             businessHours: aiConfig.businessHours,
-            supportedLanguages: ['hy', 'ru', 'en'],
+            supportedLanguages: [...DEFAULT_AI_LANGUAGES],
             // Optional per-template engine settings (e.g. auto service: HOURLY + Vision on).
             ...(aiConfig.bookingMode !== undefined && { bookingMode: aiConfig.bookingMode }),
             ...(aiConfig.visionEnabled !== undefined && { visionEnabled: aiConfig.visionEnabled }),

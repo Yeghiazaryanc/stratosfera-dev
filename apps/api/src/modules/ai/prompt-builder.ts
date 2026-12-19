@@ -2,18 +2,29 @@ import {
   AI_LANGUAGE_LABELS,
   type AiLanguage,
   type BusinessHours,
+  type DetectedLanguage,
   TONE_LABELS,
   type ToneOfVoice,
   formatMinorCurrency,
 } from '@stratosfera/shared';
 import { formatBusinessHours } from './format';
-import type { BookingChatContext, CatalogService, KnowledgeSnippet } from './llm-provider';
+import type {
+  BookingChatContext,
+  CatalogService,
+  KnowledgeSnippet,
+  UpcomingBookingSummary,
+} from './llm-provider';
 
 export interface PromptInput {
   businessName: string;
   personaName: string;
   toneOfVoice: ToneOfVoice;
   supportedLanguages: readonly AiLanguage[];
+  /**
+   * Detected language of the customer's LATEST message; drives an explicit
+   * per-turn reply directive. Omitted → the generic mirror rule only.
+   */
+  latestMessageLanguage?: DetectedLanguage;
   systemPromptOverride: string | null;
   fallbackMessage: string | null;
   timezone: string;
@@ -41,11 +52,17 @@ export interface PromptInput {
 
 const MODE_HINT: Readonly<Record<BookingChatContext['bookingMode'], string>> = {
   HOURLY:
-    'Appointments (a time slot with a specialist / room / court). Use `date` + an exact `startAt`.',
+    'Appointments (a time slot with a specialist / room / court). Use `date` + `time` (business local).',
   TABLE: 'Table reservations: always ask for and pass `partySize` (number of guests).',
   MULTI_DAY:
     'Multi-day stays: use checkInDate + checkOutDate (YYYY-MM-DD); price = nights × service price.',
 };
+
+function formatLocalRange(u: UpcomingBookingSummary): string {
+  return u.localEndDate === u.localDate
+    ? `${u.localDate} ${u.localTime}–${u.localEndTime}`
+    : `${u.localDate} ${u.localTime} → ${u.localEndDate} ${u.localEndTime}`;
+}
 
 function formatUpcoming(b: BookingChatContext): string {
   const upcoming =
@@ -54,7 +71,7 @@ function formatUpcoming(b: BookingChatContext): string {
       : b.upcomingBookings
           .map(
             (u) =>
-              `- id ${u.id}: ${u.serviceName ?? 'booking'} with ${u.resourceName}, ${u.startAt} → ${u.endAt}`,
+              `- id ${u.id}: ${u.serviceName ?? 'booking'} with ${u.resourceName}, ${formatLocalRange(u)}`,
           )
           .join('\n');
   return `${b.customerName === null ? '' : `- Known customer name: ${b.customerName}.\n`}UPCOMING BOOKINGS:\n${upcoming}`;
@@ -63,7 +80,7 @@ function formatUpcoming(b: BookingChatContext): string {
 function formatLeadCaptureRules(b: BookingChatContext, timezone: string): string {
   return [
     'BOOKING — SAFE LEAD CAPTURE (online booking is not connected on this channel):',
-    `- Today is ${b.today} (${timezone}); current time ${b.nowIso}.`,
+    `- Now: ${b.nowLocal} (${timezone}).`,
     '- NEVER confirm, promise or imply that a specific time is booked or available, and do not claim to check availability.',
     '- Warmly collect, asking only for what is missing: the desired service, preferred date and time, the customer’s full name, and a phone / WhatsApp number or email.',
     '- Once you have these details, call request_human_handoff once with a reason that lists them (service, date/time, name, contact), then tell the customer an administrator will confirm the booking here shortly.',
@@ -75,18 +92,19 @@ function formatLeadCaptureRules(b: BookingChatContext, timezone: string): string
 function formatBookingRules(b: BookingChatContext, timezone: string): string {
   return [
     'BOOKING TOOLS (you CAN book):',
-    `- Today is ${b.today} (${timezone}); current time ${b.nowIso}. Resolve "today", "tomorrow", "vaxy", "завтра" etc. against this date.`,
+    `- Now: ${b.nowLocal} (${timezone}). Resolve "today", "tomorrow", "vaxy", "завтра", weekdays etc. against this date.`,
+    '- TIMES ARE LOCAL: every date and time you see or pass (check_availability, book_appointment, reschedule_appointment, UPCOMING BOOKINGS) is business local time. Never convert to or from UTC and never add timezone offsets.',
     `- Mode: ${MODE_HINT[b.bookingMode]}`,
     '- Pass the service `id` from the SERVICE CATALOG as serviceId. Call check_availability before proposing times, and only offer times it returned.',
     '- If check_availability returns no free slots (closed or fully booked) and includes `nextAvailableSlots`, offer exactly those (nearest open dates). If there are none or none suit the customer, offer to add them to the waitlist with join_waitlist (service, preferred date / time note, name, and phone or email when they share one).',
     '- CONTACT FOR REMINDERS: before calling book_appointment, ask which contact the customer prefers for automated reminders — phone/WhatsApp number or email. Pass it as customerPhone or customerEmail. If they prefer not to share either, still complete the booking with their name only and briefly mention that automated reminders will not be sent.',
     '- CHOICE CLOSE: check_availability returns at most 2 `suggestedSlots`. Offer exactly those (2 options, or the single one if only 1 exists) — never list more times and never invent a slot not returned by check_availability. End with a clear next-step question (e.g. "Which one suits you?").',
-    '- MORE TIMES: if the customer wants a specific time or other times ("after 17:00", "in the morning", "anything else?"), call check_availability again with `preferredTime`, `afterTime` and/or `beforeTime` (HH:MM, inclusive) and offer the new `suggestedSlots`. book_appointment must use an exact `startAt` from a check_availability result.',
+    '- MORE TIMES: if the customer wants a specific time or other times ("after 17:00", "in the morning", "anything else?"), call check_availability again with `preferredTime`, `afterTime` and/or `beforeTime` (HH:MM, inclusive) and offer the new `suggestedSlots`. book_appointment takes the exact `localDate` / `localTime` of a slot from check_availability as `date` / `time`.',
     '- Call book_appointment only after the customer chose a time and gave their name; never invent a name, phone or email. If a tool returns SLOT_UNAVAILABLE, apologise and offer other free times.',
     '- DUPLICATE_BOOKING: if book_appointment or reschedule_appointment returns DUPLICATE_BOOKING, politely remind the customer of their existing reservation from `existingBooking` (service, date, time, specialist / room) and ask whether they want to reschedule it or pick a different time. Never create a second booking for the same time.',
     '- BOOK FIRST, CLARIFY LATER: if the customer asks a minor policy or edge-case question the knowledge base does not cover (e.g. stroller access, a specific parking or pet detail), do NOT hand off and do not stall. Say the team will confirm that detail, continue the booking, and add the question to the booking `notes`.',
     '- REFERRALS: if the customer says they are a friend, relative or personal referral of the owner or a specialist, welcome them warmly, check availability normally, offer 2 concrete slots, and include `[Friend / Referral: <referrer name>]` in the booking `notes`.',
-    '- BOOKING FOR SOMEONE ELSE: if the customer books for another person (a friend, family member, colleague or child), keep the customer\'s OWN name / phone in customerName / customerPhone and pass `forSomeoneElse: true` with `attendeeName` (and `attendeePhone` if they shared it). Never put the other person\'s name or phone into the customer fields. The backend tags the booking notes itself.',
+    "- BOOKING FOR SOMEONE ELSE: if the customer books for another person (a friend, family member, colleague or child), keep the customer's OWN name / phone in customerName / customerPhone and pass `forSomeoneElse: true` with `attendeeName` (and `attendeePhone` if they shared it). Never put the other person's name or phone into the customer fields. The backend tags the booking notes itself.",
     '- After booking, confirm service, date, local time and specialist/table/room, and include the business address and map link when the tool returns them.',
     '- DEPOSIT: whenever the booking confirmation contains `depositPaymentUrl`, include that exact link clearly so the customer can pay the deposit to secure the booking.',
     '- SMART UPSELL: after a confirmed booking, if the SERVICE CATALOG or knowledge base lists a relevant package, add-on or promotion, add at most ONE short, polite suggestion sentence. Never invent offers, never insist, and skip it if nothing relevant exists.',
@@ -147,10 +165,32 @@ function formatService(s: CatalogService, withId: boolean): string {
   return `- ${s.name}${id}: ${formatMinorCurrency(s.priceMinor, s.currency)}, ${String(s.durationMinutes)} min${desc}`;
 }
 
+const LATEST_LANGUAGE_DIRECTIVE: Readonly<Record<DetectedLanguage, string>> = {
+  hy: 'The customer’s latest message is in Armenian: reply in Armenian script (հայատառ).',
+  'hy-translit':
+    'The customer’s latest message is Armenian written in Latin letters: reply in clean Armenian script (հայատառ), never in transliteration.',
+  ru: 'The customer’s latest message is in Russian: reply in Russian.',
+  ar: 'The customer’s latest message is in Arabic: reply in Arabic script.',
+  en: 'The customer’s latest message is in English: reply in English.',
+  auto: 'Identify the language of the customer’s latest message and reply in exactly that language (e.g. French → French, Spanish → Spanish, German → German).',
+};
+
+function formatLanguageRules(input: PromptInput): string {
+  const languages = input.supportedLanguages.map((l) => AI_LANGUAGE_LABELS[l]).join(', ');
+  return [
+    'LANGUAGE RULES:',
+    `1. Primary languages of this business: ${languages}. Customers may write in any language — communicate fluently and naturally, including mixed spelling, slang and missing punctuation.`,
+    '2. ALWAYS reply in the language of the customer’s LATEST message. If earlier messages were in another language, switch with the customer — the latest message wins over the conversation history. Never default to English and never reply in a language the customer did not use in that message.',
+    '3. ARMENIAN: customers may write in Armenian script (e.g. "Բարև, ինչքա՞ն արժե սանրվածքը") or in Latin transliteration / armeng (e.g. "barev, vaxy tex ka?", "gner@ inchqan en?"). Whenever the customer writes Armenian in any form, ALWAYS reply in clean, correct Armenian script (հայատառ) — never in Latin transliteration.',
+    '4. ARABIC: understand Modern Standard Arabic and regional dialects (Gulf, Levantine, Egyptian, Maghrebi) as well as Arabizi (Latin letters / digits). Reply in natural, polite Arabic script that matches the customer’s register; keep prices, dates and links unchanged.',
+    ...(input.latestMessageLanguage === undefined
+      ? []
+      : [`5. THIS TURN: ${LATEST_LANGUAGE_DIRECTIVE[input.latestMessageLanguage]}`]),
+  ].join('\n');
+}
+
 /** Pure system-prompt builder: same input → same prompt (unit-testable, cache-friendly). */
 export function buildSystemPrompt(input: PromptInput): string {
-  const languages = input.supportedLanguages.map((l) => AI_LANGUAGE_LABELS[l]).join(', ');
-  const arabicEnabled = input.supportedLanguages.includes('ar');
   const leadHandoff = input.calendarLeadCaptureMode === true && input.booking !== undefined;
   const catalog =
     input.services.length === 0
@@ -162,17 +202,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     `Tone of voice: ${TONE_LABELS[input.toneOfVoice]}. Keep replies short (1–4 short sentences), warm and helpful.`,
     MESSAGING_FORMAT_RULES,
     formatConversationRules(input.businessName),
-    [
-      'LANGUAGE RULES:',
-      `1. Supported languages for this business: ${languages}. Communicate fluently and naturally in any of them, including mixed spelling, slang and missing punctuation.`,
-      '2. Always reply in the language the customer used in their latest message. If the customer uses a language that is not supported, reply in English.',
-      '3. ARMENIAN: customers may write in Armenian script (e.g. "Բարև, ինչքա՞ն արժե սանրվածքը") or in Latin transliteration / armeng (e.g. "barev, vaxy tex ka?", "gner@ inchqan en?"). Whenever the customer writes Armenian in any form, ALWAYS reply in clean, correct Armenian script (հայատառ) — never in Latin transliteration.',
-      ...(arabicEnabled
-        ? [
-            '4. ARABIC: understand Modern Standard Arabic and regional dialects (Gulf, Levantine, Egyptian, Maghrebi) as well as Arabizi (Latin letters / digits). Reply in natural, polite Arabic script that matches the customer’s register; keep prices, dates and links unchanged.',
-          ]
-        : []),
-    ].join('\n'),
+    formatLanguageRules(input),
     formatVoiceRules(input.voiceReplyEnabled === true),
     [
       'CATALOG RULES:',

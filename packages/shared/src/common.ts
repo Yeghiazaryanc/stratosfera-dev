@@ -29,6 +29,23 @@ export const SUPPORTED_AI_LANGUAGES = [
 export const AiLanguageSchema = z.enum(SUPPORTED_AI_LANGUAGES);
 export type AiLanguage = z.infer<typeof AiLanguageSchema>;
 
+/**
+ * Languages enabled for a new workspace / applied template: all 9 advertised
+ * ones, primary (HY / RU / EN) first — the first entry is the default for
+ * media-only turns and canned texts.
+ */
+export const DEFAULT_AI_LANGUAGES: readonly AiLanguage[] = [
+  'hy',
+  'ru',
+  'en',
+  'ar',
+  'fr',
+  'de',
+  'es',
+  'it',
+  'pt',
+];
+
 export const AI_LANGUAGE_LABELS: Readonly<Record<AiLanguage, string>> = {
   en: 'English',
   fr: 'French (Français)',

@@ -582,7 +582,7 @@ export const en = {
     budget: 'Monthly token budget',
     managersOnly: 'Only owners and admins can change AI settings.',
     languagesHint:
-      'Armenian includes Latin transliteration (e.g. “barev, vaxy tex ka?”) — replies are written in Armenian script.',
+      'Your primary languages. The assistant always replies in the language of the customer’s latest message, even one not selected here. Armenian includes Latin transliteration (e.g. “barev, vaxy tex ka?”) — replies are written in Armenian script.',
     visionLabel: 'Image & voice understanding',
     visionHint:
       'Reads customer photos and transcribes voice notes. When off, media gets a polite “please describe it in text” reply.',

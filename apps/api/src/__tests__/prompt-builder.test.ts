@@ -2,6 +2,7 @@ import { DEFAULT_BUSINESS_HOURS } from '@stratosfera/shared';
 import { describe, expect, it } from 'vitest';
 import type { BookingChatContext, CatalogService } from '../modules/ai/llm-provider';
 import { type PromptInput, buildSystemPrompt } from '../modules/ai/prompt-builder';
+import { localNowLabel } from '../modules/conversation/ai-turn-engine';
 
 const SERVICES: CatalogService[] = [
   {
@@ -17,7 +18,7 @@ const SERVICES: CatalogService[] = [
 const BOOKING: BookingChatContext = {
   bookingMode: 'HOURLY',
   today: '2026-12-19',
-  nowIso: '2026-12-19T08:00:00.000Z',
+  nowLocal: 'Saturday, 2026-12-19 12:00',
   customerName: null,
   upcomingBookings: [],
   businessAddress: null,
@@ -87,8 +88,47 @@ describe('buildSystemPrompt — production messaging rules', () => {
     expect(prompt).toMatch(/Armenian replies stay strictly in Armenian script/);
   });
 
-  it('adds the Arabic dialect rule only when Arabic is supported', () => {
-    expect(buildSystemPrompt(BASE)).not.toContain('ARABIC:');
+  it('gives the model business-local time only: weekday + timezone, local upcoming bookings', () => {
+    const prompt = buildSystemPrompt({
+      ...BASE,
+      timezone: 'Asia/Yerevan',
+      booking: {
+        ...BOOKING,
+        upcomingBookings: [
+          {
+            id: '00000000-0000-4000-8000-0000000000f1',
+            serviceName: 'Haircut',
+            resourceName: 'Chair 1',
+            localDate: '2026-12-21',
+            localTime: '10:00',
+            localEndDate: '2026-12-21',
+            localEndTime: '11:00',
+            bookingMode: 'HOURLY',
+          },
+        ],
+      },
+    });
+    expect(prompt).toContain('Now: Saturday, 2026-12-19 12:00 (Asia/Yerevan)');
+    expect(prompt).toContain('Haircut with Chair 1, 2026-12-21 10:00–11:00');
+    expect(prompt).toContain('Never convert to or from UTC');
+    expect(prompt).toContain('`localDate` / `localTime`');
+    expect(prompt).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+    expect(prompt).not.toContain('startAt');
+  });
+
+  it('formats "now" with weekday in the tenant timezone', () => {
+    // 2026-12-19T13:54Z = Saturday 17:54 in Yerevan (UTC+4).
+    expect(localNowLabel(new Date('2026-12-19T13:54:00Z'), 'Asia/Yerevan')).toBe(
+      'Saturday, 2026-12-19 17:54',
+    );
+    // 2026-12-19T23:30Z is already Sunday in Yerevan.
+    expect(localNowLabel(new Date('2026-12-19T23:30:00Z'), 'Asia/Yerevan')).toBe(
+      'Sunday, 2026-12-20 03:30',
+    );
+  });
+
+  it('always includes the Arabic dialect rule (replies mirror any language)', () => {
+    expect(buildSystemPrompt(BASE)).toContain('ARABIC:');
     const prompt = buildSystemPrompt({ ...BASE, supportedLanguages: ['en', 'ar'] });
     expect(prompt).toContain('ARABIC:');
     expect(prompt).toMatch(/regional dialects \(Gulf, Levantine, Egyptian, Maghrebi\)/);
@@ -116,7 +156,12 @@ describe('buildSystemPrompt — production messaging rules', () => {
   });
 
   it('is deterministic for identical input', () => {
-    const input = { ...BASE, booking: BOOKING, humanHandoffAvailable: true, voiceReplyEnabled: true };
+    const input = {
+      ...BASE,
+      booking: BOOKING,
+      humanHandoffAvailable: true,
+      voiceReplyEnabled: true,
+    };
     expect(buildSystemPrompt(input)).toBe(buildSystemPrompt(input));
   });
 });

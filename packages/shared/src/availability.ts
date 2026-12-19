@@ -171,6 +171,56 @@ export function zonedDateTimeToUtc(date: string, time: string, timezone: string)
   return new Date(secondOffset === firstOffset ? candidate : wallClockAsUtc - secondOffset);
 }
 
+export type LocalDateTimeResolution =
+  | { ok: true; instant: Date }
+  | { ok: false; reason: 'INVALID_LOCAL_DATE_TIME' | 'NONEXISTENT_LOCAL_TIME' };
+
+const STRICT_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Strict wall-clock → UTC conversion for user / AI supplied times. Unlike
+ * `zonedDateTimeToUtc` (which silently shifts), it never returns an instant
+ * whose local rendering differs from the input:
+ * - a time skipped by a spring-forward DST change is rejected;
+ * - an ambiguous fall-back time resolves to its FIRST occurrence (earliest instant).
+ * Candidates come from the offsets in effect at the wall-clock instant and
+ * 24 h either side, which always straddle a single transition.
+ */
+export function resolveLocalDateTime(
+  date: string,
+  time: string,
+  timezone: string,
+): LocalDateTimeResolution {
+  const parts = parseLocalDate(date);
+  if (parts === null || !STRICT_TIME_RE.test(time)) {
+    return { ok: false, reason: 'INVALID_LOCAL_DATE_TIME' };
+  }
+  const minutes = toMinutes(time);
+  const wallClockAsUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    Math.floor(minutes / 60),
+    minutes % 60,
+  );
+  const offsets = new Set(
+    [wallClockAsUtc - DAY_MS, wallClockAsUtc, wallClockAsUtc + DAY_MS].map((t) =>
+      timezoneOffsetMs(new Date(t), timezone),
+    ),
+  );
+  const matches = [...offsets]
+    .map((offset) => wallClockAsUtc - offset)
+    .filter((t) => {
+      const instant = new Date(t);
+      return toLocalDate(instant, timezone) === date && toLocalTime(instant, timezone) === time;
+    })
+    .sort((a, b) => a - b);
+  const first = matches[0];
+  return first === undefined
+    ? { ok: false, reason: 'NONEXISTENT_LOCAL_TIME' }
+    : { ok: true, instant: new Date(first) };
+}
+
 export function intervalsOverlap(a: TimeInterval, b: TimeInterval): boolean {
   return a.start.getTime() < b.end.getTime() && b.start.getTime() < a.end.getTime();
 }

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { withTenantContext } from '@stratosfera/db';
 import {
+  AiConfigResponseSchema,
   ApplyTemplateResponseSchema,
+  DEFAULT_AI_LANGUAGES,
   DashboardSummaryResponseSchema,
   ErrorResponseSchema,
   INDUSTRY_TEMPLATES,
@@ -9,6 +11,7 @@ import {
   IndustryTemplateListResponseSchema,
   KnowledgeSearchResponseSchema,
   PLAN_TIERS,
+  SUPPORTED_AI_LANGUAGES,
   TRIAL_PLAN_TIER,
   starterPriceMinor,
   templateFaqTitle,
@@ -97,6 +100,13 @@ afterAll(async () => {
 });
 
 describe('GET /api/v1/dashboard/summary', () => {
+  it('enables all 9 advertised AI languages for a fresh workspace', async () => {
+    const res = await ownerC.agent.get('/api/v1/ai-config').expect(200);
+    expect(AiConfigResponseSchema.parse(res.body).config.supportedLanguages).toEqual([
+      ...DEFAULT_AI_LANGUAGES,
+    ]);
+  });
+
   it('returns a clean zero state for a fresh workspace', async () => {
     const s = await summary(ownerA);
     expect(s).toMatchObject({
@@ -284,6 +294,9 @@ describe('POST /api/v1/templates/:slug/apply', () => {
     expect(audit?.correlationId).toBeTruthy();
     expect(aiConfig.personaName).toBe(DENTAL.aiConfig.personaName);
     expect(aiConfig.systemPromptOverride).toMatch(/never diagnose/i);
+    // All 9 advertised languages, primary HY / RU / EN first.
+    expect(aiConfig.supportedLanguages).toEqual([...DEFAULT_AI_LANGUAGES]);
+    expect([...aiConfig.supportedLanguages].sort()).toEqual([...SUPPORTED_AI_LANGUAGES].sort());
 
     const s = await summary(ownerA);
     expect(s.onboarding).toMatchObject({

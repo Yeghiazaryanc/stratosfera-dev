@@ -4,8 +4,6 @@ import {
   formatMinorCurrency,
   isSupportedCurrency,
   parseLocalDate,
-  toLocalDate,
-  zonedDateTimeToUtc,
 } from '@stratosfera/shared';
 import { z } from 'zod';
 import type {
@@ -353,15 +351,18 @@ export async function runMockBookingTurn(
       if (checkIn === undefined || checkOut === undefined) return done(p.askNewTime);
       const result = await call('reschedule_appointment', {
         bookingId: target.id,
-        newStartAt: checkIn,
+        newCheckInDate: checkIn,
         newCheckOutDate: checkOut,
       });
       return done(result.ok ? confirmationLines(result, 'rescheduled') : p.slotTaken);
     }
     if (time === null) return done(p.askNewTime);
-    const targetDate = date ?? toLocalDate(new Date(target.startAt), context.timezone);
-    const newStartAt = zonedDateTimeToUtc(targetDate, time, context.timezone).toISOString();
-    const result = await call('reschedule_appointment', { bookingId: target.id, newStartAt });
+    const targetDate = date ?? target.localDate;
+    const result = await call('reschedule_appointment', {
+      bookingId: target.id,
+      newDate: targetDate,
+      newTime: time,
+    });
     if (result.ok) return done(confirmationLines(result, 'rescheduled'));
     if (result.code === 'SLOT_UNAVAILABLE' && target.serviceName !== null) {
       const service = context.services.find((s) => s.name === target.serviceName);
@@ -398,10 +399,10 @@ export async function runMockBookingTurn(
   if (date === null) return done(p.askDateTime);
   if (time === null) return done(await suggestSlots(service.id, date, partySize));
   if (name === null) return done(p.askName);
-  const startAt = zonedDateTimeToUtc(date, time, context.timezone).toISOString();
   const result = await call('book_appointment', {
     serviceId: service.id,
-    startAt,
+    date,
+    time,
     customerName: name,
     ...(partySize !== null && { partySize }),
     ...(phone !== null && { customerPhone: phone }),

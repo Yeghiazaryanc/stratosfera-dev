@@ -103,7 +103,13 @@ const day = (n: number) => addLocalDays(today, n);
 const at = (date: string, time: string) => zonedDateTimeToUtc(date, time, TZ).toISOString();
 
 const ToolOk = z.object({ ok: z.literal(true), data: z.record(z.string(), z.unknown()) });
-const SlotView = z.object({ startAt: z.string(), localDate: z.string(), localTime: z.string() });
+// Local-only: the model never receives a UTC `startAt` it could mis-convert.
+const SlotView = z.strictObject({
+  localDate: z.string(),
+  localTime: z.string(),
+  localEndTime: z.string(),
+  resources: z.array(z.object({ id: z.string(), name: z.string() })),
+});
 const CheckData = z.object({
   totalAvailableCount: z.number(),
   matchingCount: z.number(),
@@ -436,7 +442,8 @@ describe('Flexible contact, email reminders and deposit link', () => {
     const result = ToolOk.parse(
       await tools.execute('book_appointment', {
         serviceId: haircutId,
-        startAt: at(day(1), '13:00'),
+        date: day(1),
+        time: '13:00',
         customerName: 'Lilit',
         customerEmail: 'Lilit@Example.com',
       }),
@@ -645,6 +652,40 @@ describe('check_availability: nearest open days', () => {
     expect(after.suggestedSlots.length).toBeLessThanOrEqual(2);
     for (const s of after.suggestedSlots) expect(s.localTime >= '16:00').toBe(true);
     expect(after.matchingCount).toBeLessThan(after.totalAvailableCount);
+  });
+
+  it('books exactly the offered slot from its localDate + localTime (no UTC drift)', async () => {
+    const conv = await freshChatConversation(salon);
+    const tools = toolsFor(salon.me.tenant.id, conv);
+    const offered = CheckData.parse(
+      ToolOk.parse(
+        await tools.execute('check_availability', {
+          serviceId: haircutId,
+          date: day(5),
+          preferredTime: '10:00',
+        }),
+      ).data,
+    ).suggestedSlots.find((s) => s.localTime === '10:00');
+    if (offered === undefined) throw new Error('10:00 should be offered on an open day');
+
+    const booked = ToolOk.parse(
+      await tools.execute('book_appointment', {
+        serviceId: haircutId,
+        date: offered.localDate,
+        time: offered.localTime,
+        customerName: 'Slot Roundtrip',
+      }),
+    );
+    const data = z
+      .object({ bookingId: z.uuid(), localTime: z.string(), localEndTime: z.string() })
+      .parse(booked.data);
+    expect(booked.data).not.toHaveProperty('startAt');
+    expect(data.localTime).toBe('10:00');
+    expect(data.localEndTime).toBe(offered.localEndTime);
+    const row = await withTenantContext(salon.me.tenant.id, (tx) =>
+      tx.booking.findUniqueOrThrow({ where: { id: data.bookingId }, select: { startAt: true } }),
+    );
+    expect(row.startAt.toISOString()).toBe(at(day(5), '10:00'));
   });
 });
 

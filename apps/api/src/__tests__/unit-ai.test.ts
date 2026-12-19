@@ -1,6 +1,11 @@
 import { type BusinessHours, DEFAULT_BUSINESS_HOURS } from '@stratosfera/shared';
 import { describe, expect, it } from 'vitest';
-import { detectLanguage } from '../modules/ai/language';
+import {
+  detectLanguage,
+  languageTagOf,
+  messageLocale,
+  replyLanguage,
+} from '../modules/ai/language';
 import type { CatalogService, LlmGenerateInput } from '../modules/ai/llm-provider';
 import { createMediaPreprocessor } from '../modules/ai/media-preprocessor';
 import { MockLlmProvider, composeMockReply } from '../modules/ai/mock-provider';
@@ -61,8 +66,50 @@ describe('detectLanguage', () => {
     ['barev, vaxy tex ka?', 'hy-translit'],
     ['Здравствуйте, сколько стоит?', 'ru'],
     ['Hi, how much is a haircut?', 'en'],
+    ['Can I book an appointment for tomorrow?', 'en'],
+    // Arabic script (MSA and dialect).
+    ['مرحبا، هل لديكم موعد متاح غدا؟', 'ar'],
+    ['السلام عليكم، بكم قص الشعر؟', 'ar'],
+    // Other Latin-script languages are never forced into English.
+    ['Bonjour, avez-vous un rendez-vous demain ?', 'auto'],
+    ['Hola, ¿tienen una cita disponible mañana por la tarde?', 'auto'],
+    ['Hallo, haben Sie morgen einen Termin frei?', 'auto'],
+    ['Ciao, avete un appuntamento libero domani?', 'auto'],
+    ['Olá, vocês têm horário amanhã?', 'auto'],
+    // Short / ambiguous Latin text: cross-language words are not an English signal.
+    ['No, a las 15:00', 'auto'],
+    ['OK, merci', 'auto'],
+    ['ok', 'auto'],
+    ['super', 'auto'],
   ] as const)('%s → %s', (text, expected) => {
     expect(detectLanguage(text)).toBe(expected);
+  });
+
+  it('picks the dominant non-Latin script in mixed messages', () => {
+    // Arabic message quoting an Armenian service name.
+    expect(detectLanguage('أريد حجز «Սանրվածք» غدا الساعة العاشرة من فضلك')).toBe('ar');
+    // Arabic message quoting a Russian service name.
+    expect(detectLanguage('هل يمكنني حجز «Маникюр» يوم السبت؟')).toBe('ar');
+    // Armenian message quoting a Cyrillic word.
+    expect(detectLanguage('Ուզում եմ գրանցվել «Маникюр»-ի համար վաղը')).toBe('hy');
+  });
+});
+
+describe('language helpers', () => {
+  it('maps canned-text locales: Arabic / other languages fall back to the tenant default', () => {
+    expect(replyLanguage('hy-translit')).toBe('hy');
+    expect(replyLanguage('ru')).toBe('ru');
+    expect(replyLanguage('ar')).toBe('en');
+    expect(replyLanguage('auto', 'hy')).toBe('hy');
+    expect(messageLocale('مرحبا', 'ru')).toBe('ru');
+    expect(messageLocale('Bonjour, merci', 'hy')).toBe('hy');
+    expect(messageLocale('barev, vaxy tex ka?', 'en')).toBe('hy');
+  });
+
+  it('keeps Arabic as a concrete tag (voice), auto as undetermined', () => {
+    expect(languageTagOf('ar')).toBe('ar');
+    expect(languageTagOf('hy-translit')).toBe('hy');
+    expect(languageTagOf('auto')).toBeNull();
   });
 });
 
@@ -159,8 +206,55 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('ALWAYS reply in clean, correct Armenian script (հայատառ)');
     expect(prompt).toMatch(/transliteration \/ armeng/);
     expect(prompt).toMatch(/ARABIC: understand Modern Standard Arabic and regional dialects/);
-    // The Arabic rule only appears when Arabic is enabled.
-    expect(buildSystemPrompt(base)).not.toMatch(/ARABIC:/);
+  });
+
+  it('mirrors the latest message language even when it is not a primary language', () => {
+    // Existing workspaces still store only HY / RU / EN.
+    const prompt = buildSystemPrompt({ ...base, supportedLanguages: ['hy', 'ru', 'en'] });
+    expect(prompt).toMatch(/ARABIC: understand Modern Standard Arabic/);
+    expect(prompt).toContain('ALWAYS reply in the language of the customer’s LATEST message');
+    expect(prompt).toContain('the latest message wins over the conversation history');
+    expect(prompt).toContain('Never default to English');
+    expect(prompt).not.toMatch(/not supported, reply in English/);
+    // No turn language given → no per-turn directive.
+    expect(prompt).not.toContain('THIS TURN:');
+  });
+
+  it.each([
+    ['hy', 'reply in Armenian script (հայատառ)'],
+    ['hy-translit', 'reply in clean Armenian script (հայատառ), never in transliteration'],
+    ['ru', 'reply in Russian'],
+    ['ar', 'reply in Arabic script'],
+    ['en', 'reply in English'],
+    ['auto', 'reply in exactly that language'],
+  ] as const)('adds an explicit THIS TURN directive for %s', (lang, directive) => {
+    const prompt = buildSystemPrompt({ ...base, latestMessageLanguage: lang });
+    expect(prompt).toContain(`THIS TURN: `);
+    expect(prompt).toContain(directive);
+  });
+
+  it('switches language mid-conversation: an Arabic turn after Armenian history', () => {
+    const prompt = buildSystemPrompt({
+      ...base,
+      supportedLanguages: ['hy', 'ru', 'en'],
+      latestMessageLanguage: detectLanguage('هل لديكم موعد متاح غدا؟'),
+    });
+    expect(prompt).toContain(
+      'THIS TURN: The customer’s latest message is in Arabic: reply in Arabic script.',
+    );
+    expect(prompt).not.toContain('latest message is in English');
+  });
+
+  it('never forces English for French / Spanish / German turns', () => {
+    for (const text of [
+      'Bonjour, avez-vous un rendez-vous demain ?',
+      'Hola, ¿tienen una cita mañana?',
+      'Hallo, haben Sie morgen einen Termin frei?',
+    ]) {
+      const prompt = buildSystemPrompt({ ...base, latestMessageLanguage: detectLanguage(text) });
+      expect(prompt).toContain('reply in exactly that language');
+      expect(prompt).not.toContain('reply in English.');
+    }
   });
 
   it('describes 24/7 businesses as always open', () => {
@@ -175,7 +269,7 @@ describe('buildSystemPrompt', () => {
       booking: {
         bookingMode: 'HOURLY',
         today: '2026-12-12',
-        nowIso: '2026-12-12T08:00:00.000Z',
+        nowLocal: 'Saturday, 2026-12-12 12:00',
         customerName: null,
         upcomingBookings: [],
         businessAddress: null,

@@ -4,9 +4,9 @@ import {
   BookingActionTelemetrySchema,
   CustomerEmailSchema,
   CustomerPhoneSchema,
-  IsoDateTimeSchema,
   LocalDateSchema,
   TimeOfDaySchema,
+  resolveLocalDateTime,
   toLocalDate,
   WAITLIST_TIME_NOTE_MAX_LENGTH,
   type HourlySlot,
@@ -41,7 +41,9 @@ const CheckAvailabilityArgs = z
 const BookAppointmentArgs = z
   .object({
     serviceId: z.uuid(),
-    startAt: IsoDateTimeSchema.optional(),
+    /** Tenant-local slot date + time (never UTC): converted on the server. */
+    date: LocalDateSchema.optional(),
+    time: TimeOfDaySchema.optional(),
     checkInDate: LocalDateSchema.optional(),
     checkOutDate: LocalDateSchema.optional(),
     resourceId: z.uuid().optional(),
@@ -57,8 +59,10 @@ const BookAppointmentArgs = z
     notes: z.string().trim().max(1000).optional(),
   })
   .refine(
-    (a) => a.startAt !== undefined || (a.checkInDate !== undefined && a.checkOutDate !== undefined),
-    { error: 'Provide startAt, or checkInDate and checkOutDate' },
+    (a) =>
+      (a.date !== undefined && a.time !== undefined) ||
+      (a.checkInDate !== undefined && a.checkOutDate !== undefined),
+    { error: 'Provide date and time (tenant local), or checkInDate and checkOutDate' },
   )
   .refine((a) => a.forSomeoneElse !== true || a.attendeeName !== undefined, {
     error: 'attendeeName is required when forSomeoneElse is true',
@@ -75,12 +79,22 @@ const JoinWaitlistArgs = z.object({
   notes: z.string().trim().max(1000).optional(),
 });
 
-const RescheduleArgs = z.object({
-  bookingId: z.uuid(),
-  /** ISO datetime (hourly / table) or YYYY-MM-DD check-in date (multi-day). */
-  newStartAt: z.union([IsoDateTimeSchema, LocalDateSchema]),
-  newCheckOutDate: LocalDateSchema.optional(),
-});
+const RescheduleArgs = z
+  .object({
+    bookingId: z.uuid(),
+    /** Tenant-local new date + time (hourly / table). */
+    newDate: LocalDateSchema.optional(),
+    newTime: TimeOfDaySchema.optional(),
+    /** New stay dates (multi-day). */
+    newCheckInDate: LocalDateSchema.optional(),
+    newCheckOutDate: LocalDateSchema.optional(),
+  })
+  .refine(
+    (a) =>
+      (a.newDate !== undefined && a.newTime !== undefined) ||
+      (a.newCheckInDate !== undefined && a.newCheckOutDate !== undefined),
+    { error: 'Provide newDate and newTime (tenant local), or newCheckInDate and newCheckOutDate' },
+  );
 
 const CancelArgs = z.object({ bookingId: z.uuid() });
 
@@ -117,12 +131,13 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
   {
     name: 'book_appointment',
     description:
-      'Create a confirmed booking once the customer agreed on the service, time and gave their name. Use an exact `startAt` returned by check_availability (ISO 8601 with offset), or checkInDate + checkOutDate for stays.',
+      'Create a confirmed booking once the customer agreed on the service, time and gave their name. Pass the exact `localDate` and `localTime` of a slot returned by check_availability as `date` and `time` (business local time — never convert to UTC), or checkInDate + checkOutDate for stays.',
     parameters: {
       type: 'object',
       properties: {
         serviceId: { type: 'string' },
-        startAt: { type: 'string', description: 'ISO 8601 datetime with offset' },
+        date: { type: 'string', description: 'YYYY-MM-DD, business local date of the slot' },
+        time: { type: 'string', description: 'HH:MM (24h), business local start time of the slot' },
         checkInDate: { type: 'string' },
         checkOutDate: { type: 'string' },
         resourceId: { type: 'string', description: 'Optional specialist/table/room id' },
@@ -170,15 +185,17 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
   {
     name: 'reschedule_appointment',
     description:
-      "Move one of this customer's upcoming bookings (ids are listed under UPCOMING BOOKINGS). `newStartAt` is an ISO datetime, or the new check-in date for stays together with newCheckOutDate.",
+      "Move one of this customer's upcoming bookings (ids are listed under UPCOMING BOOKINGS). Pass `newDate` + `newTime` in business local time (never UTC), or newCheckInDate + newCheckOutDate for stays.",
     parameters: {
       type: 'object',
       properties: {
         bookingId: { type: 'string' },
-        newStartAt: { type: 'string' },
-        newCheckOutDate: { type: 'string' },
+        newDate: { type: 'string', description: 'YYYY-MM-DD, business local date' },
+        newTime: { type: 'string', description: 'HH:MM (24h), business local start time' },
+        newCheckInDate: { type: 'string', description: 'YYYY-MM-DD (stays only)' },
+        newCheckOutDate: { type: 'string', description: 'YYYY-MM-DD (stays only)' },
       },
-      required: ['bookingId', 'newStartAt'],
+      required: ['bookingId'],
       additionalProperties: false,
     },
   },
@@ -270,6 +287,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
   function confirmation(result: BookingResult, action: 'booked' | 'rescheduled'): LlmToolResult {
     const b = result.booking;
     const startAt = new Date(b.startAt);
+    const endAt = new Date(b.endAt);
     record({
       action,
       bookingId: b.id,
@@ -288,11 +306,11 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
         serviceName: b.serviceName,
         resourceName: b.resourceName,
         bookingMode: b.bookingMode,
-        startAt: b.startAt,
-        endAt: b.endAt,
+        // Business local time only: the model never sees (or has to convert) UTC.
         localDate: toLocalDate(startAt, deps.timezone),
         localTime: toLocalTime(startAt, deps.timezone),
-        localEndDate: toLocalDate(new Date(b.endAt), deps.timezone),
+        localEndDate: toLocalDate(endAt, deps.timezone),
+        localEndTime: toLocalTime(endAt, deps.timezone),
         estimatedValueMinor: b.estimatedValueMinor,
         currency: b.currency,
         businessAddress: result.businessAddress,
@@ -306,17 +324,31 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
     slot: HourlySlot,
     names: ReadonlyMap<string, string>,
   ): {
-    startAt: string;
     localDate: string;
     localTime: string;
+    localEndTime: string;
     resources: { id: string; name: string }[];
   } {
     const startAt = new Date(slot.startAt);
     return {
-      startAt: slot.startAt,
       localDate: toLocalDate(startAt, deps.timezone),
       localTime: toLocalTime(startAt, deps.timezone),
+      localEndTime: toLocalTime(new Date(slot.endAt), deps.timezone),
       resources: slot.resourceIds.map((id) => ({ id, name: names.get(id) ?? '' })),
+    };
+  }
+
+  /** Business-local date + time → UTC instant, or a tool error the model can act on. */
+  function localInstant(date: string, time: string): Date | LlmToolResult {
+    const r = resolveLocalDateTime(date, time, deps.timezone);
+    if (r.ok) return r.instant;
+    return {
+      ok: false,
+      code: 'INVALID_LOCAL_TIME',
+      message:
+        r.reason === 'NONEXISTENT_LOCAL_TIME'
+          ? `${time} does not exist on ${date} in ${deps.timezone} (clock change); pick another time`
+          : `Invalid date/time ${date} ${time}; use YYYY-MM-DD and HH:MM`,
     };
   }
 
@@ -446,15 +478,24 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
       const parsed = BookAppointmentArgs.safeParse(raw);
       if (!parsed.success) return invalidArgs(parsed.error);
       const a = parsed.data;
-      const anchor = a.startAt ?? a.checkInDate ?? '';
+      const hourly = a.date !== undefined && a.time !== undefined;
+      let startAt: Date | undefined;
+      if (a.date !== undefined && a.time !== undefined) {
+        const instant = localInstant(a.date, a.time);
+        if (!(instant instanceof Date)) return instant;
+        startAt = instant;
+      }
+      // Local anchor: the same requested slot always maps to the same key.
+      const anchor = hourly ? `${a.date ?? ''}T${a.time ?? ''}` : (a.checkInDate ?? '');
       return guard(
         async () => {
           const result = await deps.bookingService.create(
             deps.tenantId,
             {
               serviceId: a.serviceId,
-              ...(a.startAt !== undefined && { startAt: new Date(a.startAt) }),
-              ...(a.checkInDate !== undefined && { checkInDate: a.checkInDate }),
+              ...(startAt !== undefined && { startAt }),
+              ...(startAt === undefined &&
+                a.checkInDate !== undefined && { checkInDate: a.checkInDate }),
               ...(a.checkOutDate !== undefined && { checkOutDate: a.checkOutDate }),
               ...(a.resourceId !== undefined && { resourceId: a.resourceId }),
               ...(a.partySize !== undefined && { partySize: a.partySize }),
@@ -479,7 +520,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
           );
           return confirmation(result, 'booked');
         },
-        { ...(a.startAt !== undefined && { startAt: a.startAt }) },
+        { ...(startAt !== undefined && { startAt: startAt.toISOString() }) },
       );
     },
 
@@ -487,12 +528,19 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
       const parsed = RescheduleArgs.safeParse(raw);
       if (!parsed.success) return invalidArgs(parsed.error);
       const a = parsed.data;
-      const isDate = LocalDateSchema.safeParse(a.newStartAt).success;
-      if (isDate && a.newCheckOutDate === undefined) {
+      let time: { startAt: Date } | { checkInDate: string; checkOutDate: string };
+      if (a.newDate !== undefined && a.newTime !== undefined) {
+        const instant = localInstant(a.newDate, a.newTime);
+        if (!(instant instanceof Date)) return instant;
+        time = { startAt: instant };
+      } else if (a.newCheckInDate !== undefined && a.newCheckOutDate !== undefined) {
+        time = { checkInDate: a.newCheckInDate, checkOutDate: a.newCheckOutDate };
+      } else {
+        // Unreachable: RescheduleArgs.refine requires one complete pair.
         return {
           ok: false,
           code: 'INVALID_ARGUMENTS',
-          message: 'newCheckOutDate is required when newStartAt is a date',
+          message: 'Provide newDate and newTime, or newCheckInDate and newCheckOutDate',
         };
       }
       return guard(
@@ -500,18 +548,16 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
           const result = await deps.bookingService.reschedule(
             deps.tenantId,
             a.bookingId,
-            isDate
-              ? {
-                  checkInDate: a.newStartAt,
-                  ...(a.newCheckOutDate !== undefined && { checkOutDate: a.newCheckOutDate }),
-                }
-              : { startAt: new Date(a.newStartAt) },
+            time,
             actor,
             deps.correlationId,
           );
           return confirmation(result, 'rescheduled');
         },
-        { bookingId: a.bookingId, ...(!isDate && { startAt: a.newStartAt }) },
+        {
+          bookingId: a.bookingId,
+          ...('startAt' in time && { startAt: time.startAt.toISOString() }),
+        },
       );
     },
 
@@ -582,6 +628,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
             serviceName: b.serviceName,
             localDate: toLocalDate(startAt, deps.timezone),
             localTime: toLocalTime(startAt, deps.timezone),
+            localEndTime: toLocalTime(new Date(b.endAt), deps.timezone),
           },
         };
       });

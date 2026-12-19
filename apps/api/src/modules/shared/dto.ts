@@ -9,6 +9,7 @@ import {
   ServiceSchema,
   type Workspace,
   WorkspaceSchema,
+  DEFAULT_AI_LANGUAGES,
 } from '@stratosfera/shared';
 
 /**
@@ -109,7 +110,7 @@ export function toMessageDto(row: MessageRow): MessageDto {
 export function defaultAiConfigData(tenantId: string): Prisma.AiConfigUncheckedCreateInput {
   return {
     tenantId,
-    supportedLanguages: ['hy', 'ru', 'en'],
+    supportedLanguages: [...DEFAULT_AI_LANGUAGES],
     visionEnabled: false,
     businessHours: DEFAULT_BUSINESS_HOURS,
   };

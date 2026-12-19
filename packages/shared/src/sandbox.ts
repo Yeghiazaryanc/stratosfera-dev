@@ -67,7 +67,17 @@ export type SendSandboxMessageRequest = z.infer<typeof SendSandboxMessageRequest
 export const LlmProviderNameSchema = z.enum(['openai', 'mock', 'none']);
 export type LlmProviderName = z.infer<typeof LlmProviderNameSchema>;
 
-export const DetectedLanguageSchema = z.enum([...LanguageCodeSchema.options, 'hy-translit']);
+/**
+ * Language of a customer message: `hy` / `ru` / `ar` / `en` when confidently
+ * detected, `hy-translit` for Armenian in Latin letters, `auto` for any other
+ * language (FR / DE / ES / IT / PT, …) — the AI mirrors it, never forcing EN.
+ */
+export const DetectedLanguageSchema = z.enum([
+  ...LanguageCodeSchema.options,
+  'hy-translit',
+  'ar',
+  'auto',
+]);
 export type DetectedLanguage = z.infer<typeof DetectedLanguageSchema>;
 
 export const MediaProviderModeSchema = z.enum(['openai', 'mock']);

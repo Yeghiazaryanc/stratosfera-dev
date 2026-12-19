@@ -33,8 +33,11 @@ export interface UpcomingBookingSummary {
   id: string;
   serviceName: string | null;
   resourceName: string;
-  startAt: string;
-  endAt: string;
+  /** Business-local start / end (tenant timezone); the model never sees UTC. */
+  localDate: string;
+  localTime: string;
+  localEndDate: string;
+  localEndTime: string;
   bookingMode: BookingMode;
 }
 
@@ -43,7 +46,8 @@ export interface BookingChatContext {
   bookingMode: BookingMode;
   /** Local calendar date "today" in the tenant timezone (YYYY-MM-DD). */
   today: string;
-  nowIso: string;
+  /** Local "now" with weekday, e.g. "Saturday, 2026-12-19 17:54" (tenant timezone). */
+  nowLocal: string;
   /** Name already known for this chat contact, if any. */
   customerName: string | null;
   /** This contact's upcoming CONFIRMED bookings (soonest first). */

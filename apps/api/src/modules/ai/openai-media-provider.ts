@@ -197,7 +197,10 @@ export class OpenAiMediaProvider implements MediaProvider {
       voice: input.voice,
       input: Array.from(input.text).slice(0, TTS_MAX_INPUT_CHARS).join(''),
       response_format: 'mp3',
-      instructions: `Speak warmly and clearly, in a natural ${input.language} accent.`,
+      instructions:
+        input.language === null
+          ? 'Speak warmly and clearly, in the natural accent of the language the text is written in.'
+          : `Speak warmly and clearly, in a natural ${input.language} accent.`,
     });
     const res = await this.post('/audio/speech', body, signal, 'speech');
     let bytes: ArrayBuffer;

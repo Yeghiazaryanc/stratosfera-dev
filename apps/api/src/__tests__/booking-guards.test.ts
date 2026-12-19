@@ -57,7 +57,8 @@ describe('book_appointment duplicate guard (tool mapping)', () => {
     });
     const result = await tools.execute('book_appointment', {
       serviceId: SERVICE_ID,
-      startAt: '2027-03-10T10:30:00+04:00',
+      date: '2027-03-10',
+      time: '10:30',
       customerName: 'Anna',
     });
     expect(result).toEqual({
@@ -91,7 +92,8 @@ describe('Safe Lead-Capture toolset', () => {
       const { tools, calls } = toolset({ leadCapture: true });
       const result = await tools.execute(name, {
         serviceId: SERVICE_ID,
-        startAt: '2027-03-10T10:00:00+04:00',
+        date: '2027-03-10',
+        time: '10:00',
         customerName: 'Anna',
       });
       expect(result).toMatchObject({ ok: false, code: 'LEAD_CAPTURE_MODE' });

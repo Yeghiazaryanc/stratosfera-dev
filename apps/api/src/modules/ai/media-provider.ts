@@ -44,7 +44,8 @@ export interface TranscribeAudioOutput {
 export interface SynthesizeSpeechInput {
   text: string;
   voice: string;
-  language: string;
+  /** Language tag of the text, or `null` when undetermined (speak the text's own language). */
+  language: string | null;
 }
 
 export interface SynthesizeSpeechOutput {
