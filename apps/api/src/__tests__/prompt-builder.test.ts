@@ -110,3 +110,43 @@ describe('buildSystemPrompt — production messaging rules', () => {
     expect(buildSystemPrompt(input)).toBe(buildSystemPrompt(input));
   });
 });
+
+describe('buildSystemPrompt — duplicate guard & Safe Lead-Capture Mode', () => {
+  it('tells the AI how to handle DUPLICATE_BOOKING', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: BOOKING });
+    expect(prompt).toContain('returns DUPLICATE_BOOKING');
+    expect(prompt).toContain('`existingBooking`');
+    expect(prompt).toMatch(/reschedule it or pick a different time/);
+  });
+
+  it('switches to lead capture: no confirmations, collect details, hand off', () => {
+    const prompt = buildSystemPrompt({
+      ...BASE,
+      booking: BOOKING,
+      humanHandoffAvailable: true,
+      calendarLeadCaptureMode: true,
+    });
+    expect(prompt).toContain('BOOKING — SAFE LEAD CAPTURE');
+    expect(prompt).toMatch(/NEVER confirm, promise or imply that a specific time is booked/);
+    expect(prompt).toMatch(
+      /desired service, preferred date and time, the customer’s full name, and a phone \/ WhatsApp number or email/,
+    );
+    expect(prompt).toMatch(/call request_human_handoff once with a reason that lists them/);
+    // The handoff rule explicitly permits submitting the lead (no contradiction).
+    expect(prompt).toContain(
+      'or (4) to submit a collected booking lead as described in BOOKING — SAFE LEAD CAPTURE',
+    );
+    // Full booking-tool rules are gone.
+    expect(prompt).not.toContain('BOOKING TOOLS (you CAN book)');
+    expect(prompt).not.toContain('CHOICE CLOSE');
+    expect(prompt).not.toContain('book_appointment');
+  });
+
+  it('keeps full booking rules (and the 3-trigger handoff) by default', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: BOOKING, humanHandoffAvailable: true });
+    expect(prompt).toContain('BOOKING TOOLS (you CAN book)');
+    expect(prompt).not.toContain('SAFE LEAD CAPTURE');
+    expect(prompt).toContain('or (3) the customer sends an image, file or lab result');
+    expect(prompt).not.toContain('(4) to submit a collected booking lead');
+  });
+});

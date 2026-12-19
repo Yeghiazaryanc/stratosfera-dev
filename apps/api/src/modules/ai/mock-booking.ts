@@ -273,6 +273,8 @@ export async function runMockBookingTurn(
   tools: LlmToolset,
   lang: LanguageCode,
 ): Promise<MockBookingTurn | null> {
+  // Safe Lead-Capture Mode exposes no availability / booking tools: plain reply.
+  if (!tools.definitions.some((d) => d.name === 'check_availability')) return null;
   const intent = detectBookingIntent(userMessage);
   if (intent === null) return null;
   const p = PHRASES[lang];

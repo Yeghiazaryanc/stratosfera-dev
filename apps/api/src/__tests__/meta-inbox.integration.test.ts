@@ -104,8 +104,9 @@ const domain = createBookingDomain({
   now,
 });
 
+const llm = new MockLlmProvider();
 const engine = createAiTurnEngine({
-  llmProvider: new MockLlmProvider(),
+  llmProvider: llm,
   mediaPreprocessor: createMediaPreprocessor(),
   mediaProvider: new MockMediaProvider(),
   storage,
@@ -131,6 +132,7 @@ const inbound = createMetaInboundProcessor({
 
 const replies = createDebouncedReplyProcessor({
   engine,
+  calendarService: domain.calendarService,
   debounce,
   metaProvider: meta,
   cipher: TEST_TOKEN_CIPHER,
@@ -480,6 +482,54 @@ describe('Debounced AI replies', () => {
   });
 });
 
+describe('Safe Lead-Capture Mode (live channel, no connected calendar)', () => {
+  it('never books a live slot: tools exclude booking and the prompt enforces lead capture + handoff', async () => {
+    const tenantId = owner.me.tenant.id;
+    expect(await domain.calendarService.getActiveConnection(tenantId)).toBeNull();
+    await owner.agent
+      .post('/api/v1/services')
+      .send({ name: 'Lead haircut', durationMinutes: 60, priceMinor: 10_000, currency: 'AMD' })
+      .expect(201);
+    const bookingsBefore = await withTenantContext(tenantId, (tx) =>
+      tx.booking.count({ where: { tenantId } }),
+    );
+    const spy = vi.spyOn(llm, 'generateReply');
+    try {
+      await simulate(owner.agent, {
+        scenario: 'whatsapp_message',
+        customer: 8,
+        text: 'Hi, I want to book a Lead haircut tomorrow at 15:00, my name is Anna',
+      });
+      await drainInbound();
+      const outcomes = await drainReplies();
+      expect(outcomes.at(-1)).toMatchObject({ status: 'sent' });
+
+      const input = spy.mock.calls.at(-1)?.[0];
+      expect(input).toBeDefined();
+      const toolNames = input?.tools?.definitions.map((d) => d.name) ?? [];
+      expect(toolNames).toContain('request_human_handoff');
+      expect(toolNames).toContain('cancel_appointment');
+      expect(toolNames).not.toContain('check_availability');
+      expect(toolNames).not.toContain('book_appointment');
+      expect(toolNames).not.toContain('reschedule_appointment');
+      expect(input?.systemPrompt).toContain('BOOKING — SAFE LEAD CAPTURE');
+      expect(input?.systemPrompt).toMatch(/NEVER confirm, promise or imply/);
+      expect(input?.systemPrompt).toContain(
+        'or (4) to submit a collected booking lead as described in BOOKING — SAFE LEAD CAPTURE',
+      );
+      // A hallucinated booking call is refused by the live toolset itself.
+      const refused = await input?.tools?.execute('book_appointment', {});
+      expect(refused).toMatchObject({ ok: false, code: 'LEAD_CAPTURE_MODE' });
+    } finally {
+      spy.mockRestore();
+    }
+    const bookingsAfter = await withTenantContext(tenantId, (tx) =>
+      tx.booking.count({ where: { tenantId } }),
+    );
+    expect(bookingsAfter).toBe(bookingsBefore);
+  });
+});
+
 describe('Coexistence echoes', () => {
   it('ignores Meta echoes of our own sends', async () => {
     const sent = meta.sentMessages.at(-1);
@@ -786,6 +836,7 @@ describe('BullMQ end-to-end (real Redis queues)', () => {
       logger,
       processor: createDebouncedReplyProcessor({
         engine,
+        calendarService: domain.calendarService,
         debounce: realDebounce,
         metaProvider: meta,
         cipher: TEST_TOKEN_CIPHER,

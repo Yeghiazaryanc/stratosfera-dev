@@ -12,13 +12,16 @@ import type { Logger } from '../../lib/logger';
 import type { ObjectStorage } from '../../lib/storage/object-storage';
 import type { TokenCipher } from '../../lib/token-crypto';
 import { LlmProviderError } from '../ai/llm-provider';
+import type { CalendarConnectionService } from '../calendar/calendar-connection.service';
 import { MediaProviderError, type MediaTokenUsage } from '../ai/media-provider';
 import {
   type AiTurnEngine,
+  type ChannelBookingMode,
   TokenBudgetExceededError,
   type TurnContext,
   type VoiceReply,
   detectedLanguageOf,
+  isCalendarLeadCaptureMode,
   loadTurnContext,
   persistUsage,
   replyTextOf,
@@ -45,6 +48,8 @@ const PROVIDER_FAILURE_NOTE =
 
 export interface DebouncedReplyDeps {
   engine: AiTurnEngine;
+  /** Live booking needs a connected calendar; otherwise Safe Lead-Capture Mode. */
+  calendarService: Pick<CalendarConnectionService, 'getActiveConnection'>;
   debounce: DebounceStore;
   metaProvider: MetaProvider;
   cipher: TokenCipher;
@@ -542,8 +547,19 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
     // Phase 2 (no TX): media understanding, LLM with tools, optional TTS.
     const understood = await understandBatch(tenantId, ctx, batch, correlationId);
     const handoff = createHandoffToolset();
+    const channel: ChannelBookingMode = {
+      mode: 'live',
+      calendarConnected: (await deps.calendarService.getActiveConnection(tenantId)) !== null,
+    };
     const tools = combineToolsets(
-      engine.bookingToolset({ tenantId, ctx, conversationId, messageId: last.id, correlationId }),
+      engine.bookingToolset({
+        tenantId,
+        ctx,
+        conversationId,
+        messageId: last.id,
+        correlationId,
+        channel,
+      }),
       handoff,
     );
     let result: Awaited<ReturnType<AiTurnEngine['generate']>>;
@@ -558,6 +574,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         tools,
         {
           humanHandoffAvailable: true,
+          calendarLeadCaptureMode: isCalendarLeadCaptureMode(channel),
           // Same gate as `synthesizeVoice` below: WhatsApp + VIP voice allowance + switch on.
           voiceReplyActive:
             recipient.channelType === 'WHATSAPP' &&

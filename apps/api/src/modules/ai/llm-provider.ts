@@ -78,7 +78,13 @@ export interface LlmToolDefinition {
 
 export type LlmToolResult =
   | { ok: true; data: Readonly<Record<string, unknown>> }
-  | { ok: false; code: string; message: string };
+  | {
+      ok: false;
+      code: string;
+      message: string;
+      /** `DUPLICATE_BOOKING` only: the customer's overlapping booking (local times). */
+      existingBooking?: Readonly<Record<string, unknown>>;
+    };
 
 /**
  * Tools the model may call during one turn. `execute` validates raw

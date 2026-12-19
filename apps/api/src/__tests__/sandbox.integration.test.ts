@@ -223,3 +223,32 @@ describe('sandbox rate limit', () => {
     expect((await send()).status).toBe(429);
   });
 });
+
+describe('sandbox booking without a connected calendar (demo mode)', () => {
+  it('keeps full booking tools: a test booking is created as CONFIRMED / NOT_CONNECTED', async () => {
+    clock = MONDAY_NOON_YEREVAN;
+    const tenantId = owner.me.tenant.id;
+    const connection = await withTenantContext(tenantId, (tx) =>
+      tx.channelConnection.findFirst({ where: { tenantId, type: 'GOOGLE_CALENDAR' } }),
+    );
+    expect(connection).toBeNull();
+    const conversationId = await newConversation(owner.agent);
+    const res = await owner.agent
+      .post(`/api/v1/sandbox/conversations/${conversationId}/messages`)
+      .send({ body: 'uzum em grancvel kanaci sanrvacq vaxy 15:00, anuns Anna e' })
+      .expect(200);
+    const body = SendSandboxMessageResponseSchema.parse(res.body);
+    expect(body.telemetry.bookingAction).toMatchObject({
+      action: 'booked',
+      // Tuesday 2026-12-15 15:00 Asia/Yerevan.
+      startAt: '2026-12-15T11:00:00.000Z',
+      calendarSynced: false,
+    });
+    const row = await withTenantContext(tenantId, (tx) =>
+      tx.booking.findUniqueOrThrow({
+        where: { id: body.telemetry.bookingAction?.bookingId ?? '' },
+      }),
+    );
+    expect(row).toMatchObject({ status: 'CONFIRMED', calendarSyncStatus: 'NOT_CONNECTED' });
+  });
+});

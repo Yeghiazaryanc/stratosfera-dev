@@ -73,6 +73,17 @@ export interface TurnContext {
   booking: BookingChatContext;
 }
 
+/**
+ * Where a turn runs. Sandbox (dashboard Live Test Chat) always keeps full
+ * booking for demos; live channels need a connected calendar to book.
+ */
+export type ChannelBookingMode = { mode: 'sandbox' } | { mode: 'live'; calendarConnected: boolean };
+
+/** Live channel without a connected calendar → Safe Lead-Capture Mode. */
+export function isCalendarLeadCaptureMode(channel: ChannelBookingMode): boolean {
+  return channel.mode === 'live' && !channel.calendarConnected;
+}
+
 export type GenerateResult =
   | { kind: 'llm'; output: LlmGenerateOutput; hits: KnowledgeSearchHit[] }
   | { kind: 'media_fallback'; text: string; detectedLanguage: DetectedLanguage };
@@ -296,8 +307,10 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
       conversationId: string;
       messageId: string;
       correlationId: string;
+      channel: ChannelBookingMode;
     }): BookingToolset {
       return createBookingToolset({
+        leadCapture: isCalendarLeadCaptureMode(input.channel),
         tenantId: input.tenantId,
         timezone: input.ctx.tenant.timezone,
         conversationId: input.conversationId,
@@ -321,6 +334,8 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
         humanHandoffAvailable?: boolean;
         /** Effective voice delivery (config switch + channel / plan gate) for prompt rules. */
         voiceReplyActive?: boolean;
+        /** Live turn without a connected calendar (see `isCalendarLeadCaptureMode`). */
+        calendarLeadCaptureMode?: boolean;
       } = {},
     ): Promise<GenerateResult> {
       const signal = AbortSignal.timeout(timeoutMs);
@@ -361,6 +376,7 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
         systemPromptOverride: ctx.config.systemPromptOverride,
         ...(options.humanHandoffAvailable === true && { humanHandoffAvailable: true }),
         voiceReplyEnabled: options.voiceReplyActive === true,
+        calendarLeadCaptureMode: options.calendarLeadCaptureMode === true,
       });
       const output = await llmProvider.generateReply(
         {

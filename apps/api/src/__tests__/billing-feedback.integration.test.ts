@@ -122,6 +122,7 @@ const inbound = createMetaInboundProcessor({
 });
 const replies = createDebouncedReplyProcessor({
   engine,
+  calendarService: domain.calendarService,
   debounce,
   metaProvider: meta,
   cipher: TEST_TOKEN_CIPHER,

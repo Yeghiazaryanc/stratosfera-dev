@@ -37,7 +37,7 @@ import {
   toAvailabilityResource,
   widen,
 } from './booking-context';
-import { multiDayRejection, slotUnavailable } from './booking-errors';
+import { DuplicateBookingError, multiDayRejection, slotUnavailable } from './booking-errors';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
 import type { ReminderScheduler } from './reminder-queue';
 import type { OutboundWebhookScheduler } from '../webhooks/outbound-webhook-queue';
@@ -290,6 +290,45 @@ function pickFreeResource(
   return (
     candidates.find((r) => isIntervalFree(interval, busy.get(r.id) ?? [], bufferMinutes)) ?? null
   );
+}
+
+/**
+ * AI duplicate guard: the contact's active booking overlapping `interval`
+ * (half-open, so back-to-back slots never count), excluding `excludeId`.
+ */
+async function findOverlappingActiveBooking(
+  tx: Tx,
+  tenantId: string,
+  contactId: string,
+  interval: TimeInterval,
+  excludeId?: string,
+): Promise<DuplicateBookingError | null> {
+  const row = await tx.booking.findFirst({
+    where: {
+      tenantId,
+      contactId,
+      status: { in: ['PENDING', 'CONFIRMED'] },
+      startAt: { lt: interval.end },
+      endAt: { gt: interval.start },
+      ...(excludeId !== undefined && { id: { not: excludeId } }),
+    },
+    orderBy: [{ startAt: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      startAt: true,
+      endAt: true,
+      service: { select: { name: true } },
+      resource: { select: { name: true } },
+    },
+  });
+  if (row === null) return null;
+  return new DuplicateBookingError({
+    id: row.id,
+    serviceName: row.service?.name ?? null,
+    resourceName: row.resource.name,
+    startAt: row.startAt,
+    endAt: row.endAt,
+  });
 }
 
 async function lockTenantBookings(tx: Tx, tenantId: string): Promise<void> {
@@ -711,6 +750,16 @@ export function createBookingService(deps: BookingServiceDeps) {
           });
           if (existing !== null) return { row: existing, created: false };
 
+          if (actor.kind === 'AI') {
+            const duplicate = await findOverlappingActiveBooking(
+              tx,
+              tenantId,
+              actor.contactId,
+              plan.interval,
+            );
+            if (duplicate !== null) throw duplicate;
+          }
+
           const db = await loadDbBusy(
             tx,
             tenantId,
@@ -872,6 +921,16 @@ export function createBookingService(deps: BookingServiceDeps) {
           const current = await findOwnBooking(tx, tenantId, bookingId, actor);
           if (current.status !== 'CONFIRMED') {
             throw new AppError('CONFLICT', 'Only confirmed bookings can be rescheduled');
+          }
+          if (actor.kind === 'AI') {
+            const duplicate = await findOverlappingActiveBooking(
+              tx,
+              tenantId,
+              actor.contactId,
+              plan.interval,
+              bookingId,
+            );
+            if (duplicate !== null) throw duplicate;
           }
           const db = await loadDbBusy(
             tx,

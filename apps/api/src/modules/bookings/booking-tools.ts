@@ -14,6 +14,7 @@ import {
 import { z } from 'zod';
 import type { LlmToolDefinition, LlmToolResult, LlmToolset } from '../ai/llm-provider';
 import type { AvailabilityService } from './availability.service';
+import { DuplicateBookingError } from './booking-errors';
 import type { BookingActor, BookingResult, BookingService } from './booking.service';
 import type { WaitlistService } from './waitlist.service';
 
@@ -189,7 +190,15 @@ export interface BookingToolsetDeps {
   bookingService: Pick<BookingService, 'create' | 'reschedule' | 'cancel'>;
   availabilityService: Pick<AvailabilityService, 'getAvailability' | 'findAlternativeDays'>;
   waitlistService: Pick<WaitlistService, 'create'>;
+  /**
+   * Live Safe Lead-Capture Mode (no connected calendar): only cancelling an
+   * existing booking is exposed; new demand goes through human handoff.
+   */
+  leadCapture?: boolean;
 }
+
+/** Booking tools still exposed in Safe Lead-Capture Mode. */
+export const LEAD_CAPTURE_TOOL_NAMES: readonly string[] = ['cancel_appointment'];
 
 export interface BookingToolset extends LlmToolset {
   /** Last booking action of the turn, for `telemetry.bookingAction`. */
@@ -275,6 +284,24 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
     try {
       return await run();
     } catch (err: unknown) {
+      if (err instanceof DuplicateBookingError) {
+        record({ action: 'conflict', ...conflict });
+        const e = err.existing;
+        return {
+          ok: false,
+          code: 'DUPLICATE_BOOKING',
+          message: err.message,
+          existingBooking: {
+            id: e.id,
+            serviceName: e.serviceName,
+            resourceName: e.resourceName,
+            localDate: toLocalDate(e.startAt, deps.timezone),
+            localTime: toLocalTime(e.startAt, deps.timezone),
+            localEndDate: toLocalDate(e.endAt, deps.timezone),
+            localEndTime: toLocalTime(e.endAt, deps.timezone),
+          },
+        };
+      }
       if (!(err instanceof AppError)) throw err;
       if (err.code === 'SLOT_UNAVAILABLE') record({ action: 'conflict', ...conflict });
       if (
@@ -495,9 +522,21 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
     },
   };
 
+  const leadCapture = deps.leadCapture === true;
   return {
-    definitions: BOOKING_TOOL_DEFINITIONS,
+    definitions: leadCapture
+      ? BOOKING_TOOL_DEFINITIONS.filter((d) => LEAD_CAPTURE_TOOL_NAMES.includes(d.name))
+      : BOOKING_TOOL_DEFINITIONS,
     async execute(name, rawArgs) {
+      if (leadCapture && !LEAD_CAPTURE_TOOL_NAMES.includes(name)) {
+        // Defence in depth: a hallucinated call can never book an unverified live slot.
+        return {
+          ok: false,
+          code: 'LEAD_CAPTURE_MODE',
+          message:
+            'Online booking is not available on this channel. Collect the booking details and call request_human_handoff.',
+        };
+      }
       const handler = handlers[name];
       if (handler === undefined) {
         return { ok: false, code: 'UNKNOWN_TOOL', message: `Unknown tool ${name}` };

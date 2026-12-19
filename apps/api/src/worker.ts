@@ -176,6 +176,7 @@ const aiReplies = createDebouncedReplyWorker({
   prefix: env.BULLMQ_PREFIX,
   processor: createDebouncedReplyProcessor({
     engine,
+    calendarService: bookingDomain.calendarService,
     debounce,
     metaProvider,
     cipher,

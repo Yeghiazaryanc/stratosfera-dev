@@ -363,6 +363,8 @@ export function createSandboxService(deps: SandboxServiceDeps) {
       conversationId,
       messageId: turn.userMessage.id,
       correlationId,
+      // Live Test Chat keeps full booking even without a connected calendar.
+      channel: { mode: 'sandbox' },
     });
   }
 

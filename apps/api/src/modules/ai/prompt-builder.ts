@@ -32,6 +32,11 @@ export interface PromptInput {
    * plan entitlement, resolved by the caller). Default false.
    */
   voiceReplyEnabled?: boolean;
+  /**
+   * Live channel without a connected calendar: never confirm slots; collect the
+   * lead and hand it to an administrator via `request_human_handoff`.
+   */
+  calendarLeadCaptureMode?: boolean;
 }
 
 const MODE_HINT: Readonly<Record<BookingChatContext['bookingMode'], string>> = {
@@ -42,7 +47,7 @@ const MODE_HINT: Readonly<Record<BookingChatContext['bookingMode'], string>> = {
     'Multi-day stays: use checkInDate + checkOutDate (YYYY-MM-DD); price = nights × service price.',
 };
 
-function formatBookingRules(b: BookingChatContext, timezone: string): string {
+function formatUpcoming(b: BookingChatContext): string {
   const upcoming =
     b.upcomingBookings.length === 0
       ? '(none)'
@@ -52,6 +57,22 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
               `- id ${u.id}: ${u.serviceName ?? 'booking'} with ${u.resourceName}, ${u.startAt} → ${u.endAt}`,
           )
           .join('\n');
+  return `${b.customerName === null ? '' : `- Known customer name: ${b.customerName}.\n`}UPCOMING BOOKINGS:\n${upcoming}`;
+}
+
+function formatLeadCaptureRules(b: BookingChatContext, timezone: string): string {
+  return [
+    'BOOKING — SAFE LEAD CAPTURE (online booking is not connected on this channel):',
+    `- Today is ${b.today} (${timezone}); current time ${b.nowIso}.`,
+    '- NEVER confirm, promise or imply that a specific time is booked or available, and do not claim to check availability.',
+    '- Warmly collect, asking only for what is missing: the desired service, preferred date and time, the customer’s full name, and a phone / WhatsApp number or email.',
+    '- Once you have these details, call request_human_handoff once with a reason that lists them (service, date/time, name, contact), then tell the customer an administrator will confirm the booking here shortly.',
+    '- cancel_appointment only works on the UPCOMING BOOKINGS of this customer listed below; confirm before cancelling.',
+    formatUpcoming(b),
+  ].join('\n');
+}
+
+function formatBookingRules(b: BookingChatContext, timezone: string): string {
   return [
     'BOOKING TOOLS (you CAN book):',
     `- Today is ${b.today} (${timezone}); current time ${b.nowIso}. Resolve "today", "tomorrow", "vaxy", "завтра" etc. against this date.`,
@@ -61,13 +82,14 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
     '- CONTACT FOR REMINDERS: before calling book_appointment, ask which contact the customer prefers for automated reminders — phone/WhatsApp number or email. Pass it as customerPhone or customerEmail. If they prefer not to share either, still complete the booking with their name only and briefly mention that automated reminders will not be sent.',
     '- CHOICE CLOSE: when proposing times, offer 2 concrete options when available (e.g. two times, or two dates / rooms), or the single available option if only 1 exists — never invent a slot not returned by check_availability. End with a clear next-step question (e.g. "Which one suits you?").',
     '- Call book_appointment only after the customer chose a time and gave their name; never invent a name, phone or email. If a tool returns SLOT_UNAVAILABLE, apologise and offer other free times.',
+    '- DUPLICATE_BOOKING: if book_appointment or reschedule_appointment returns DUPLICATE_BOOKING, politely remind the customer of their existing reservation from `existingBooking` (service, date, time, specialist / room) and ask whether they want to reschedule it or pick a different time. Never create a second booking for the same time.',
     '- BOOK FIRST, CLARIFY LATER: if the customer asks a minor policy or edge-case question the knowledge base does not cover (e.g. stroller access, a specific parking or pet detail), do NOT hand off and do not stall. Say the team will confirm that detail, continue the booking, and add the question to the booking `notes`.',
     '- FRIENDS / FAMILY / REFERRALS: if the customer says they are a friend, relative or personal referral of the owner or a specialist, welcome them warmly, check availability normally, offer 2 concrete slots, and include `[Friend / Referral: <referrer name>]` in the booking `notes`.',
     '- After booking, confirm service, date, local time and specialist/table/room, and include the business address and map link when the tool returns them.',
     '- DEPOSIT: whenever the booking confirmation contains `depositPaymentUrl`, include that exact link clearly so the customer can pay the deposit to secure the booking.',
     '- SMART UPSELL: after a confirmed booking, if the SERVICE CATALOG or knowledge base lists a relevant package, add-on or promotion, add at most ONE short, polite suggestion sentence. Never invent offers, never insist, and skip it if nothing relevant exists.',
     '- reschedule_appointment / cancel_appointment only work on the UPCOMING BOOKINGS of this customer listed below; confirm before cancelling.',
-    `${b.customerName === null ? '' : `- Known customer name: ${b.customerName}.\n`}UPCOMING BOOKINGS:\n${upcoming}`,
+    formatUpcoming(b),
   ].join('\n');
 }
 
@@ -127,6 +149,7 @@ function formatService(s: CatalogService, withId: boolean): string {
 export function buildSystemPrompt(input: PromptInput): string {
   const languages = input.supportedLanguages.map((l) => AI_LANGUAGE_LABELS[l]).join(', ');
   const arabicEnabled = input.supportedLanguages.includes('ar');
+  const leadHandoff = input.calendarLeadCaptureMode === true && input.booking !== undefined;
   const catalog =
     input.services.length === 0
       ? '(The catalog is empty. Do not quote any prices; offer to have the team follow up.)'
@@ -161,10 +184,12 @@ export function buildSystemPrompt(input: PromptInput): string {
     ...(input.knowledgeChunks.length > 0 ? [formatKnowledge(input.knowledgeChunks)] : []),
     input.booking === undefined
       ? 'BOOKING: You cannot create bookings yet. Collect the desired service, date and time, and say an administrator will confirm.'
-      : formatBookingRules(input.booking, input.timezone),
+      : input.calendarLeadCaptureMode === true
+        ? formatLeadCaptureRules(input.booking, input.timezone)
+        : formatBookingRules(input.booking, input.timezone),
     ...(input.humanHandoffAvailable === true
       ? [
-          'HUMAN HANDOFF: call request_human_handoff once with a short reason ONLY when (1) the customer explicitly asks for a human, a manager, an administrator or an operator, (2) the customer is upset or complaining, or (3) the customer sends an image, file or lab result that needs human review. Then tell the customer, in their language, that a team member will reply here shortly. Never hand off for ordinary questions you can answer or for minor details missing from the knowledge base.',
+          `HUMAN HANDOFF: call request_human_handoff once with a short reason ONLY when (1) the customer explicitly asks for a human, a manager, an administrator or an operator, (2) the customer is upset or complaining, ${leadHandoff ? '' : 'or '}(3) the customer sends an image, file or lab result that needs human review${leadHandoff ? ', or (4) to submit a collected booking lead as described in BOOKING — SAFE LEAD CAPTURE' : ''}. Then tell the customer, in their language, that a team member will reply here shortly. Never hand off for ordinary questions you can answer or for minor details missing from the knowledge base.`,
         ]
       : []),
     input.fallbackMessage === null

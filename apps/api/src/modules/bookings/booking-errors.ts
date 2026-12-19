@@ -19,3 +19,27 @@ export function multiDayRejection(reason: MultiDayRejection): AppError {
 export function slotUnavailable(message = 'This time is no longer available'): AppError {
   return new AppError('SLOT_UNAVAILABLE', message);
 }
+
+/** The overlapping active booking the same customer already holds. */
+export interface DuplicateBookingSummary {
+  id: string;
+  serviceName: string | null;
+  resourceName: string;
+  startAt: Date;
+  endAt: Date;
+}
+
+/**
+ * AI guard: the chat customer already has an active (PENDING / CONFIRMED)
+ * booking overlapping the requested interval. Carries that booking so the
+ * assistant can remind the customer instead of creating a duplicate.
+ */
+export class DuplicateBookingError extends AppError {
+  readonly existing: DuplicateBookingSummary;
+
+  constructor(existing: DuplicateBookingSummary) {
+    super('DUPLICATE_BOOKING', 'You already have a booking at this time');
+    this.name = 'DuplicateBookingError';
+    this.existing = existing;
+  }
+}
