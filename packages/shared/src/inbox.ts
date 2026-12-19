@@ -11,9 +11,26 @@ export const HANDOFF_REASONS = [
   'manual_takeover',
   'coexistence_phone_reply',
   'ai_escalation',
+  'human_reply_pause',
 ] as const;
 export const HandoffReasonSchema = z.enum(HANDOFF_REASONS);
 export type HandoffReason = z.infer<typeof HandoffReasonSchema>;
+
+/**
+ * How the AI is held back on a HUMAN conversation:
+ * `timed` = auto-pause after a human reply (resumes at `aiPausedUntil`),
+ * `permanent` = explicit takeover / escalation (resumes only via "Resume AI").
+ */
+export const AiPauseKindSchema = z.enum(['timed', 'permanent']);
+export type AiPauseKind = z.infer<typeof AiPauseKindSchema>;
+
+export const AI_RESUME_QUEUE = 'ai-resume';
+export const AiResumeJobPayloadSchema = z.object({
+  tenantId: z.uuid(),
+  conversationId: z.uuid(),
+  correlationId: z.string().min(1).max(200),
+});
+export type AiResumeJobPayload = z.infer<typeof AiResumeJobPayloadSchema>;
 
 export const INBOX_MAX_LIMIT = 50;
 export const INBOX_DEFAULT_LIMIT = 20;
@@ -43,6 +60,9 @@ export const InboxConversationSchema = z.object({
   mode: ConversationModeSchema,
   handoffReason: HandoffReasonSchema.nullable(),
   handoffAt: z.string().nullable(),
+  /** Timed pause end (ISO); null for AI mode and permanent handovers. */
+  aiPausedUntil: z.string().nullable(),
+  pauseKind: AiPauseKindSchema.nullable(),
   unreadCount: z.number().int().min(0),
   lastMessageAt: z.string(),
   lastCustomerMessageAt: z.string().nullable(),

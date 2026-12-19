@@ -5,6 +5,12 @@ export const META_INBOUND_QUEUE = 'meta-inbound';
 /** BullMQ queue of debounced (batched) omnichannel AI replies. */
 export const AI_REPLY_DEBOUNCE_QUEUE = 'ai-reply-debounce';
 
+/** Timed AI pause after a human reply (Live Inbox or phone/IG echo), in minutes. */
+export const HUMAN_REPLY_PAUSE_MIN_MINUTES = 30;
+export const HUMAN_REPLY_PAUSE_MAX_MINUTES = 60;
+export const HUMAN_REPLY_PAUSE_DEFAULT_MINUTES = 30;
+export const HUMAN_REPLY_PAUSE_PRESETS = [30, 45, 60] as const;
+
 /** Meta's customer-service window is 24h; freeform messages stay safely inside 23.5h. */
 export const META_FREEFORM_WINDOW_MS = 23.5 * 60 * 60 * 1000;
 /**

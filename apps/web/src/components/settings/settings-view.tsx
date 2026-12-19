@@ -11,7 +11,7 @@ import {
   TimezoneSchema,
   type Workspace,
 } from '@stratosfera/shared';
-import { Loader2Icon } from 'lucide-react';
+import { Loader2Icon, MailIcon } from 'lucide-react';
 import { useMemo } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { toast } from 'sonner';
@@ -36,6 +36,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
 import { useCanManage } from '@/hooks/use-session';
 import { useUpdateWorkspace, useWorkspace } from '@/hooks/use-workspace';
 import { errorMessage } from '@/lib/api-client';
@@ -46,6 +47,7 @@ const SettingsFormSchema = z.object({
   timezone: TimezoneSchema,
   currency: SupportedCurrencySchema,
   defaultLanguage: LanguageCodeSchema,
+  weeklyWinEnabled: z.boolean(),
 });
 type SettingsFormValues = z.infer<typeof SettingsFormSchema>;
 
@@ -58,6 +60,7 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
       timezone: workspace.timezone,
       currency: workspace.currency,
       defaultLanguage: workspace.defaultLanguage,
+      weeklyWinEnabled: workspace.weeklyWinEnabled,
     }),
     [workspace],
   );
@@ -170,6 +173,35 @@ function SettingsForm({ workspace, canManage }: { workspace: Workspace; canManag
                 )}
               />
             </FormField>
+          </div>
+          <div className="flex min-w-0 items-start justify-between gap-3 rounded-md border px-3 py-2">
+            <div className="flex min-w-0 gap-2">
+              <MailIcon
+                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <label htmlFor="ws-weekly-win" className="text-sm font-medium">
+                  {t.settings.weeklyWinLabel}
+                </label>
+                <p id="ws-weekly-win-hint" className="text-xs text-muted-foreground">
+                  {t.settings.weeklyWinHint}
+                </p>
+              </div>
+            </div>
+            <Controller
+              control={form.control}
+              name="weeklyWinEnabled"
+              render={({ field }) => (
+                <Switch
+                  id="ws-weekly-win"
+                  checked={field.value}
+                  onCheckedChange={field.onChange}
+                  disabled={readOnly}
+                  aria-describedby="ws-weekly-win-hint"
+                />
+              )}
+            />
           </div>
         </CardContent>
         <CardFooter className="mt-6 flex-col-reverse items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end">

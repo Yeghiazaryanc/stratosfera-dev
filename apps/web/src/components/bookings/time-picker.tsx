@@ -12,6 +12,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
+import { isApiError } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 import { cn } from '@/lib/utils';
@@ -115,7 +116,9 @@ export function TimePicker({
     if (availability.isError) {
       return (
         <div className="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
-          {t.bookings.slotsError}
+          {isApiError(availability.error) && availability.error.code === 'SERVICE_UNAVAILABLE'
+            ? t.bookings.slotsCalendarUnavailable
+            : t.bookings.slotsError}
           <Button
             type="button"
             variant="outline"

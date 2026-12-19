@@ -640,6 +640,10 @@ export const en = {
     debounceHint:
       'Wait this long after the last WhatsApp / Instagram message, then answer the whole burst at once (0–30 s).',
     debounceUnit: 'seconds',
+    humanPauseLabel: 'Pause AI after a team reply',
+    humanPauseHint:
+      'When your team answers from the Inbox or the WhatsApp Business app, the AI stays silent this long. Each new team reply restarts the timer.',
+    humanPauseOption: '{n} minutes',
     reviewLabel: 'Review Booster',
     reviewHint: 'Asks for a review 2 hours after a confirmed appointment ends.',
     reviewUrl: 'Review link',
@@ -767,6 +771,8 @@ export const en = {
     slotsEmpty: 'No free times on this day.',
     slotsClosed: 'Closed on this day.',
     slotsError: 'Could not check availability',
+    slotsCalendarUnavailable:
+      'Google Calendar is not responding, so free times cannot be verified. Try again in a moment.',
     pickSlot: 'Choose a time',
     stayQuote: '{nights} nights · {total}',
     stayUnavailable: 'No room is free for these dates.',
@@ -881,6 +887,9 @@ export const en = {
     defaultLanguage: 'Default language',
     saved: 'Workspace settings saved',
     managersOnly: 'Only owners and admins can change workspace settings.',
+    weeklyWinLabel: 'Weekly summary email',
+    weeklyWinHint:
+      'Every Friday at 20:00 owners and admins get the customers the AI brought this week and next week’s bookings.',
     loadError: 'Could not load workspace settings',
   },
   inbox: {
@@ -916,6 +925,14 @@ export const en = {
     reasonManual: 'Taken over by your team',
     reasonCoexistence: 'Answered from the WhatsApp Business app',
     reasonEscalation: 'The AI asked for a human',
+    reasonHumanReply: 'Paused after your reply',
+    pausedUntil: 'AI paused · resumes at {time}',
+    pausedResuming: 'AI resumes with the next message',
+    pausedMinutesLeft: '{n} min left',
+    handedOver: 'Handed over to your team',
+    resumeAi: 'Resume AI',
+    pausedListHint: 'Paused',
+    handedOverListHint: 'Human',
     takeOver: 'Take over',
     returnToAi: 'Return to AI',
     tookOver: 'You are handling this conversation now',
@@ -1085,6 +1102,17 @@ export const en = {
     sent: 'Thank you! Your feedback was sent to the Stratosfera team.',
     failed: 'Could not send your feedback',
     cancel: 'Cancel',
+  },
+  calendarBanner: {
+    expired: 'Google Calendar access expired.',
+    revoked: 'Google Calendar access was revoked.',
+    leadCapture:
+      'Until you reconnect, the AI does not book times — it collects requests for your team to confirm.',
+    askManager:
+      'Ask an owner or admin to reconnect it. Meanwhile the AI collects booking requests.',
+    reconnect: 'Reconnect',
+    reconnectError: 'Could not start reconnecting Google Calendar',
+    dismiss: 'Hide this notice',
   },
   billingBanner: {
     trialEndsIn: 'Your free trial ends in {days} days.',

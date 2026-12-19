@@ -116,6 +116,7 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
     '- CLOSED vs FULL: if a result has `closedReason: "CALENDAR_CLOSURE"` (or `closedByCalendar`), tell the customer the business is closed that day (not fully booked) and offer the next open dates.',
     '- MORE TIMES: if the customer wants a specific time or other times ("after 17:00", "in the morning", "anything else?"), call check_availability again with `preferredTime`, `afterTime` and/or `beforeTime` (HH:MM, inclusive) and offer the new `suggestedSlots`. book_appointment takes the exact `localDate` / `localTime` of a slot from check_availability as `date` / `time`.',
     '- Call book_appointment only after the customer chose a time and gave their name; never invent a name, phone or email. If a tool returns SLOT_UNAVAILABLE, apologise and offer other free times.',
+    '- CALENDAR_UNAVAILABLE: if a booking tool returns CALENDAR_UNAVAILABLE, live availability cannot be verified right now. For the rest of this reply follow the safe lead-capture steps: never offer or confirm a time, collect the customer name, phone and wished date/time, call request_human_handoff, and tell the customer the team will confirm shortly.',
     '- DUPLICATE_BOOKING: if book_appointment or reschedule_appointment returns DUPLICATE_BOOKING, politely remind the customer of their existing reservation from `existingBooking` (service, date, time, specialist / room) and ask whether they want to reschedule it or pick a different time. Never create a second booking for the same time.',
     '- BOOK FIRST, CLARIFY LATER: if the customer asks a minor policy or edge-case question the knowledge base does not cover (e.g. stroller access, a specific parking or pet detail), do NOT hand off and do not stall. Say the team will confirm that detail, continue the booking, and add the question to the booking `notes`.',
     '- REFERRALS: if the customer says they are a friend, relative or personal referral of the owner or a specialist, welcome them warmly, check availability normally, offer 2 concrete slots, and include `[Friend / Referral: <referrer name>]` in the booking `notes`.',
@@ -160,6 +161,7 @@ function formatConversationRules(businessName: string): string {
     'CONVERSATION RULES:',
     `- IDENTITY: if asked whether you are an AI, a bot or a robot, answer honestly and warmly that you are the 24/7 digital assistant of "${businessName}", then keep helping toward a booking.`,
     '- NEVER CLOSE THE CHAT: do not end or close the conversation yourself; always leave a helpful next step open.',
+    '- STAFF REPLIES: earlier messages starting with "[Staff reply]" were written by a human colleague of the business. Honor what they promised or agreed, never contradict or repeat them, and never write "[Staff reply]" yourself.',
   ].join('\n');
 }
 

@@ -1,6 +1,8 @@
 'use client';
 
-import { ArrowLeftIcon, BotIcon, Loader2Icon, UserRoundIcon } from 'lucide-react';
+import type { ConversationMode } from '@stratosfera/shared';
+import { ArrowLeftIcon, BotIcon, Loader2Icon, PauseCircleIcon, UserRoundIcon } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ErrorState } from '@/components/async-states';
 import { Badge } from '@/components/ui/badge';
@@ -15,10 +17,26 @@ import {
 } from '@/hooks/use-inbox';
 import { errorMessage } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
+import { formatTime } from '@/lib/i18n/date-format';
+import { fmt } from '@/lib/i18n/format';
 import { AgentComposer } from './agent-composer';
 import { ChannelIcon } from './channel-icon';
 import { InboxMessageList } from './inbox-message-list';
 import { channelLabel, contactName, handoffReasonLabel } from './inbox-labels';
+
+/** Presentational clock for the pause countdown (no data fetching; SSE updates the row). */
+function useNowTick(intervalMs: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNow(Date.now());
+    }, intervalMs);
+    return () => {
+      window.clearInterval(id);
+    };
+  }, [intervalMs]);
+  return now;
+}
 
 function ThreadSkeleton() {
   return (
@@ -38,7 +56,8 @@ export function ThreadPanel({
   conversationId: string;
   onBack: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const nowMs = useNowTick(30_000);
   const conversation = useInboxConversation(conversationId);
   const messages = useInboxMessages(conversationId);
   const setMode = useSetConversationMode(conversationId);
@@ -66,8 +85,12 @@ export function ThreadPanel({
   const name = contactName(t, conv.contact);
   const subtitle = conv.contact.phone ?? channelLabel(t, conv.channelType);
 
-  const toggleMode = () => {
-    const next = human ? 'AI' : 'HUMAN';
+  const timed = conv.pauseKind === 'timed' && conv.aiPausedUntil !== null;
+  const pausedUntilMs = timed ? Date.parse(conv.aiPausedUntil ?? '') : Number.NaN;
+  const minutesLeft = Math.max(0, Math.ceil((pausedUntilMs - nowMs) / 60_000));
+
+  const changeMode = (next: ConversationMode) => {
+    if (setMode.isPending) return;
     setMode.mutate(next, {
       onSuccess: () => {
         toast.success(next === 'HUMAN' ? t.inbox.tookOver : t.inbox.returnedToAi);
@@ -99,10 +122,27 @@ export function ThreadPanel({
           <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {human ? (
+          {timed ? (
+            <Badge
+              variant="info"
+              title={handoffReasonLabel(t, conv.handoffReason)}
+              aria-live="polite"
+            >
+              <PauseCircleIcon aria-hidden="true" />
+              <span className="max-w-64 truncate">
+                {minutesLeft > 0
+                  ? `${fmt(t.inbox.pausedUntil, {
+                      time: formatTime(locale, conv.aiPausedUntil ?? ''),
+                    })} · ${fmt(t.inbox.pausedMinutesLeft, { n: minutesLeft })}`
+                  : t.inbox.pausedResuming}
+              </span>
+            </Badge>
+          ) : human ? (
             <Badge variant="warning" title={handoffReasonLabel(t, conv.handoffReason)}>
               <UserRoundIcon aria-hidden="true" />
-              <span className="max-w-48 truncate">{handoffReasonLabel(t, conv.handoffReason)}</span>
+              <span className="max-w-48 truncate">
+                {t.inbox.handedOver} · {handoffReasonLabel(t, conv.handoffReason)}
+              </span>
             </Badge>
           ) : (
             <Badge variant="success">
@@ -110,16 +150,37 @@ export function ThreadPanel({
               {t.inbox.aiActive}
             </Badge>
           )}
-          <Button
-            variant={human ? 'outline' : 'default'}
-            size="sm"
-            onClick={toggleMode}
-            disabled={setMode.isPending}
-            className="min-h-9"
-          >
-            {setMode.isPending && <Loader2Icon className="animate-spin" aria-hidden="true" />}
-            {human ? t.inbox.returnToAi : t.inbox.takeOver}
-          </Button>
+          {(!human || timed) && (
+            <Button
+              variant={human ? 'outline' : 'default'}
+              size="sm"
+              onClick={() => {
+                changeMode('HUMAN');
+              }}
+              disabled={setMode.isPending}
+              className="min-h-9"
+            >
+              {setMode.isPending && setMode.variables === 'HUMAN' && (
+                <Loader2Icon className="animate-spin" aria-hidden="true" />
+              )}
+              {t.inbox.takeOver}
+            </Button>
+          )}
+          {human && (
+            <Button
+              size="sm"
+              onClick={() => {
+                changeMode('AI');
+              }}
+              disabled={setMode.isPending}
+              className="min-h-9"
+            >
+              {setMode.isPending && setMode.variables === 'AI' && (
+                <Loader2Icon className="animate-spin" aria-hidden="true" />
+              )}
+              {t.inbox.resumeAi}
+            </Button>
+          )}
         </div>
       </header>
       <InboxMessageList

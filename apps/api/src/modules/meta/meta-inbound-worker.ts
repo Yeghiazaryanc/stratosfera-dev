@@ -24,6 +24,12 @@ import type { TokenCipher } from '../../lib/token-crypto';
 import { MEDIA_EXT_BY_MIME, sniffMediaType } from '../ai/media-sniff';
 import { buildMediaKey } from '../conversation/ai-turn-engine';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
+import { onHumanReply } from '../inbox/ai-pause';
+import {
+  type AiResumeScheduler,
+  resumeExpiredPause,
+  scheduleAiResumeSafely,
+} from '../inbox/ai-resume-queue';
 import type { InboxEventPublisher } from '../inbox/inbox-events';
 import { ensureAiConfig, toAiConfigDto } from '../shared/dto';
 import { writeAudit } from '../shared/audit';
@@ -48,6 +54,8 @@ export interface MetaInboundDeps {
   aiReplies: AiReplyScheduler;
   engagement?: Pick<EngagementScheduler, 'cancelFollowUp'>;
   publisher: InboxEventPublisher;
+  /** Timed AI pause auto-resume after an owner echo (best-effort). */
+  aiResume?: AiResumeScheduler;
   logger: Logger;
   now?: () => Date;
 }
@@ -118,9 +126,19 @@ const MAX_INGEST_CLOCK_SKEW_MS = 2_000;
 const openConversationSelect = {
   id: true,
   mode: true,
+  aiPausedUntil: true,
+  humanTakeoverAt: true,
   lastMessageAt: true,
   lastCustomerMessageAt: true,
 } as const;
+
+async function lockAndReadConversation(tx: Tx, conversationId: string) {
+  await tx.$queryRaw`SELECT id FROM conversations WHERE id = ${conversationId}::uuid FOR UPDATE`;
+  return tx.conversation.findUniqueOrThrow({
+    where: { id: conversationId },
+    select: openConversationSelect,
+  });
+}
 
 async function findOpenConversation(tx: Tx, contactId: string) {
   return tx.conversation.findFirst({
@@ -231,6 +249,8 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
       messageId: string;
       mode: 'AI' | 'HUMAN';
       debounceSeconds: number;
+      /** A timed pause had expired and was resumed by this message (lazy fallback). */
+      lazyResumed: boolean;
     } | null;
     try {
       stored = await withTenantContext(tenantId, async (tx) => {
@@ -263,6 +283,22 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
             },
             select: openConversationSelect,
           }));
+        // Lazy fallback: a missed / delayed resume job never leaves the AI paused.
+        const lazyResumed =
+          conversation.mode === 'HUMAN' &&
+          conversation.aiPausedUntil !== null &&
+          (await resumeExpiredPause(tx, conversation.id));
+        if (lazyResumed) {
+          await writeAudit(tx, {
+            tenantId,
+            actorUserId: null,
+            action: 'conversation.resumed.auto',
+            resourceType: 'conversation',
+            resourceId: conversation.id,
+            metadata: { trigger: 'inbound_message' },
+            correlationId,
+          });
+        }
         const message = await tx.message.create({
           data: {
             tenantId,
@@ -297,8 +333,9 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
         return {
           conversationId: conversation.id,
           messageId: message.id,
-          mode: conversation.mode,
+          mode: lazyResumed ? 'AI' : conversation.mode,
           debounceSeconds: config.messageDebounceSeconds,
+          lazyResumed,
         };
       });
     } catch (err: unknown) {
@@ -315,6 +352,9 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
     }
 
     await deps.publisher.publish(tenantId, 'message.created', stored.conversationId);
+    if (stored.lazyResumed) {
+      await deps.publisher.publish(tenantId, 'conversation.updated', stored.conversationId);
+    }
     if (stored.mode !== 'AI') {
       // Human handoff: the AI stays silent.
       return {
@@ -351,92 +391,111 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
     receivedAt: Date,
   ): Promise<MetaInboundOutcome> {
     const { tenantId } = resolved;
-    let outcome: MetaInboundOutcome;
+    // The echo's handoff plus the timed-pause end to schedule after commit.
+    let outcome: MetaInboundOutcome & { pausedUntil?: Date | null };
     try {
-      outcome = await withTenantContext(tenantId, async (tx): Promise<MetaInboundOutcome> => {
-        await lockContact(tx, tenantId, event.channelType, event.recipientId);
-        // Ours: the text id, or the id of a voice note sent alongside an AI reply.
-        const own = await tx.message.findFirst({
-          where: {
-            OR: [
-              { externalMessageId: event.externalMessageId },
-              {
-                mediaMetadata: {
-                  path: ['audioExternalMessageId'],
-                  equals: event.externalMessageId,
+      outcome = await withTenantContext(
+        tenantId,
+        async (tx): Promise<MetaInboundOutcome & { pausedUntil?: Date | null }> => {
+          await lockContact(tx, tenantId, event.channelType, event.recipientId);
+          // Ours: the text id, or the id of a voice note sent alongside an AI reply.
+          const own = await tx.message.findFirst({
+            where: {
+              OR: [
+                { externalMessageId: event.externalMessageId },
+                {
+                  mediaMetadata: {
+                    path: ['audioExternalMessageId'],
+                    equals: event.externalMessageId,
+                  },
                 },
-              },
-            ],
-          },
-          select: { id: true },
-        });
-        if (own !== null) return { status: 'skipped', reason: 'own_echo' };
+              ],
+            },
+            select: { id: true },
+          });
+          if (own !== null) return { status: 'skipped', reason: 'own_echo' };
 
-        const at = now();
-        const contact = await upsertContact(tx, {
-          tenantId,
-          channelType: event.channelType,
-          externalUserId: event.recipientId,
-          profileName: null,
-        });
-        const existing = await findOpenConversation(tx, contact.id);
-        const conversation =
-          existing ??
-          (await tx.conversation.create({
+          const at = now();
+          const contact = await upsertContact(tx, {
+            tenantId,
+            channelType: event.channelType,
+            externalUserId: event.recipientId,
+            profileName: null,
+          });
+          const found = await findOpenConversation(tx, contact.id);
+          // Row lock + fresh read: serializes with Live Inbox replies / takeovers.
+          const existing = found === null ? null : await lockAndReadConversation(tx, found.id);
+          const config = await ensureAiConfig(tx, tenantId);
+          const transition = onHumanReply(existing ?? { mode: 'AI', aiPausedUntil: null }, {
+            now: at,
+            minutes: config.humanReplyPauseMinutes,
+            source: 'coexistence_echo',
+            takeoverAt: existing?.humanTakeoverAt ?? null,
+          });
+          const pausedUntil = transition.kind === 'unchanged' ? null : transition.until;
+          const conversation =
+            existing ??
+            (await tx.conversation.create({
+              data: {
+                tenantId,
+                contactId: contact.id,
+                channelConnectionId: resolved.connectionId,
+                isSandbox: false,
+                ...(transition.kind === 'unchanged'
+                  ? {
+                      mode: 'HUMAN',
+                      handoffReason: COEXISTENCE_HANDOFF_REASON,
+                      humanTakeoverAt: at,
+                    }
+                  : transition.update),
+              },
+              select: openConversationSelect,
+            }));
+          const message = await tx.message.create({
             data: {
               tenantId,
-              contactId: contact.id,
-              channelConnectionId: resolved.connectionId,
-              isSandbox: false,
-              mode: 'HUMAN',
-              handoffReason: COEXISTENCE_HANDOFF_REASON,
-              humanTakeoverAt: at,
+              conversationId: conversation.id,
+              senderType: 'AGENT',
+              contentType: 'TEXT',
+              body: event.text,
+              externalMessageId: event.externalMessageId,
+              deliveryStatus: 'SENT',
+              correlationId,
+              createdAt: receivedAt,
             },
-            select: openConversationSelect,
-          }));
-        const message = await tx.message.create({
-          data: {
-            tenantId,
-            conversationId: conversation.id,
-            senderType: 'AGENT',
-            contentType: 'TEXT',
-            body: event.text,
-            externalMessageId: event.externalMessageId,
-            deliveryStatus: 'SENT',
-            correlationId,
-            createdAt: receivedAt,
-          },
-          select: { id: true, createdAt: true },
-        });
-        const transitioned = existing === null || existing.mode === 'AI';
-        await tx.conversation.update({
-          where: { id: conversation.id },
-          data: {
-            unreadCount: 0,
-            // Re-linked / reconnected number: route future AI replies through it.
-            channelConnectionId: resolved.connectionId,
-            lastMessageAt: latest(conversation.lastMessageAt, message.createdAt),
-            ...(existing !== null &&
-              existing.mode === 'AI' && {
-                mode: 'HUMAN',
-                handoffReason: COEXISTENCE_HANDOFF_REASON,
-                humanTakeoverAt: at,
-              }),
-          },
-        });
-        if (transitioned) {
-          await writeAudit(tx, {
-            tenantId,
-            actorUserId: null,
-            action: 'conversation.handoff.coexistence',
-            resourceType: 'conversation',
-            resourceId: conversation.id,
-            metadata: { channel: event.channelType, newConversation: existing === null },
-            correlationId,
+            select: { id: true, createdAt: true },
           });
-        }
-        return { status: 'handoff', conversationId: conversation.id, messageId: message.id };
-      });
+          const transitioned = existing === null || existing.mode === 'AI';
+          await tx.conversation.update({
+            where: { id: conversation.id },
+            data: {
+              unreadCount: 0,
+              // Re-linked / reconnected number: route future AI replies through it.
+              channelConnectionId: resolved.connectionId,
+              lastMessageAt: latest(conversation.lastMessageAt, message.createdAt),
+              // Start / extend a timed pause; a permanent handover stays permanent.
+              ...(existing !== null && transition.kind !== 'unchanged' && transition.update),
+            },
+          });
+          if (transitioned) {
+            await writeAudit(tx, {
+              tenantId,
+              actorUserId: null,
+              action: 'conversation.handoff.coexistence',
+              resourceType: 'conversation',
+              resourceId: conversation.id,
+              metadata: { channel: event.channelType, newConversation: existing === null },
+              correlationId,
+            });
+          }
+          return {
+            status: 'handoff',
+            conversationId: conversation.id,
+            messageId: message.id,
+            pausedUntil,
+          };
+        },
+      );
     } catch (err: unknown) {
       if (isUniqueViolationOnModel(err, 'Message')) {
         return { status: 'skipped', reason: 'own_echo' };
@@ -444,15 +503,24 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
       throw err;
     }
     if (outcome.status !== 'handoff') return outcome;
+    const { pausedUntil: echoPausedUntil = null, ...handoff } = outcome;
 
     // After commit: silence pending AI work for this conversation.
     await deps.debounce.cancel(tenantId, outcome.conversationId);
     if (deps.engagement !== undefined) {
       await deps.engagement.cancelFollowUp(outcome.conversationId);
     }
+    if (echoPausedUntil !== null) {
+      await scheduleAiResumeSafely(
+        deps.aiResume,
+        logger,
+        { tenantId, conversationId: outcome.conversationId, correlationId },
+        echoPausedUntil,
+      );
+    }
     await deps.publisher.publish(tenantId, 'message.created', outcome.conversationId);
     await deps.publisher.publish(tenantId, 'conversation.updated', outcome.conversationId);
-    return outcome;
+    return handoff;
   }
 
   return {

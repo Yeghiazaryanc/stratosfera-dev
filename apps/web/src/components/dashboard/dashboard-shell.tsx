@@ -25,6 +25,7 @@ import { usePathname } from 'next/navigation';
 import { type ReactNode, useRef, useState } from 'react';
 import { ErrorState } from '@/components/async-states';
 import { BillingBanner } from '@/components/billing/billing-banner';
+import { CalendarAuthBanner } from '@/components/calendar/calendar-auth-banner';
 import { FeedbackDialog } from '@/components/feedback/feedback-dialog';
 import { BrandLogo, BrandMark } from '@/components/brand/brand-mark';
 import { LocaleSwitcher } from '@/components/i18n/locale-switcher';
@@ -382,6 +383,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         </header>
 
         <BillingBanner />
+        <CalendarAuthBanner />
 
         <main
           className={cn(

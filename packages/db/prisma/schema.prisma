@@ -150,15 +150,17 @@ enum WebhookStatus {
 // ==========================================
 
 model Tenant {
-  id              String       @id @default(uuid()) @db.Uuid
-  name            String
-  slug            String       @unique
-  timezone        String       @default("Asia/Yerevan")
-  defaultLanguage String       @default("hy")
-  currency        String       @default("AMD")
-  status          TenantStatus @default(TRIAL)
-  createdAt       DateTime     @default(now()) @map("created_at")
-  updatedAt       DateTime     @updatedAt @map("updated_at")
+  id               String       @id @default(uuid()) @db.Uuid
+  name             String
+  slug             String       @unique
+  timezone         String       @default("Asia/Yerevan")
+  defaultLanguage  String       @default("hy")
+  currency         String       @default("AMD")
+  status           TenantStatus @default(TRIAL)
+  /// Weekly Win email opt-out (Friday 20:00 local summary).
+  weeklyWinEnabled Boolean      @default(true) @map("weekly_win_enabled")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
 
   members            TenantMember[]
   channelConnections ChannelConnection[]
@@ -175,6 +177,7 @@ model Tenant {
   aiUsageLogs        AiUsageLog[]
   webhookEvents      WebhookEvent[]
   auditLogs          AuditLog[]
+  weeklyWinEmails    WeeklyWinEmail[]
   subscription       Subscription?
 
   @@map("tenants")
@@ -257,19 +260,23 @@ model PasswordResetToken {
 // ==========================================
 
 model ChannelConnection {
-  id                   String           @id @default(uuid()) @db.Uuid
-  tenantId             String           @map("tenant_id") @db.Uuid
-  type                 ChannelType
-  status               ConnectionStatus @default(DISCONNECTED)
-  externalAccountId    String           @map("external_account_id")
-  displayName          String?          @map("display_name")
+  id                    String           @id @default(uuid()) @db.Uuid
+  tenantId              String           @map("tenant_id") @db.Uuid
+  type                  ChannelType
+  status                ConnectionStatus @default(DISCONNECTED)
+  externalAccountId     String           @map("external_account_id")
+  displayName           String?          @map("display_name")
   // AES-256-GCM encrypted JSON blob (access_token, refresh_token, etc.)
-  encryptedCredentials String?          @map("encrypted_credentials")
-  encryptionKeyVersion Int              @default(1) @map("encryption_key_version")
-  metadata             Json             @default("{}")
-  lastSyncedAt         DateTime?        @map("last_synced_at")
-  createdAt            DateTime         @default(now()) @map("created_at")
-  updatedAt            DateTime         @updatedAt @map("updated_at")
+  encryptedCredentials  String?          @map("encrypted_credentials")
+  encryptionKeyVersion  Int              @default(1) @map("encryption_key_version")
+  metadata              Json             @default("{}")
+  lastSyncedAt          DateTime?        @map("last_synced_at")
+  /// Once-per-incident claim for the "calendar disconnected" alert (cleared on reconnect).
+  disconnectAlertSentAt DateTime?        @map("disconnect_alert_sent_at") @db.Timestamptz(3)
+  /// When the current auth incident (TOKEN_EXPIRED / REVOKED) started.
+  authFailedAt          DateTime?        @map("auth_failed_at") @db.Timestamptz(3)
+  createdAt             DateTime         @default(now()) @map("created_at")
+  updatedAt             DateTime         @updatedAt @map("updated_at")
 
   tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   conversations Conversation[]
@@ -317,6 +324,8 @@ model AiConfig {
   bookingWebhookSecretEnc String?     @map("booking_webhook_secret_enc")
   // Sprint 3A: burst debounce window for omnichannel AI replies (CHECK 0..30 in migration 0006)
   messageDebounceSeconds  Int         @default(12) @map("message_debounce_seconds")
+  // Phase 2.5 Wave 2: timed AI pause after a human reply (CHECK 30..60 in migration 0010)
+  humanReplyPauseMinutes  Int         @default(30) @map("human_reply_pause_minutes")
   updatedAt               DateTime    @updatedAt @map("updated_at")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -409,6 +418,8 @@ model Conversation {
   humanTakeoverAt       DateTime?          @map("human_takeover_at") @db.Timestamptz(3)
   // 'manual_takeover' | 'coexistence_phone_reply' | 'ai_escalation'
   handoffReason         String?            @map("handoff_reason")
+  // Timed auto-pause end (mode HUMAN + null = permanent handover); CHECK in migration 0010
+  aiPausedUntil         DateTime?          @map("ai_paused_until") @db.Timestamptz(3)
   // Meta 24h customer-service window
   lastCustomerMessageAt DateTime?          @map("last_customer_message_at") @db.Timestamptz(3)
   lastMessageAt         DateTime           @default(now()) @map("last_message_at")
@@ -686,4 +697,22 @@ model BillingWebhookEvent {
   receivedAt DateTime @default(now()) @map("received_at") @db.Timestamptz(3)
 
   @@map("billing_webhook_events")
+}
+
+/// Weekly Win idempotency ledger: one email per (tenant, ISO week). RLS in migration 0010.
+model WeeklyWinEmail {
+  tenantId          String    @map("tenant_id") @db.Uuid
+  isoWeek           String    @map("iso_week")
+  /// 'SENDING' | 'SENT' (CHECK in migration 0010)
+  status            String
+  claimedAt         DateTime  @default(now()) @map("claimed_at") @db.Timestamptz(3)
+  sentAt            DateTime? @map("sent_at") @db.Timestamptz(3)
+  providerMessageId String?   @map("provider_message_id")
+  aiCustomers       Int?      @map("ai_customers")
+  upcomingBookings  Int?      @map("upcoming_bookings")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, isoWeek])
+  @@map("weekly_win_emails")
 }

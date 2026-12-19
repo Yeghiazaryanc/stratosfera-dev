@@ -8,6 +8,11 @@ export interface EmailMessage {
   subject: string;
   text: string;
   html?: string;
+  /**
+   * Resend `Idempotency-Key` (≤256 chars, 24h window). Must be unique PER REQUEST:
+   * per-recipient sends need a per-recipient key, or Resend replays the first one.
+   */
+  idempotencyKey?: string;
 }
 
 export interface EmailSendResult {
@@ -82,6 +87,9 @@ export class ResendEmailProvider implements EmailProvider {
         headers: {
           Authorization: `Bearer ${this.options.apiKey}`,
           'Content-Type': 'application/json',
+          ...(message.idempotencyKey !== undefined && {
+            'Idempotency-Key': message.idempotencyKey,
+          }),
         },
         body: JSON.stringify({
           from: this.options.from,
@@ -125,6 +133,8 @@ export class MockEmailProvider implements EmailProvider {
   readonly mode = 'mock' as const;
   readonly deliveries: CapturedEmail[] = [];
   private failuresLeft = 0;
+  /** Mirrors Resend: a repeated idempotency key replays the first result. */
+  private readonly idempotent = new Map<string, string>();
 
   constructor(
     private readonly logger?: Logger,
@@ -141,7 +151,12 @@ export class MockEmailProvider implements EmailProvider {
       this.failuresLeft -= 1;
       return Promise.reject(new EmailDeliveryError('UPSTREAM_ERROR', 503));
     }
+    if (message.idempotencyKey !== undefined) {
+      const replayed = this.idempotent.get(message.idempotencyKey);
+      if (replayed !== undefined) return Promise.resolve({ id: replayed });
+    }
     const id = `mock-${randomUUID()}`;
+    if (message.idempotencyKey !== undefined) this.idempotent.set(message.idempotencyKey, id);
     this.deliveries.push({ ...message, id });
     if (this.deliveries.length > this.maxCaptured) this.deliveries.shift();
     this.logger?.info({ provider: 'mock', emailId: id }, 'email captured (mock provider)');

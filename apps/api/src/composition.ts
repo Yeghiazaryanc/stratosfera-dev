@@ -37,6 +37,9 @@ export function createBookingDomain(deps: BookingDomainDeps) {
     cipher: deps.cipher,
     logger,
     now,
+    // Once-per-incident "calendar disconnected" alert to OWNER / ADMIN.
+    emailProvider: deps.emailProvider,
+    webOrigin: deps.webOrigin,
   });
   const availabilityService = createAvailabilityService({ calendarService, logger, now });
   const bookingService = createBookingService({

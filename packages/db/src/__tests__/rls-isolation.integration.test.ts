@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveChannelConnectionTenant } from '../channel-resolver';
 import { resolveSubscriptionTenantByPaddle } from '../subscription-resolver';
+import { listWeeklyWinCandidates } from '../weekly-win-resolver';
 import { disconnectPrisma, prisma } from '../client';
 import { isUniqueViolationOnModel } from '../errors';
 import { runInDbContext, withTenantContext } from '../tenant-context';
@@ -419,6 +420,48 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
       prisma.billingWebhookEvent.create({ data: { eventId, eventType: 'subscription.updated' } }),
     ).rejects.toMatchObject({ code: 'P2002' });
     await expect(prisma.billingWebhookEvent.delete({ where: { eventId } })).rejects.toThrow();
+  });
+
+  it('12. weekly_win_emails has FORCE RLS; list_weekly_win_candidates exposes only id + timezone of opted-in tenants', async () => {
+    const [flags] = await prisma.$queryRaw<{ rls: boolean; force: boolean }[]>`
+      SELECT relrowsecurity AS rls, relforcerowsecurity AS force
+      FROM pg_class WHERE relname = 'weekly_win_emails'`;
+    expect(flags).toEqual({ rls: true, force: true });
+
+    await withTenantContext(tenantA.id, (tx) =>
+      tx.weeklyWinEmail.create({
+        data: { tenantId: tenantA.id, isoWeek: '2026-W51', status: 'SENT' },
+      }),
+    );
+    expect(await prisma.weeklyWinEmail.count()).toBe(0);
+    const seenByB = await withTenantContext(tenantB.id, (tx) => tx.weeklyWinEmail.findMany());
+    expect(seenByB).toHaveLength(0);
+    const forged = withTenantContext(tenantB.id, (tx) =>
+      tx.weeklyWinEmail.create({
+        data: { tenantId: tenantA.id, isoWeek: '2026-W52', status: 'SENT' },
+      }),
+    );
+    await expect(forged).rejects.toThrow();
+    await expect(
+      withTenantContext(
+        tenantA.id,
+        (tx) =>
+          tx.$executeRaw`INSERT INTO weekly_win_emails (tenant_id, iso_week, status)
+                       VALUES (${tenantA.id}::uuid, '2026-W53', 'BOGUS')`,
+      ),
+    ).rejects.toThrow();
+
+    const [raw] = await prisma.$queryRaw<Record<string, unknown>[]>`
+      SELECT * FROM list_weekly_win_candidates() LIMIT 1`;
+    expect(Object.keys(raw ?? {}).sort()).toEqual(['tenant_id', 'timezone']);
+    const before = (await listWeeklyWinCandidates()).map((c) => c.tenantId);
+    expect(before).toEqual(expect.arrayContaining([tenantA.id, tenantB.id]));
+    await withTenantContext(tenantB.id, (tx) =>
+      tx.tenant.update({ where: { id: tenantB.id }, data: { weeklyWinEnabled: false } }),
+    );
+    const after = (await listWeeklyWinCandidates()).map((c) => c.tenantId);
+    expect(after).toContain(tenantA.id);
+    expect(after).not.toContain(tenantB.id);
   });
 
   it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {

@@ -2,6 +2,7 @@ import { type Prisma, withTenantContext } from '@stratosfera/db';
 import {
   AppError,
   type ConversationMode,
+  HUMAN_REPLY_PAUSE_DEFAULT_MINUTES,
   HandoffReasonSchema,
   type InboxConversation,
   InboxConversationSchema,
@@ -25,6 +26,12 @@ import { loadActiveMetaConnection } from '../meta/meta-credentials';
 import { META_HTTP_TIMEOUT_MS, type MetaProvider, MetaProviderError } from '../meta/meta-provider';
 import { writeAudit } from '../shared/audit';
 import { toMessageDto } from '../shared/dto';
+import { onHumanReply, onPermanentHandover, onResume, pauseKindOf } from './ai-pause';
+import {
+  type AiResumeScheduler,
+  cancelAiResumeSafely,
+  scheduleAiResumeSafely,
+} from './ai-resume-queue';
 import type { InboxEventPublisher } from './inbox-events';
 
 type Tx = Prisma.TransactionClient;
@@ -46,6 +53,8 @@ export interface InboxServiceDeps {
   debounce: DebounceStore;
   engagement?: Pick<EngagementScheduler, 'cancelFollowUp'>;
   publisher: InboxEventPublisher;
+  /** Timed AI pause auto-resume (absent → only the lazy inbound fallback resumes). */
+  aiResume?: AiResumeScheduler;
   logger: Logger;
   now: () => Date;
 }
@@ -55,6 +64,7 @@ const conversationSelect = {
   mode: true,
   handoffReason: true,
   humanTakeoverAt: true,
+  aiPausedUntil: true,
   unreadCount: true,
   lastMessageAt: true,
   lastCustomerMessageAt: true,
@@ -104,6 +114,11 @@ export function inboxMediaUrl(messageId: string): string {
   return `/api/v1/inbox/media/${messageId}`;
 }
 
+/** Row lock: serializes pause / takeover / resume writers of one conversation. */
+async function lockConversation(tx: Tx, id: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM conversations WHERE id = ${id}::uuid FOR UPDATE`;
+}
+
 async function findInboxConversation(tx: Tx, id: string) {
   const row = await tx.conversation.findFirst({
     where: { id, ...INBOX_SCOPE },
@@ -124,6 +139,8 @@ export function createInboxService(deps: InboxServiceDeps) {
       mode: row.mode,
       handoffReason: row.mode === 'HUMAN' && reason.success ? reason.data : null,
       handoffAt: row.mode === 'HUMAN' ? (row.humanTakeoverAt?.toISOString() ?? null) : null,
+      aiPausedUntil: row.mode === 'HUMAN' ? (row.aiPausedUntil?.toISOString() ?? null) : null,
+      pauseKind: pauseKindOf(row),
       unreadCount: row.unreadCount,
       lastMessageAt: row.lastMessageAt.toISOString(),
       lastCustomerMessageAt: row.lastCustomerMessageAt?.toISOString() ?? null,
@@ -271,14 +288,15 @@ export function createInboxService(deps: InboxServiceDeps) {
       correlationId: string,
     ): Promise<InboxConversation> {
       const row = await withTenantContext(actor.tenantId, async (tx) => {
+        await lockConversation(tx, conversationId);
         const conv = await findInboxConversation(tx, conversationId);
-        if (conv.mode !== mode) {
+        // A takeover on a timed pause is an upgrade to permanent (same mode, new state).
+        const upgrade = mode === 'HUMAN' && conv.mode === 'HUMAN' && conv.aiPausedUntil !== null;
+        if (conv.mode !== mode || upgrade) {
           await tx.conversation.update({
             where: { id: conversationId },
             data:
-              mode === 'HUMAN'
-                ? { mode, handoffReason: MANUAL_TAKEOVER_REASON, humanTakeoverAt: now() }
-                : { mode, handoffReason: null, humanTakeoverAt: null },
+              mode === 'HUMAN' ? onPermanentHandover(MANUAL_TAKEOVER_REASON, now()) : onResume(),
           });
           await writeAudit(tx, {
             tenantId: actor.tenantId,
@@ -287,13 +305,23 @@ export function createInboxService(deps: InboxServiceDeps) {
               mode === 'HUMAN' ? 'conversation.handoff.manual' : 'conversation.returned_to_ai',
             resourceType: 'conversation',
             resourceId: conversationId,
-            metadata: { from: conv.mode, to: mode },
+            metadata: {
+              from: conv.mode,
+              to: mode,
+              ...(upgrade && { upgradedFrom: 'timed_pause' }),
+            },
             correlationId,
           });
         }
         return findInboxConversation(tx, conversationId);
       });
       if (mode === 'HUMAN') await silenceAi(actor.tenantId, conversationId);
+      // Both a permanent takeover and a manual resume end any timed pause.
+      await cancelAiResumeSafely(deps.aiResume, logger, {
+        tenantId: actor.tenantId,
+        conversationId,
+        correlationId,
+      });
       await deps.publisher.publish(actor.tenantId, 'conversation.updated', conversationId);
       return toConversationDto(row);
     },
@@ -376,10 +404,16 @@ export function createInboxService(deps: InboxServiceDeps) {
         throw err;
       }
 
-      const { message, conversation, tookOver } = await withTenantContext(
+      const { message, conversation, tookOver, pausedUntil } = await withTenantContext(
         actor.tenantId,
         async (tx) => {
+          // Serializes concurrent replies / takeovers on this conversation.
+          await lockConversation(tx, conversationId);
           const conv = await findInboxConversation(tx, conversationId);
+          const config = await tx.aiConfig.findUnique({
+            where: { tenantId: actor.tenantId },
+            select: { humanReplyPauseMinutes: true },
+          });
           const created = await tx.message.create({
             data: {
               tenantId: actor.tenantId,
@@ -394,38 +428,56 @@ export function createInboxService(deps: InboxServiceDeps) {
             },
             include: { senderUser: { select: { fullName: true } } },
           });
-          const takeover = conv.mode === 'AI';
+          const transition = onHumanReply(conv, {
+            now: now(),
+            minutes: config?.humanReplyPauseMinutes ?? HUMAN_REPLY_PAUSE_DEFAULT_MINUTES,
+            source: 'inbox_reply',
+            takeoverAt: conv.humanTakeoverAt,
+          });
           await tx.conversation.update({
             where: { id: conversationId },
             data: {
               unreadCount: 0,
               lastMessageAt: created.createdAt,
-              ...(takeover && {
-                mode: 'HUMAN',
-                handoffReason: MANUAL_TAKEOVER_REASON,
-                humanTakeoverAt: now(),
-              }),
+              ...(transition.kind !== 'unchanged' && transition.update),
             },
           });
-          if (takeover) {
+          if (transition.kind !== 'unchanged') {
             await writeAudit(tx, {
               tenantId: actor.tenantId,
               actorUserId: actor.userId,
-              action: 'conversation.handoff.manual',
+              action:
+                transition.kind === 'paused'
+                  ? 'conversation.paused.human_reply'
+                  : 'conversation.pause_extended.human_reply',
               resourceType: 'conversation',
               resourceId: conversationId,
-              metadata: { from: 'AI', to: 'HUMAN', trigger: 'agent_reply' },
+              metadata: {
+                from: conv.mode,
+                to: 'HUMAN',
+                trigger: 'agent_reply',
+                until: transition.until.toISOString(),
+              },
               correlationId,
             });
           }
           return {
             message: created,
             conversation: await findInboxConversation(tx, conversationId),
-            tookOver: takeover,
+            tookOver: transition.kind === 'paused' && conv.mode === 'AI',
+            pausedUntil: transition.kind === 'unchanged' ? null : transition.until,
           };
         },
       );
       if (tookOver) await silenceAi(actor.tenantId, conversationId);
+      if (pausedUntil !== null) {
+        await scheduleAiResumeSafely(
+          deps.aiResume,
+          logger,
+          { tenantId: actor.tenantId, conversationId, correlationId },
+          pausedUntil,
+        );
+      }
       await deps.publisher.publish(actor.tenantId, 'message.created', conversationId);
       await deps.publisher.publish(actor.tenantId, 'conversation.updated', conversationId);
       return { message: toInboxMessage(message), conversation: toConversationDto(conversation) };

@@ -30,6 +30,9 @@ export function createWorkspaceRouter(authenticate: RequestHandler): Router {
           ...(patch.timezone !== undefined && { timezone: patch.timezone }),
           ...(patch.currency !== undefined && { currency: patch.currency }),
           ...(patch.defaultLanguage !== undefined && { defaultLanguage: patch.defaultLanguage }),
+          ...(patch.weeklyWinEnabled !== undefined && {
+            weeklyWinEnabled: patch.weeklyWinEnabled,
+          }),
         },
       });
       await writeAudit(tx, {

@@ -19,6 +19,8 @@ export const GoogleCalendarStatusSchema = z.object({
   calendarId: z.string().nullable(),
   calendarsCount: z.number().int(),
   lastSyncAt: z.string().nullable(),
+  /** Start of the current auth incident (TOKEN_EXPIRED / REVOKED), else null. */
+  authFailedAt: z.string().nullable(),
 });
 export type GoogleCalendarStatus = z.infer<typeof GoogleCalendarStatusSchema>;
 

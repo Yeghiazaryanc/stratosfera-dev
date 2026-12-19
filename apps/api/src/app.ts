@@ -15,6 +15,7 @@ import type { EmbeddingProvider } from './modules/ai/embedding-provider';
 import type { LlmProvider } from './modules/ai/llm-provider';
 import type { MediaPreprocessor } from './modules/ai/media-preprocessor';
 import type { MediaProvider } from './modules/ai/media-provider';
+import { resyncAfterReconnect } from './modules/bookings/calendar-resync';
 import type { CalendarSyncScheduler } from './modules/bookings/calendar-sync-queue';
 import type { EngagementScheduler } from './modules/engagement/engagement-queue';
 import { createOnboardingRouter } from './modules/onboarding/onboarding.routes';
@@ -53,6 +54,7 @@ import { createChannelsRouter } from './modules/channels/channels.routes';
 import { createChannelsService } from './modules/channels/channels.service';
 import type { InboxEventPublisher } from './modules/inbox/inbox-events';
 import { createInboxRouter } from './modules/inbox/inbox.routes';
+import type { AiResumeScheduler } from './modules/inbox/ai-resume-queue';
 import { createInboxService } from './modules/inbox/inbox.service';
 import type { SseBroker } from './modules/inbox/sse-broker';
 import type { DebounceStore } from './modules/meta/debounce-store';
@@ -99,6 +101,8 @@ export interface AppDeps {
   oauthStateStore: OAuthStateStore;
   reminderScheduler: ReminderScheduler;
   calendarSyncScheduler?: CalendarSyncScheduler;
+  /** Timed AI pause auto-resume producer (absent → lazy inbound fallback only). */
+  aiResumeScheduler?: AiResumeScheduler;
   /** Smart Follow-Up + Review Booster producer. */
   engagementScheduler: EngagementScheduler;
   /** Outbound booking webhooks producer (Zapier / Make). */
@@ -252,6 +256,7 @@ export function createApp(deps: AppDeps): Express {
     debounce: deps.debounceStore,
     engagement: deps.engagementScheduler,
     publisher: deps.inboxPublisher,
+    ...(deps.aiResumeScheduler !== undefined && { aiResume: deps.aiResumeScheduler }),
     logger,
     now,
   });
@@ -372,6 +377,16 @@ export function createApp(deps: AppDeps): Express {
       stateStore: deps.oauthStateStore,
       webOrigin: deps.webOrigin,
       logger,
+      ...(deps.calendarSyncScheduler !== undefined && {
+        onReconnected: async (tenantId: string, correlationId: string) => {
+          if (deps.calendarSyncScheduler === undefined) return;
+          await resyncAfterReconnect(
+            { calendarSync: deps.calendarSyncScheduler, logger, now },
+            tenantId,
+            correlationId,
+          );
+        },
+      }),
     }),
   );
   v1.use(

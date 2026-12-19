@@ -2,7 +2,12 @@ import { z } from 'zod';
 import { BookingModeSchema } from './bookings';
 import { BusinessHoursSchema, TimeOfDaySchema } from './business-hours';
 import { AiLanguageSchema, nonEmptyPatch } from './common';
-import { MESSAGE_DEBOUNCE_MAX_SECONDS, MESSAGE_DEBOUNCE_MIN_SECONDS } from './meta';
+import {
+  HUMAN_REPLY_PAUSE_MAX_MINUTES,
+  HUMAN_REPLY_PAUSE_MIN_MINUTES,
+  MESSAGE_DEBOUNCE_MAX_SECONDS,
+  MESSAGE_DEBOUNCE_MIN_SECONDS,
+} from './meta';
 
 export const TONES_OF_VOICE = [
   'friendly_professional',
@@ -92,6 +97,8 @@ export const AiConfigSchema = z.object({
   hasBookingWebhookSecret: z.boolean(),
   /** Burst window before one batched omnichannel AI reply (0 = reply immediately). */
   messageDebounceSeconds: z.number().int(),
+  /** Timed AI pause after a human reply (30–60 min). */
+  humanReplyPauseMinutes: z.number().int(),
   updatedAt: z.string(),
 });
 export type AiConfig = z.infer<typeof AiConfigSchema>;
@@ -155,6 +162,12 @@ export const UpdateAiConfigRequestSchema = nonEmptyPatch(
       .int()
       .min(MESSAGE_DEBOUNCE_MIN_SECONDS, { error: 'Minimum 0 seconds' })
       .max(MESSAGE_DEBOUNCE_MAX_SECONDS, { error: 'Maximum 30 seconds' })
+      .optional(),
+    humanReplyPauseMinutes: z
+      .number()
+      .int({ error: 'Whole minutes only' })
+      .min(HUMAN_REPLY_PAUSE_MIN_MINUTES, { error: 'Minimum 30 minutes' })
+      .max(HUMAN_REPLY_PAUSE_MAX_MINUTES, { error: 'Maximum 60 minutes' })
       .optional(),
   }),
 );

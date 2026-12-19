@@ -29,6 +29,7 @@ import { createCalendarProvider } from './modules/calendar/provider-factory';
 import { createEmailProvider } from './modules/notifications/email-provider';
 import { createWebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
 import { createOutboundWebhookScheduler } from './modules/webhooks/outbound-webhook-queue';
+import { createAiResumeScheduler } from './modules/inbox/ai-resume-queue';
 import { createRedisInboxPublisher } from './modules/inbox/inbox-events';
 import { createRedisPubSubSubscriber, createSseBroker } from './modules/inbox/sse-broker';
 import { createRedisDebounceStore } from './modules/meta/debounce-store';
@@ -58,6 +59,12 @@ const reminderScheduler = createReminderScheduler({
 });
 
 const calendarSyncScheduler = createCalendarSyncScheduler({
+  connection: queueConnection,
+  prefix: env.BULLMQ_PREFIX,
+  logger,
+});
+
+const aiResumeScheduler = createAiResumeScheduler({
   connection: queueConnection,
   prefix: env.BULLMQ_PREFIX,
   logger,
@@ -122,6 +129,7 @@ const app = createApp({
   oauthStateStore: createRedisOAuthStateStore(redis),
   reminderScheduler,
   calendarSyncScheduler,
+  aiResumeScheduler,
   engagementScheduler,
   outboundWebhookScheduler,
   webhookDeliverer: createWebhookDeliverer(),
@@ -201,6 +209,7 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
       indexingQueue.close(),
       reminderScheduler.close(),
       calendarSyncScheduler.close(),
+      aiResumeScheduler.close(),
       engagementScheduler.close(),
       outboundWebhookScheduler.close(),
       metaInboundQueue.close(),

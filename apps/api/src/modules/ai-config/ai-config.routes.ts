@@ -131,6 +131,9 @@ export function createAiConfigRouter(deps: AiConfigRouterDeps): Router {
           ...(p.messageDebounceSeconds !== undefined && {
             messageDebounceSeconds: p.messageDebounceSeconds,
           }),
+          ...(p.humanReplyPauseMinutes !== undefined && {
+            humanReplyPauseMinutes: p.humanReplyPauseMinutes,
+          }),
         },
       });
       await writeAudit(tx, {

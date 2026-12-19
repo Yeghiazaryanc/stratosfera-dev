@@ -96,6 +96,8 @@ export type LlmToolResult =
       message: string;
       /** `DUPLICATE_BOOKING` only: the customer's overlapping booking (local times). */
       existingBooking?: Readonly<Record<string, unknown>>;
+      /** `CALENDAR_UNAVAILABLE`: switch to Safe Lead-Capture for the rest of the turn. */
+      nextStep?: 'lead_capture';
     };
 
 /**

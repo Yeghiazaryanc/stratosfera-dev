@@ -15,6 +15,8 @@ import {
 } from '@stratosfera/shared';
 import type { Logger } from '../../lib/logger';
 import type { CalendarConnectionService } from '../calendar/calendar-connection.service';
+import { CalendarProviderError } from '../calendar/calendar-provider';
+import { CalendarUnavailableError } from './booking-errors';
 import { ensureAiConfig } from '../shared/dto';
 import { ensureDefaultResource } from './resources.service';
 
@@ -314,11 +316,23 @@ export async function loadCalendarBlocks(
     );
     return applyCalendarBlocks(args.resources, calendarOf, blocks);
   } catch (err: unknown) {
-    logger.warn(
-      { err, tenantId: args.tenantId, correlationId: args.correlationId },
-      'google calendar events unavailable; continuing with database availability only',
-    );
-    return EMPTY_CALENDAR;
+    // Fail closed: provider failures (5xx, timeout, network, bad payload) and
+    // access lost mid-call never degrade to database-only availability.
+    if (err instanceof CalendarProviderError || err instanceof AppError) {
+      const authLost = err instanceof AppError && err.code === 'CONFLICT';
+      logger.warn(
+        {
+          tenantId: args.tenantId,
+          correlationId: args.correlationId,
+          authLost,
+          errName: err.name,
+          kind: err instanceof CalendarProviderError ? err.kind : err.code,
+        },
+        'google calendar events unavailable; failing closed',
+      );
+      throw new CalendarUnavailableError(authLost, { cause: err });
+    }
+    throw err;
   }
 }
 

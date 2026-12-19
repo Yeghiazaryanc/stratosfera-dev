@@ -13,6 +13,8 @@ export const WorkspaceSchema = z.object({
   currency: SupportedCurrencySchema,
   defaultLanguage: LanguageCodeSchema,
   status: TenantStatusSchema,
+  /** Friday 20:00 local Weekly Win email (opt-out). */
+  weeklyWinEnabled: z.boolean(),
 });
 export type Workspace = z.infer<typeof WorkspaceSchema>;
 
@@ -22,6 +24,7 @@ export const UpdateWorkspaceRequestSchema = nonEmptyPatch(
     timezone: TimezoneSchema.optional(),
     currency: SupportedCurrencySchema.optional(),
     defaultLanguage: LanguageCodeSchema.optional(),
+    weeklyWinEnabled: z.boolean().optional(),
   }),
 );
 export type UpdateWorkspaceRequest = z.infer<typeof UpdateWorkspaceRequestSchema>;

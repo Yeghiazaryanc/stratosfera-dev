@@ -6,9 +6,13 @@ import {
   GoogleCalendarStatusSchema,
   type CalendarEventLite,
 } from '@stratosfera/shared';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Logger } from '../../lib/logger';
 import { type TokenCipher, TokenDecryptionError } from '../../lib/token-crypto';
+import { calendarDisconnectedEmail } from '../notifications/email-messages';
+import type { EmailProvider } from '../notifications/email-provider';
+import { loadManagerNotice } from '../notifications/manager-recipients';
 import { writeAudit } from '../shared/audit';
 import {
   type CalendarProvider,
@@ -48,7 +52,16 @@ export interface CalendarConnectionServiceDeps {
   cipher: TokenCipher;
   logger: Logger;
   now: () => Date;
+  /** OWNER / ADMIN "calendar disconnected" alert (once per incident). */
+  emailProvider?: EmailProvider;
+  /** Dashboard origin for the reconnect link in the alert. */
+  webOrigin?: string;
 }
+
+export type CalendarAuthFailureStatus = 'REVOKED' | 'TOKEN_EXPIRED';
+
+const EXPIRED_MESSAGE = 'Google Calendar access expired. Please reconnect it.';
+const REVOKED_MESSAGE = 'Google Calendar access was revoked. Please reconnect it.';
 
 interface Actor {
   tenantId: string;
@@ -64,6 +77,10 @@ async function findConnection(tx: Tx, tenantId: string) {
 
 function parseMetadata(value: unknown): ConnectionMetadata {
   return ConnectionMetadataSchema.parse(value ?? {});
+}
+
+function isUnauthorized(err: unknown): boolean {
+  return err instanceof CalendarProviderError && err.kind === 'unauthorized';
 }
 
 function notConnected(): AppError {
@@ -115,16 +132,82 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
     }
   }
 
-  async function markStatus(
+  /**
+   * Auth incident: secrets wiped, non-secret metadata (calendarId, counts) kept
+   * for the UI, the AI falls back to Safe Lead-Capture (no CONNECTED row). The
+   * alert is claimed atomically (`disconnect_alert_sent_at IS NULL`) so retries,
+   * concurrent callers and later failures never email twice per incident.
+   */
+  async function markAuthFailure(
     tenantId: string,
     connectionId: string,
-    status: 'REVOKED' | 'TOKEN_EXPIRED',
+    status: CalendarAuthFailureStatus,
   ): Promise<void> {
-    await withTenantContext(tenantId, (tx) =>
-      tx.channelConnection.update({
+    const correlationId = `calendar-auth-${randomUUID()}`;
+    const at = now();
+    const claimed = await withTenantContext(tenantId, async (tx) => {
+      const marked = await tx.channelConnection.updateMany({
+        where: { id: connectionId, status: 'CONNECTED' },
+        data: { status, encryptedCredentials: null, authFailedAt: at },
+      });
+      if (marked.count === 1) {
+        await writeAudit(tx, {
+          tenantId,
+          actorUserId: null,
+          action: 'calendar.auth_failed',
+          resourceType: 'channel_connection',
+          resourceId: connectionId,
+          metadata: { status },
+          correlationId,
+        });
+      }
+      const claim = await tx.channelConnection.updateMany({
+        where: { id: connectionId, disconnectAlertSentAt: null, status },
+        data: { disconnectAlertSentAt: at },
+      });
+      if (claim.count !== 1) return null;
+      const row = await tx.channelConnection.findUniqueOrThrow({
         where: { id: connectionId },
-        data: { status, encryptedCredentials: null },
-      }),
+        select: { authFailedAt: true },
+      });
+      return { notice: await loadManagerNotice(tx, tenantId), incidentAt: row.authFailedAt ?? at };
+    });
+    logger.warn({ tenantId, connectionId, status, correlationId }, 'google calendar auth failed');
+    if (claimed !== null) {
+      await sendDisconnectAlert(tenantId, connectionId, status, claimed, correlationId);
+    }
+  }
+
+  /** Best-effort, strictly outside any TX, never throws (the banner still shows). */
+  async function sendDisconnectAlert(
+    tenantId: string,
+    connectionId: string,
+    status: CalendarAuthFailureStatus,
+    claimed: { notice: Awaited<ReturnType<typeof loadManagerNotice>>; incidentAt: Date },
+    correlationId: string,
+  ): Promise<void> {
+    const { emailProvider, webOrigin } = deps;
+    if (emailProvider === undefined || webOrigin === undefined) return;
+    const { notice, incidentAt } = claimed;
+    const email = calendarDisconnectedEmail(notice.locale, {
+      businessName: notice.businessName,
+      reason: status,
+      reconnectUrl: new URL('/bookings?calendar=reconnect', webOrigin).toString(),
+    });
+    // One Resend request per recipient → one idempotency key per recipient.
+    const results = await Promise.allSettled(
+      notice.recipients.map((r) =>
+        emailProvider.send({
+          to: r.email,
+          ...email,
+          idempotencyKey: `calendar-alert-${connectionId}-${String(incidentAt.getTime())}-${r.userId}`,
+        }),
+      ),
+    );
+    const failed = results.filter((r) => r.status === 'rejected').length;
+    logger[failed > 0 ? 'warn' : 'info'](
+      { tenantId, connectionId, failed, total: results.length, correlationId },
+      'calendar disconnect alert',
     );
   }
 
@@ -137,23 +220,19 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
    * snapshot may arrive after another caller already refreshed and cleared
    * the in-flight entry, so the stored token can already be fresh again.
    */
-  async function refresh(tenantId: string, connectionId: string): Promise<string> {
+  async function refresh(tenantId: string, connectionId: string, force: boolean): Promise<string> {
     const row = await withTenantContext(tenantId, (tx) =>
       tx.channelConnection.findUnique({ where: { id: connectionId } }),
     );
-    if (row?.status === 'REVOKED') {
-      throw new AppError('CONFLICT', 'Google Calendar access was revoked. Please reconnect it.');
-    }
-    if (row?.status === 'TOKEN_EXPIRED') {
-      throw new AppError('CONFLICT', 'Google Calendar access expired. Please reconnect it.');
-    }
+    if (row?.status === 'REVOKED') throw new AppError('CONFLICT', REVOKED_MESSAGE);
+    if (row?.status === 'TOKEN_EXPIRED') throw new AppError('CONFLICT', EXPIRED_MESSAGE);
     if (row?.status !== 'CONNECTED' || row.encryptedCredentials === null) throw notConnected();
     const credentials = decryptCredentials(row.encryptedCredentials);
-    if (isFresh(credentials)) return credentials.accessToken;
+    if (!force && isFresh(credentials)) return credentials.accessToken;
 
     if (credentials.refreshToken === null) {
-      await markStatus(tenantId, connectionId, 'TOKEN_EXPIRED');
-      throw new AppError('CONFLICT', 'Google Calendar access expired. Please reconnect it.');
+      await markAuthFailure(tenantId, connectionId, 'TOKEN_EXPIRED');
+      throw new AppError('CONFLICT', EXPIRED_MESSAGE);
     }
     let tokens: OAuthTokens;
     try {
@@ -161,11 +240,8 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
       tokens = await provider.refreshAccessToken(credentials.refreshToken);
     } catch (err: unknown) {
       if (err instanceof CalendarProviderError && err.kind === 'invalid_grant') {
-        logger.warn({ tenantId, connectionId }, 'google refresh token revoked; marking REVOKED');
-        await markStatus(tenantId, connectionId, 'REVOKED');
-        throw new AppError('CONFLICT', 'Google Calendar access was revoked. Please reconnect it.', {
-          cause: err,
-        });
+        await markAuthFailure(tenantId, connectionId, 'REVOKED');
+        throw new AppError('CONFLICT', REVOKED_MESSAGE, { cause: err });
       }
       throw err;
     }
@@ -178,10 +254,10 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
     return tokens.accessToken;
   }
 
-  function refreshOnce(tenantId: string, connectionId: string): Promise<string> {
+  function refreshOnce(tenantId: string, connectionId: string, force = false): Promise<string> {
     const existing = inflightRefreshes.get(tenantId);
     if (existing !== undefined) return existing;
-    const pending = refresh(tenantId, connectionId).finally(() => {
+    const pending = refresh(tenantId, connectionId, force).finally(() => {
       inflightRefreshes.delete(tenantId);
     });
     inflightRefreshes.set(tenantId, pending);
@@ -216,7 +292,23 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
     const accessToken = isFresh(credentials)
       ? credentials.accessToken
       : await refreshOnce(tenantId, row.id);
-    return fn(accessToken, connection);
+    try {
+      return await fn(accessToken, connection);
+    } catch (err: unknown) {
+      if (!isUnauthorized(err)) throw err;
+    }
+    // 401 on a "fresh" token: force ONE refresh and retry once. A refresh
+    // `invalid_grant` marks REVOKED inside `refresh`; a second 401 means the
+    // grant is unusable → TOKEN_EXPIRED. Both alert once and switch the AI to
+    // Safe Lead-Capture.
+    const retried = await refreshOnce(tenantId, row.id, true);
+    try {
+      return await fn(retried, connection);
+    } catch (err: unknown) {
+      if (!isUnauthorized(err)) throw err;
+      await markAuthFailure(tenantId, row.id, 'TOKEN_EXPIRED');
+      throw new AppError('CONFLICT', EXPIRED_MESSAGE, { cause: err });
+    }
   }
 
   return {
@@ -234,6 +326,10 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
           row?.status === 'CONNECTED' ? (metadata?.calendarId ?? DEFAULT_CALENDAR_ID) : null,
         calendarsCount: metadata?.calendarsCount ?? 0,
         lastSyncAt: row?.lastSyncedAt?.toISOString() ?? null,
+        authFailedAt:
+          row?.status === 'TOKEN_EXPIRED' || row?.status === 'REVOKED'
+            ? (row.authFailedAt?.toISOString() ?? null)
+            : null,
       });
     },
 
@@ -281,6 +377,9 @@ export function createCalendarConnectionService(deps: CalendarConnectionServiceD
             encryptionKeyVersion: 1,
             metadata,
             lastSyncedAt: now(),
+            // Reconnect ends the incident: the next failure alerts again.
+            disconnectAlertSentAt: null,
+            authFailedAt: null,
           },
         });
         await writeAudit(tx, {

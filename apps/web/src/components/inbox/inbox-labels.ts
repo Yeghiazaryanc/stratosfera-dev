@@ -11,6 +11,8 @@ export function handoffReasonLabel(t: Dictionary, reason: HandoffReason | null):
       return t.inbox.reasonCoexistence;
     case 'ai_escalation':
       return t.inbox.reasonEscalation;
+    case 'human_reply_pause':
+      return t.inbox.reasonHumanReply;
     case null:
       return t.inbox.humanActive;
   }

@@ -5,6 +5,8 @@ export { isExclusionViolation, isUniqueViolation, isUniqueViolationOnModel } fro
 export { resolveChannelConnectionTenant } from './channel-resolver';
 export type { ResolvableChannelType, ResolvedChannelConnection } from './channel-resolver';
 export { resolveSubscriptionTenantByPaddle } from './subscription-resolver';
+export { listWeeklyWinCandidates } from './weekly-win-resolver';
+export type { WeeklyWinCandidate } from './weekly-win-resolver';
 export { Prisma, PrismaClient } from '@prisma/client';
 export type {
   AiConfig as AiConfigRow,

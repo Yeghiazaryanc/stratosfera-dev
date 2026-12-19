@@ -16,6 +16,29 @@ export function multiDayRejection(reason: MultiDayRejection): AppError {
   return new AppError('VALIDATION_ERROR', message, { fieldErrors: { [field]: [message] } });
 }
 
+/**
+ * Google Calendar could not be read (transient 5xx / timeout / network /
+ * malformed response) or access was just lost. Availability FAILS CLOSED: never
+ * fall back to database-only slots, which could double-book against events we
+ * cannot see. The AI switches to Safe Lead-Capture for the turn; staff get a 503.
+ */
+export class CalendarUnavailableError extends AppError {
+  /** true = access lost (TOKEN_EXPIRED / REVOKED), false = transient read failure. */
+  readonly authLost: boolean;
+
+  constructor(authLost: boolean, options?: { cause?: unknown }) {
+    super(
+      'SERVICE_UNAVAILABLE',
+      authLost
+        ? 'Google Calendar access was lost. Reconnect it to see availability.'
+        : 'Google Calendar is temporarily unavailable. Please retry in a moment.',
+      options,
+    );
+    this.name = 'CalendarUnavailableError';
+    this.authLost = authLost;
+  }
+}
+
 export function slotUnavailable(message = 'This time is no longer available'): AppError {
   return new AppError('SLOT_UNAVAILABLE', message);
 }

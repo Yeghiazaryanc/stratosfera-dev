@@ -217,6 +217,80 @@ export function quotaAlertEmail(
       };
 }
 
+export interface CalendarDisconnectedEmailInput {
+  businessName: string;
+  /** REVOKED = access removed in Google; TOKEN_EXPIRED = authorization expired. */
+  reason: 'REVOKED' | 'TOKEN_EXPIRED';
+  /** Absolute dashboard URL where the owner reconnects Google Calendar. */
+  reconnectUrl: string;
+}
+
+/**
+ * Google Calendar access lost (EN or HY), sent once per incident. Until the
+ * owner reconnects, the AI runs in Safe Lead-Capture mode (no live booking).
+ */
+export function calendarDisconnectedEmail(
+  locale: 'en' | 'hy',
+  input: CalendarDisconnectedEmailInput,
+): ComposedEmail {
+  if (locale === 'hy') {
+    return {
+      subject: `${input.businessName}․ Google Calendar-ի կապը խզվել է`,
+      text: lines([
+        input.reason === 'REVOKED'
+          ? 'Google Calendar-ի հասանելիությունը չեղարկվել է։'
+          : 'Google Calendar-ի թույլտվության ժամկետը լրացել է։',
+        'Մինչև վերամիացումը AI-ը չի ամրագրում ժամեր. այն հավաքում է հաճախորդների տվյալները, և Ձեր թիմը հաստատում է ձեռքով։',
+        `Վերամիացնել՝ ${input.reconnectUrl}`,
+      ]),
+    };
+  }
+  return {
+    subject: `${input.businessName}: Google Calendar disconnected`,
+    text: lines([
+      input.reason === 'REVOKED'
+        ? 'Access to your Google Calendar was revoked.'
+        : 'Your Google Calendar authorization has expired.',
+      'Until you reconnect, the AI does not book appointments: it collects the customer details and your team confirms manually.',
+      `Reconnect: ${input.reconnectUrl}`,
+    ]),
+  };
+}
+
+export interface WeeklyWinEmailInput {
+  businessName: string;
+  /** Customers the AI brought this week. */
+  aiCustomers: number;
+  /** Confirmed bookings next week. */
+  upcomingBookings: number;
+  calendarUrl: string;
+  settingsUrl: string;
+}
+
+/** Friday 20:00 local Weekly Win summary (EN or HY; HY uses the approved copy verbatim). */
+export function weeklyWinEmail(locale: 'en' | 'hy', input: WeeklyWinEmailInput): ComposedEmail {
+  const x = String(input.aiCustomers);
+  const y = String(input.upcomingBookings);
+  if (locale === 'hy') {
+    return {
+      subject: `${input.businessName}․ շաբաթվա արդյունքները`,
+      text: lines([
+        `Այս շաբաթ բոտը Ձեզ բերել է ${x} հաճախորդ։ Հաջորդ շաբաթ ունեք ${y} գրանցում. եթե առաջիկա օրերին տոն է կամ չեք աշխատում, նշեք CLOSED Ձեր օրացույցում`,
+        `Օրացույց՝ ${input.calendarUrl}`,
+        `Անջատել այս նամակները՝ ${input.settingsUrl}`,
+      ]),
+    };
+  }
+  return {
+    subject: `${input.businessName}: your week in review`,
+    text: lines([
+      `This week the bot brought you ${x} customers. Next week you have ${y} bookings; if any upcoming day is a holiday or you are not working, add CLOSED to your calendar.`,
+      `Calendar: ${input.calendarUrl}`,
+      `Turn off these emails: ${input.settingsUrl}`,
+    ]),
+  };
+}
+
 export interface FeedbackEmailInput {
   businessName: string;
   tenantId: string;

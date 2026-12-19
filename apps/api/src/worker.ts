@@ -1,7 +1,7 @@
 /**
  * Background worker process: consumes the `knowledge-indexing`,
  * `booking-reminders`, `calendar-sync`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`,
- * `ai-reply-debounce` and `password-reset` BullMQ queues.
+ * `ai-reply-debounce`, `ai-resume`, `weekly-win` and `password-reset` BullMQ queues.
  *
  *   pnpm --filter @stratosfera/api dev:worker
  */
@@ -30,6 +30,8 @@ import { createAiTurnEngine } from './modules/conversation/ai-turn-engine';
 import { createEngagementDispatcher } from './modules/engagement/engagement-dispatcher';
 import { createEngagementScheduler } from './modules/engagement/engagement-queue';
 import { createEngagementWorker } from './modules/engagement/engagement-worker';
+import { createAiResumeScheduler } from './modules/inbox/ai-resume-queue';
+import { createAiResumeWorker } from './modules/inbox/ai-resume-worker';
 import { createRedisInboxPublisher } from './modules/inbox/inbox-events';
 import { createKnowledgeIndexingWorker } from './modules/knowledge/indexing-worker';
 import { createAiReplyScheduler } from './modules/meta/ai-reply-queue';
@@ -50,6 +52,8 @@ import { createPasswordResetService } from './modules/auth/password-reset.servic
 import { createWebhookDeliverer } from './modules/webhooks/outbound-webhook-delivery';
 import { createOutboundWebhookScheduler } from './modules/webhooks/outbound-webhook-queue';
 import { createOutboundWebhookWorker } from './modules/webhooks/outbound-webhook-worker';
+import { createWeeklyWinQueue } from './modules/weekly-win/weekly-win-queue';
+import { createWeeklyWinWorker } from './modules/weekly-win/weekly-win-worker';
 
 const SHUTDOWN_TIMEOUT_MS = 30_000;
 
@@ -72,6 +76,16 @@ const debounce = createRedisDebounceStore(redis);
 
 const producers = {
   reminders: createReminderScheduler({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
+  aiResume: createAiResumeScheduler({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
+  weeklyWin: createWeeklyWinQueue({
     connection: producerConnection,
     prefix: env.BULLMQ_PREFIX,
     logger,
@@ -182,6 +196,7 @@ const metaInbound = createMetaInboundWorker({
     aiReplies: producers.aiReplies,
     engagement: producers.engagement,
     publisher,
+    aiResume: producers.aiResume,
     logger,
     now,
   }),
@@ -199,12 +214,35 @@ const aiReplies = createDebouncedReplyWorker({
     cipher,
     storage,
     publisher,
+    aiResume: producers.aiResume,
     emailProvider,
     webOrigin: env.WEB_ORIGIN,
     logger,
     now,
   }),
   logger,
+});
+
+const aiResume = createAiResumeWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  publisher,
+  logger,
+});
+
+const weeklyWin = createWeeklyWinWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  queue: producers.weeklyWin,
+  send: { emailProvider, webOrigin: env.WEB_ORIGIN, logger, now },
+  logger,
+});
+// Idempotent: re-registering the same scheduler id on every boot is a no-op update.
+producers.weeklyWin.ensureTickScheduler().catch((err: unknown) => {
+  logger.error(
+    { errName: err instanceof Error ? err.name : 'unknown' },
+    'weekly win tick scheduler registration failed',
+  );
 });
 
 const passwordResets = createPasswordResetWorker({
@@ -222,6 +260,8 @@ const consumers = [
   webhooks,
   metaInbound,
   aiReplies,
+  aiResume,
+  weeklyWin,
   passwordResets,
 ];
 

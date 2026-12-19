@@ -26,6 +26,7 @@ export function toWorkspaceDto(tenant: TenantRow): Workspace {
     currency: tenant.currency,
     defaultLanguage: tenant.defaultLanguage,
     status: tenant.status,
+    weeklyWinEnabled: tenant.weeklyWinEnabled,
   });
 }
 
@@ -59,6 +60,7 @@ export function toAiConfigDto(row: AiConfigRow): AiConfig {
     bookingWebhookUrl: row.bookingWebhookUrl,
     hasBookingWebhookSecret: row.bookingWebhookSecretEnc !== null,
     messageDebounceSeconds: row.messageDebounceSeconds,
+    humanReplyPauseMinutes: row.humanReplyPauseMinutes,
     updatedAt: row.updatedAt.toISOString(),
   });
 }

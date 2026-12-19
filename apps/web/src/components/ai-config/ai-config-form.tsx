@@ -14,6 +14,9 @@ import {
   FOLLOW_UP_DELAY_MIN_MINUTES,
   HttpUrlSchema,
   LLM_MODELS,
+  HUMAN_REPLY_PAUSE_MAX_MINUTES,
+  HUMAN_REPLY_PAUSE_MIN_MINUTES,
+  HUMAN_REPLY_PAUSE_PRESETS,
   MESSAGE_DEBOUNCE_MAX_SECONDS,
   MESSAGE_DEBOUNCE_MIN_SECONDS,
   LlmModelSchema,
@@ -34,6 +37,7 @@ import {
   type LucideIcon,
   MessageCircleHeartIcon,
   MessagesSquareIcon,
+  PauseCircleIcon,
   SendIcon,
   StarIcon,
 } from 'lucide-react';
@@ -96,6 +100,11 @@ const AiConfigFormSchema = z.object({
     }),
   reviewBoosterEnabled: z.boolean(),
   reviewUrl: optionalHttpUrl,
+  humanReplyPauseMinutes: z
+    .number()
+    .int()
+    .min(HUMAN_REPLY_PAUSE_MIN_MINUTES)
+    .max(HUMAN_REPLY_PAUSE_MAX_MINUTES),
   messageDebounceSeconds: z
     .number({ error: 'Enter seconds' })
     .int({ error: 'Whole seconds only' })
@@ -135,6 +144,12 @@ const AiConfigFormSchema = z.object({
 });
 type AiConfigFormValues = z.infer<typeof AiConfigFormSchema>;
 
+/** 30 / 45 / 60 presets, plus a custom API-set value (30–60) so it stays visible. */
+function pauseOptions(current: number): number[] {
+  const presets: number[] = [...HUMAN_REPLY_PAUSE_PRESETS];
+  return presets.includes(current) ? presets : [...presets, current].sort((a, b) => a - b);
+}
+
 function toFormValues(config: AiConfig): AiConfigFormValues {
   const llmModel = LlmModelSchema.safeParse(config.llmModel);
   const voiceId = TtsVoiceSchema.safeParse(config.voiceId);
@@ -165,6 +180,7 @@ function toFormValues(config: AiConfig): AiConfigFormValues {
     reviewBoosterEnabled: config.reviewBoosterEnabled,
     reviewUrl: config.reviewUrl ?? '',
     messageDebounceSeconds: config.messageDebounceSeconds,
+    humanReplyPauseMinutes: config.humanReplyPauseMinutes,
   };
 }
 
@@ -809,6 +825,44 @@ export function AiConfigForm({
                     {...form.register('messageDebounceSeconds', { valueAsNumber: true })}
                   />
                   <span className="text-sm text-muted-foreground">{t.aiConfig.debounceUnit}</span>
+                </div>
+              </FormField>
+            </div>
+            <div className="grid min-w-0 gap-3 rounded-md border px-3 py-2">
+              <FormField
+                id="humanReplyPauseMinutes"
+                label={t.aiConfig.humanPauseLabel}
+                description={t.aiConfig.humanPauseHint}
+              >
+                <div className="flex items-center gap-2">
+                  <PauseCircleIcon
+                    className="size-4 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Controller
+                    control={form.control}
+                    name="humanReplyPauseMinutes"
+                    render={({ field }) => (
+                      <Select
+                        value={String(field.value)}
+                        onValueChange={(v) => {
+                          field.onChange(Number(v));
+                        }}
+                        disabled={readOnly}
+                      >
+                        <SelectTrigger id="humanReplyPauseMinutes" className="w-full sm:w-40">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {pauseOptions(field.value).map((m) => (
+                            <SelectItem key={m} value={String(m)}>
+                              {fmt(t.aiConfig.humanPauseOption, { n: m })}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
                 </div>
               </FormField>
             </div>

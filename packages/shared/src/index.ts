@@ -31,3 +31,4 @@ export * from './channels';
 export * from './inbox';
 export * from './billing';
 export * from './feedback';
+export * from './weekly-win';

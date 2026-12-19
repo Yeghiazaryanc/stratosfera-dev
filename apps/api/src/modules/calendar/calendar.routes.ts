@@ -24,6 +24,8 @@ export interface CalendarRouterDeps {
   stateStore: OAuthStateStore;
   webOrigin: string;
   logger: Logger;
+  /** Post-reconnect resync of bookings that never reached Google (best-effort). */
+  onReconnected?: (tenantId: string, correlationId: string) => Promise<void>;
 }
 
 /** `/api/v1/integrations/google` — Google Calendar OAuth + calendar selection. */
@@ -82,6 +84,21 @@ export function createCalendarRouter(deps: CalendarRouterDeps): Router {
       logger.warn({ err, correlationId: req.correlationId }, 'google calendar list failed');
     }
     await connectionService.saveConnection(binding, tokens, calendars, req.correlationId);
+    if (deps.onReconnected !== undefined) {
+      try {
+        await deps.onReconnected(binding.tenantId, req.correlationId);
+      } catch (err: unknown) {
+        // The connection is saved; bookings stay PENDING_SYNC and retry on their next change.
+        logger.warn(
+          {
+            tenantId: binding.tenantId,
+            correlationId: req.correlationId,
+            errName: err instanceof Error ? err.name : 'unknown',
+          },
+          'calendar resync after reconnect failed',
+        );
+      }
+    }
     res.redirect(302, bookingsUrl('connected'));
   });
 

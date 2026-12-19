@@ -1,7 +1,7 @@
 'use client';
 
 import type { InboxConversation } from '@stratosfera/shared';
-import { BotIcon, Loader2Icon, UserRoundIcon } from 'lucide-react';
+import { BotIcon, Loader2Icon, PauseCircleIcon, UserRoundIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/lib/i18n/context';
@@ -88,10 +88,15 @@ function ConversationRow({
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5 pt-0.5">
             <span className="sr-only">{channelLabel(t, conversation.channelType)}</span>
-            {human ? (
+            {conversation.pauseKind === 'timed' ? (
+              <Badge variant="info">
+                <PauseCircleIcon aria-hidden="true" />
+                {t.inbox.pausedListHint}
+              </Badge>
+            ) : human ? (
               <Badge variant="warning">
                 <UserRoundIcon aria-hidden="true" />
-                {t.inbox.modeHuman}
+                {t.inbox.handedOverListHint}
               </Badge>
             ) : (
               <Badge variant="success">

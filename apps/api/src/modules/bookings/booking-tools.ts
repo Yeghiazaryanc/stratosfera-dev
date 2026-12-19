@@ -20,7 +20,11 @@ import {
 import { z } from 'zod';
 import type { LlmToolDefinition, LlmToolResult, LlmToolset } from '../ai/llm-provider';
 import { ALTERNATIVE_DAYS_SCAN, type AvailabilityService } from './availability.service';
-import { ComboRescheduleError, DuplicateBookingError } from './booking-errors';
+import {
+  CalendarUnavailableError,
+  ComboRescheduleError,
+  DuplicateBookingError,
+} from './booking-errors';
 import { MAX_SUGGESTED_SLOTS, suggestSlots } from './slot-suggestions';
 import type { BookingActor, BookingResult, BookingService, ComboResult } from './booking.service';
 import type { WaitlistService } from './waitlist.service';
@@ -75,6 +79,15 @@ const BookAppointmentArgs = z
     error: 'attendeeName is required when forSomeoneElse is true',
     path: ['attendeeName'],
   });
+
+/** Tools that read Google Calendar availability (the per-turn latch blocks them). */
+const CALENDAR_DEPENDENT_TOOLS: ReadonlySet<string> = new Set([
+  'check_availability',
+  'book_appointment',
+  'reschedule_appointment',
+  'check_combo_availability',
+  'book_combo_appointment',
+]);
 
 const ComboServiceIds = z
   .array(z.uuid())
@@ -551,6 +564,10 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
   }
 
   /** Expected business failures go back to the model; anything else propagates. */
+  // Per-turn fail-closed latch: once Google Calendar could not be read, every
+  // calendar-dependent tool answers CALENDAR_UNAVAILABLE without retrying.
+  let calendarUnavailable = false;
+
   async function guard(
     run: () => Promise<LlmToolResult>,
     conflict?: Omit<BookingActionTelemetry, 'action'>,
@@ -558,6 +575,10 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
     try {
       return await run();
     } catch (err: unknown) {
+      if (err instanceof CalendarUnavailableError) {
+        calendarUnavailable = true;
+        return calendarUnavailableResult();
+      }
       if (err instanceof ComboRescheduleError) {
         return { ok: false, code: 'COMBO_RESCHEDULE_UNSUPPORTED', message: err.message };
       }
@@ -591,6 +612,16 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
       }
       throw err;
     }
+  }
+
+  function calendarUnavailableResult(): LlmToolResult {
+    return {
+      ok: false,
+      code: 'CALENDAR_UNAVAILABLE',
+      nextStep: 'lead_capture',
+      message:
+        'Live availability cannot be checked right now. Do not offer or confirm any time. Collect the customer name, phone and wished date/time, then call request_human_handoff so the team confirms.',
+    };
   }
 
   const handlers: Readonly<Record<string, (raw: unknown) => Promise<LlmToolResult>>> = {
@@ -958,6 +989,9 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
           message:
             'Online booking is not available on this channel. Collect the booking details and call request_human_handoff.',
         };
+      }
+      if (calendarUnavailable && CALENDAR_DEPENDENT_TOOLS.has(name)) {
+        return calendarUnavailableResult();
       }
       const handler = handlers[name];
       if (handler === undefined) {

@@ -672,7 +672,15 @@ describe('Live Inbox API', () => {
       .send({ body: 'Hi, Anna here from the salon 👋' })
       .expect(201);
     const body = SendAgentMessageResponseSchema.parse(res.body);
-    expect(body.conversation).toMatchObject({ mode: 'HUMAN', handoffReason: 'manual_takeover' });
+    // A reply starts the timed auto-pause (default 30 min), not a permanent takeover.
+    expect(body.conversation).toMatchObject({
+      mode: 'HUMAN',
+      handoffReason: 'human_reply_pause',
+      pauseKind: 'timed',
+    });
+    const until = Date.parse(body.conversation.aiPausedUntil ?? '');
+    expect(until - Date.now()).toBeGreaterThan(29 * 60_000);
+    expect(until - Date.now()).toBeLessThanOrEqual(30 * 60_000);
     expect(body.message).toMatchObject({ senderType: 'AGENT', deliveryStatus: 'SENT' });
     expect(body.message.senderName).toContain('Owner');
     expect(meta.sentMessages.slice(sentBefore)).toEqual([
@@ -690,6 +698,8 @@ describe('Live Inbox API', () => {
     expect(InboxConversationSchema.parse(back.body)).toMatchObject({
       mode: 'AI',
       handoffReason: null,
+      aiPausedUntil: null,
+      pauseKind: null,
     });
   });
 

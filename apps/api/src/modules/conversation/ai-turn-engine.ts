@@ -140,12 +140,16 @@ export interface AiTurnEngineDeps {
   llmTimeoutMs?: number;
 }
 
+/** Marks human-written business replies so the AI honors (not repeats) them after a pause. */
+export const STAFF_REPLY_MARKER = '[Staff reply]';
+
 export function toHistory(rows: readonly { senderType: string; body: string }[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const row of rows) {
     if (row.senderType === 'CUSTOMER') turns.push({ role: 'user', content: row.body });
-    else if (row.senderType === 'AI' || row.senderType === 'AGENT') {
-      turns.push({ role: 'assistant', content: row.body });
+    else if (row.senderType === 'AI') turns.push({ role: 'assistant', content: row.body });
+    else if (row.senderType === 'AGENT') {
+      turns.push({ role: 'assistant', content: `${STAFF_REPLY_MARKER} ${row.body}` });
     }
   }
   return turns;

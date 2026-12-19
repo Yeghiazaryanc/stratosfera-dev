@@ -27,6 +27,8 @@ import {
   replyTextOf,
 } from '../conversation/ai-turn-engine';
 import { combineToolsets, createHandoffToolset } from '../conversation/handoff-tool';
+import { onPermanentHandover } from '../inbox/ai-pause';
+import { type AiResumeScheduler, cancelAiResumeSafely } from '../inbox/ai-resume-queue';
 import type { InboxEventPublisher } from '../inbox/inbox-events';
 import {
   type QuotaAlertLevel,
@@ -55,6 +57,8 @@ export interface DebouncedReplyDeps {
   cipher: TokenCipher;
   storage: ObjectStorage;
   publisher: InboxEventPublisher;
+  /** Escalation is a permanent handover: drops any pending timed-pause resume. */
+  aiResume?: AiResumeScheduler;
   /** OWNER / ADMIN alert when the AI hands a conversation over. */
   emailProvider?: EmailProvider;
   webOrigin: string;
@@ -646,7 +650,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
       if (handoffRequest !== null) {
         await tx.conversation.update({
           where: { id: conversationId },
-          data: { mode: 'HUMAN', handoffReason: AI_ESCALATION_REASON, humanTakeoverAt: now() },
+          data: onPermanentHandover(AI_ESCALATION_REASON, now()),
         });
         await writeAudit(tx, {
           tenantId,
@@ -703,6 +707,11 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
           'handoff notification failed',
         );
       }
+      await cancelAiResumeSafely(deps.aiResume, logger, {
+        tenantId,
+        conversationId,
+        correlationId,
+      });
       await deps.publisher.publish(tenantId, 'conversation.updated', conversationId);
     }
     await deps.publisher.publish(tenantId, 'message.created', conversationId);
