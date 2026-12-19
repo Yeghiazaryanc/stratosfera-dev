@@ -179,12 +179,14 @@ export function TimePicker({
                   : 'bg-danger-soft text-danger-soft-foreground',
               )}
             >
-              {data.available
-                ? fmt(t.bookings.stayQuote, {
-                    nights: data.nightsCount,
-                    total: formatMinorCurrency(data.totalPriceMinor, data.currency),
-                  })
-                : t.bookings.stayUnavailable}
+              {!data.available
+                ? t.bookings.stayUnavailable
+                : data.totalPriceMinor === null
+                  ? fmt(t.bookings.stayQuoteNoTotal, { nights: data.nightsCount })
+                  : fmt(t.bookings.stayQuote, {
+                      nights: data.nightsCount,
+                      total: formatMinorCurrency(data.totalPriceMinor, data.currency),
+                    })}
             </p>
           ))}
       </div>

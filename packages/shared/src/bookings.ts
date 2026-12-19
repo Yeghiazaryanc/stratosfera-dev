@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { CategoryInputSchema } from './categories';
 import { IsoDateTimeSchema, UuidSchema, nonEmptyPatch } from './common';
 import { SupportedCurrencySchema } from './currency';
+import { PriceStatusSchema } from './services';
 import { CursorPaginationQuerySchema, cursorPageSchema } from './pagination';
 
 // ---------------------------------------------------------------------------
@@ -171,7 +172,9 @@ export const MultiDayAvailabilityResponseSchema = z.object({
   startAt: z.string(),
   endAt: z.string(),
   nightsCount: z.number().int(),
-  totalPriceMinor: z.number().int(),
+  /** null while the room's price is not filled in (`UNSET`) — never quote 0. */
+  totalPriceMinor: z.number().int().nullable(),
+  priceStatus: PriceStatusSchema,
   currency: SupportedCurrencySchema,
   available: z.boolean(),
   closureOverlapped: z.boolean(),

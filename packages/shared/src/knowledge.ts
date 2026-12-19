@@ -1,5 +1,8 @@
 import { z } from 'zod';
+import { KbDocumentSchema, KbLineKindSchema } from './kb-document';
+import { KB_LINE_STATUSES } from './kb-sanitizer';
 import { CursorPaginationQuerySchema, cursorPageSchema } from './pagination';
+import { CatalogLocaleSchema, IndustryKeySchema } from './template-catalog/keys';
 
 /** Hard ceiling for any knowledge file (upload, storage read, worker download). */
 export const KNOWLEDGE_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -117,6 +120,16 @@ export const KnowledgeSourceSchema = z.object({
   hasFile: z.boolean(),
   /** Origin page of a `URL` source (null otherwise). */
   sourceUrl: z.string().nullable(),
+  /** Industry template this source was seeded from (null for owner uploads). */
+  templateKey: IndustryKeySchema.nullable(),
+  /** Content language of a template source (strictly one). */
+  locale: CatalogLocaleSchema.nullable(),
+  /** Has a structured document editable line by line (template sources). */
+  editable: z.boolean(),
+  /** Lines withheld from the AI (unfilled placeholders, disabled promotions). */
+  hiddenLineCount: z.number().int().min(0),
+  /** True while a saved edit is still being re-indexed (the old chunks keep serving). */
+  reindexPending: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -260,5 +273,77 @@ export const IndexingJobPayloadSchema = z.object({
   tenantId: z.uuid(),
   sourceId: z.uuid(),
   correlationId: z.string().min(1).max(128),
+  /**
+   * `index_generation` the job was enqueued for (structured documents). A job
+   * whose generation is no longer current is skipped: a newer edit owns the swap.
+   */
+  generation: z.number().int().min(0).optional(),
 });
 export type IndexingJobPayload = z.infer<typeof IndexingJobPayloadSchema>;
+
+// ------------------------------------------------------------------
+// Structured template knowledge documents (line-level edit + preview)
+// ------------------------------------------------------------------
+
+export const KbDocumentResponseSchema = z.object({
+  sourceId: z.uuid(),
+  templateKey: IndustryKeySchema.nullable(),
+  locale: CatalogLocaleSchema.nullable(),
+  document: KbDocumentSchema,
+  /** Pass back as `expectedGeneration` when saving (optimistic concurrency). */
+  generation: z.number().int().min(0),
+  editedAt: z.string().nullable(),
+});
+export type KbDocumentResponse = z.infer<typeof KbDocumentResponseSchema>;
+
+export const UpdateKbDocumentRequestSchema = z.object({
+  document: KbDocumentSchema,
+  expectedGeneration: z.number().int().min(0),
+});
+export type UpdateKbDocumentRequest = z.infer<typeof UpdateKbDocumentRequestSchema>;
+
+export const KbLineParamsSchema = z.object({
+  id: z.uuid(),
+  lineId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+});
+
+export const ToggleKbLineRequestSchema = z.object({ enabled: z.boolean() });
+export type ToggleKbLineRequest = z.infer<typeof ToggleKbLineRequestSchema>;
+
+export const KbLineStatusSchema = z.enum(KB_LINE_STATUSES);
+
+export const KbPreviewLineSchema = z.object({
+  id: z.string(),
+  kind: KbLineKindSchema,
+  enabled: z.boolean(),
+  original: z.string(),
+  /** What the AI reads for this line (null when hidden). */
+  output: z.string().nullable(),
+  status: KbLineStatusSchema,
+});
+
+export const KbPreviewSectionSchema = z.object({
+  id: z.string(),
+  heading: z.string().nullable(),
+  lines: z.array(KbPreviewLineSchema),
+});
+
+export const KbSanitizeCountsSchema = z.object({
+  visible: z.number().int().min(0),
+  freeStripped: z.number().int().min(0),
+  hiddenPlaceholder: z.number().int().min(0),
+  hiddenDisabled: z.number().int().min(0),
+});
+
+export const KbPreviewResponseSchema = z.object({
+  sourceId: z.uuid(),
+  /** Exactly the text that is (or will be, once re-indexed) chunked for the AI. */
+  text: z.string(),
+  sections: z.array(KbPreviewSectionSchema),
+  counts: KbSanitizeCountsSchema,
+  hiddenCount: z.number().int().min(0),
+  generation: z.number().int().min(0),
+  /** The indexed chunks already reflect `generation`. */
+  upToDate: z.boolean(),
+});
+export type KbPreviewResponse = z.infer<typeof KbPreviewResponseSchema>;

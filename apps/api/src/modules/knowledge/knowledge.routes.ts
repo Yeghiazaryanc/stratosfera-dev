@@ -3,7 +3,10 @@ import {
   CreateTextSourceRequestSchema,
   IdParamsSchema,
   ImportUrlRequestSchema,
+  KbLineParamsSchema,
   KnowledgeSearchRequestSchema,
+  ToggleKbLineRequestSchema,
+  UpdateKbDocumentRequestSchema,
   ListKnowledgeSourcesQuerySchema,
   MANAGER_ROLES,
   PresignUploadRequestSchema,
@@ -131,6 +134,35 @@ export function createKnowledgeRouter(deps: KnowledgeRouterDeps): Router {
   router.post('/sources/:id/reindex', managersOnly, async (req, res) => {
     const { id } = parseIdParams(req.params, IdParamsSchema, 'Knowledge source');
     res.status(202).json(await knowledgeService.reindex(getAuth(req), id, req.correlationId));
+  });
+
+  // Structured (template) documents: line-level editing + "What the AI reads" preview.
+  router.get('/sources/:id/document', async (req, res) => {
+    const { id } = parseIdParams(req.params, IdParamsSchema, 'Knowledge source');
+    res.json(await knowledgeService.getDocument(getAuth(req).tenantId, id));
+  });
+
+  router.get('/sources/:id/preview', async (req, res) => {
+    const { id } = parseIdParams(req.params, IdParamsSchema, 'Knowledge source');
+    res.json(await knowledgeService.preview(getAuth(req).tenantId, id));
+  });
+
+  router.put('/sources/:id/document', managersOnly, async (req, res) => {
+    const { id } = parseIdParams(req.params, IdParamsSchema, 'Knowledge source');
+    const input = UpdateKbDocumentRequestSchema.parse(req.body);
+    res
+      .status(202)
+      .json(await knowledgeService.updateDocument(getAuth(req), id, input, req.correlationId));
+  });
+
+  router.patch('/sources/:id/lines/:lineId', managersOnly, async (req, res) => {
+    const { id, lineId } = parseIdParams(req.params, KbLineParamsSchema, 'Knowledge line');
+    const { enabled } = ToggleKbLineRequestSchema.parse(req.body);
+    res
+      .status(202)
+      .json(
+        await knowledgeService.toggleLine(getAuth(req), id, lineId, enabled, req.correlationId),
+      );
   });
 
   router.delete('/sources/:id', managersOnly, async (req, res) => {

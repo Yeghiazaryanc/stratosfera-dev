@@ -262,7 +262,9 @@ export async function importServices(
       data: {
         description: row.description,
         durationMinutes: row.durationMinutes,
+        // A spreadsheet row always carries an explicit price.
         priceMinor: row.priceMinor,
+        priceStatus: 'SET',
         currency: row.currency,
       },
     });

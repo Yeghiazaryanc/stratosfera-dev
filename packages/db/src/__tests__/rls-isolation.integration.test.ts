@@ -243,6 +243,35 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
     expect(await prisma.bookingResource.count()).toBe(0);
   });
 
+  it('7b. template KB sources are unique per tenant only, invisible across tenants', async () => {
+    const templateSource = (tenantId: string) =>
+      withTenantContext(tenantId, (tx) =>
+        tx.knowledgeSource.create({
+          data: {
+            tenantId,
+            title: 'Dental — Starter knowledge base',
+            type: 'FAQ',
+            status: 'READY',
+            templateKey: 'dental',
+            locale: 'hy',
+            document: { version: 1, sections: [] },
+          },
+        }),
+      );
+    // Same (template_key, locale) in two tenants: the partial unique index is tenant-scoped.
+    await templateSource(tenantA.id);
+    await templateSource(tenantB.id);
+    // …but a second copy within one tenant is rejected.
+    await expect(templateSource(tenantA.id)).rejects.toSatisfy((err: unknown) =>
+      isUniqueViolationOnModel(err, 'KnowledgeSource'),
+    );
+    const seenByA = await withTenantContext(tenantA.id, (tx) =>
+      tx.knowledgeSource.findMany({ where: { templateKey: 'dental' }, select: { tenantId: true } }),
+    );
+    expect(seenByA).toEqual([{ tenantId: tenantA.id }]);
+    expect(await prisma.knowledgeSource.count()).toBe(0);
+  });
+
   it('8. waitlist_entries has ENABLE + FORCE row-level security and isolates tenants', async () => {
     const [flags] = await prisma.$queryRaw<{ rls: boolean; force: boolean }[]>`
       SELECT relrowsecurity AS rls, relforcerowsecurity AS force

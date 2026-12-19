@@ -5,6 +5,7 @@ import {
   type DetectedLanguage,
   type KnowledgeSearchHit,
   type MessageContentType,
+  PriceStatusSchema,
   TTS_LANGUAGES,
   isAfterHours,
   type Weekday,
@@ -206,6 +207,7 @@ export async function loadTurnContext(
             description: s.description,
             durationMinutes: s.durationMinutes,
             priceMinor: s.priceMinor,
+            priceStatus: PriceStatusSchema.parse(s.priceStatus),
             currency: s.currency,
           },
         ]

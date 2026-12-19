@@ -3,13 +3,13 @@
 import {
   type ApplyTemplateRequest,
   ApplyTemplateResponseSchema,
+  type CatalogLocale,
   DashboardSummaryResponseSchema,
-  type IndustryTemplateSlug,
-  IndustryTemplateListResponseSchema,
+  type IndustryKey,
+  TemplateCatalogResponseSchema,
 } from '@stratosfera/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiJson } from '@/lib/api-client';
-import type { ActiveLocale } from '@/lib/i18n/config';
 import { queryKeys } from '@/lib/query-keys';
 
 /**
@@ -26,23 +26,31 @@ export function useDashboardSummary({ staleTime = 0 }: { staleTime?: number } = 
   });
 }
 
-export function useTemplates(locale: ActiveLocale, enabled = true) {
+/**
+ * Template catalog in ONE content language. `locale: null` lets the API pick
+ * the workspace default (hy → hy, otherwise en); the response echoes it.
+ */
+export function useTemplateCatalog(locale: CatalogLocale | null, enabled = true) {
   return useQuery({
-    queryKey: queryKeys.templates(locale),
+    queryKey: queryKeys.templates(locale ?? 'default'),
     enabled,
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: 60_000,
     queryFn: ({ signal }) =>
-      apiJson(`/api/v1/templates?locale=${locale}`, IndustryTemplateListResponseSchema, {
-        signal,
-      }),
+      apiJson(
+        locale === null
+          ? '/api/v1/templates/catalog'
+          : `/api/v1/templates/catalog?locale=${locale}`,
+        TemplateCatalogResponseSchema,
+        { signal },
+      ),
   });
 }
 
 export function useApplyTemplate() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ slug, ...body }: ApplyTemplateRequest & { slug: IndustryTemplateSlug }) =>
-      apiJson(`/api/v1/templates/${slug}/apply`, ApplyTemplateResponseSchema, {
+    mutationFn: ({ key, ...body }: ApplyTemplateRequest & { key: IndustryKey }) =>
+      apiJson(`/api/v1/templates/${key}/apply`, ApplyTemplateResponseSchema, {
         method: 'POST',
         body,
       }),
@@ -52,6 +60,7 @@ export function useApplyTemplate() {
         queryClient.invalidateQueries({ queryKey: queryKeys.services }),
         queryClient.invalidateQueries({ queryKey: queryKeys.aiConfig }),
         queryClient.invalidateQueries({ queryKey: queryKeys.knowledgeSources }),
+        queryClient.invalidateQueries({ queryKey: ['templates'] }),
       ]);
     },
   });

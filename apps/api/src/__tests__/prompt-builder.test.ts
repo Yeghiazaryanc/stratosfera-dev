@@ -11,6 +11,7 @@ const SERVICES: CatalogService[] = [
     description: null,
     durationMinutes: 45,
     priceMinor: 2_500,
+    priceStatus: 'SET',
     currency: 'USD',
   },
 ];
@@ -38,6 +39,37 @@ const BASE: PromptInput = {
   services: SERVICES,
   knowledgeChunks: [],
 };
+
+describe('buildSystemPrompt — price status in the catalog', () => {
+  it('never renders an UNSET price as 0 and marks FREE services as free', () => {
+    const base: CatalogService = {
+      id: '00000000-0000-4000-8000-0000000000b2',
+      name: 'Whitening',
+      description: null,
+      durationMinutes: 45,
+      priceMinor: 0,
+      priceStatus: 'UNSET',
+      currency: 'USD',
+    };
+    const prompt = buildSystemPrompt({
+      ...BASE,
+      services: [
+        ...SERVICES,
+        base,
+        {
+          ...base,
+          id: '00000000-0000-4000-8000-0000000000b3',
+          name: 'Check-up',
+          priceStatus: 'FREE',
+        },
+      ],
+    });
+    expect(prompt).toContain('- Whitening: price to be confirmed by the team, 45 min');
+    expect(prompt).toContain('- Check-up: free, 45 min');
+    expect(prompt).not.toMatch(/Whitening: \$0/);
+    expect(prompt).toContain('hasUnsetPrice');
+  });
+});
 
 describe('buildSystemPrompt — production messaging rules', () => {
   it('forbids markdown and asks for plain text in messengers', () => {

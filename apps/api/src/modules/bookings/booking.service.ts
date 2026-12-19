@@ -20,6 +20,7 @@ import {
   type CategoryPool,
   DEFAULT_MIN_LEAD_MINUTES,
   type ListBookingsQuery,
+  type PriceStatus,
   type TimeInterval,
   bookableResources,
   categoryTitlePrefix,
@@ -46,6 +47,7 @@ import {
   loadDbBusy,
   mergeBusy,
   toAvailabilityResource,
+  totalQuotablePrice,
   widen,
 } from './booking-context';
 import {
@@ -171,7 +173,9 @@ export interface ComboResult {
   created: boolean;
   /** Per leg: Google event written (false → PENDING_SYNC, retried in the background). */
   calendarSynced: boolean[];
-  totalValueMinor: number;
+  /** null when any leg's service is not priced yet (`UNSET`) — never quote a partial total. */
+  totalValueMinor: number | null;
+  hasUnsetPrice: boolean;
   businessAddress: string | null;
   googleMapsUrl: string | null;
   depositPaymentUrl: string | null;
@@ -183,6 +187,8 @@ export interface RescheduleBookingInput extends BookingTime {
 
 export interface BookingResult {
   booking: BookingDto;
+  /** Price status of the booked service (`UNSET` → the value is not quotable). */
+  priceStatus: PriceStatus;
   /** False when an idempotent retry returned the existing booking. */
   created: boolean;
   calendarSynced: boolean;
@@ -1048,6 +1054,7 @@ export function createBookingService(deps: BookingServiceDeps) {
       }
       return {
         booking,
+        priceStatus: ctx.service.priceStatus,
         created: outcome.created,
         calendarSynced,
         businessAddress: ctx.settings.businessAddress,
@@ -1186,6 +1193,7 @@ export function createBookingService(deps: BookingServiceDeps) {
       );
       return {
         booking,
+        priceStatus: ctx.service.priceStatus,
         created: false,
         calendarSynced,
         businessAddress: ctx.settings.businessAddress,
@@ -1491,7 +1499,8 @@ export function createBookingService(deps: BookingServiceDeps) {
         legs,
         created: outcome.created,
         calendarSynced: synced,
-        totalValueMinor: legs.reduce((sum, l) => sum + l.estimatedValueMinor, 0),
+        totalValueMinor: totalQuotablePrice(ctx.services, quantity),
+        hasUnsetPrice: ctx.services.some((svc) => svc.priceStatus === 'UNSET'),
         businessAddress: ctx.settings.businessAddress,
         googleMapsUrl: ctx.settings.googleMapsUrl,
         depositPaymentUrl: ctx.settings.depositPaymentUrl,

@@ -326,6 +326,8 @@ model AiConfig {
   messageDebounceSeconds  Int         @default(12) @map("message_debounce_seconds")
   // Phase 2.5 Wave 2: timed AI pause after a human reply (CHECK 30..60 in migration 0010)
   humanReplyPauseMinutes  Int         @default(30) @map("human_reply_pause_minutes")
+  appliedTemplateKey      String?     @map("applied_template_key")
+  appliedTemplateLocale   String?     @map("applied_template_locale")
   updatedAt               DateTime    @updatedAt @map("updated_at")
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -338,17 +340,25 @@ model AiConfig {
 // ==========================================
 
 model KnowledgeSource {
-  id           String              @id @default(uuid()) @db.Uuid
-  tenantId     String              @map("tenant_id") @db.Uuid
-  title        String
-  type         KnowledgeSourceType
-  status       IndexingStatus      @default(PENDING)
-  storageKey   String?             @map("storage_key")
-  sourceUrl    String?             @map("source_url")
-  contentHash  String?             @map("content_hash")
-  errorMessage String?             @map("error_message")
-  createdAt    DateTime            @default(now()) @map("created_at")
-  updatedAt    DateTime            @updatedAt @map("updated_at")
+  id                String              @id @default(uuid()) @db.Uuid
+  tenantId          String              @map("tenant_id") @db.Uuid
+  title             String
+  type              KnowledgeSourceType
+  status            IndexingStatus      @default(PENDING)
+  storageKey        String?             @map("storage_key")
+  sourceUrl         String?             @map("source_url")
+  contentHash       String?             @map("content_hash")
+  errorMessage      String?             @map("error_message")
+  /// Structured editable template document (Zod `KbDocumentSchema`); null for blob sources.
+  document          Json?
+  locale            String?
+  templateKey       String?             @map("template_key")
+  indexGeneration   Int                 @default(0) @map("index_generation")
+  indexedGeneration Int?                @map("indexed_generation")
+  hiddenLineCount   Int                 @default(0) @map("hidden_line_count")
+  editedAt          DateTime?           @map("edited_at") @db.Timestamptz(3)
+  createdAt         DateTime            @default(now()) @map("created_at")
+  updatedAt         DateTime            @updatedAt @map("updated_at")
 
   tenant Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   chunks KnowledgeChunk[]
@@ -489,6 +499,8 @@ model Service {
   durationMinutes Int      @map("duration_minutes")
   // Minor currency units (integer) to prevent floating-point rounding bugs
   priceMinor      Int      @map("price_minor")
+  /// SET | FREE | UNSET (CHECK in 0011; non-SET ⇒ price_minor = 0).
+  priceStatus     String   @default("SET") @map("price_status")
   currency        String   @default("AMD")
   // Free-text category (CHECK 1..60 in migration 0009); matched via a normalized key
   category        String?

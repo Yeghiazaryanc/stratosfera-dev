@@ -1,21 +1,16 @@
 import {
+  AppError,
   ApplyTemplateRequestSchema,
-  INDUSTRY_TEMPLATES,
-  type IndustryTemplateListResponse,
-  ListTemplatesQuerySchema,
   MANAGER_ROLES,
-  TemplateSlugParamsSchema,
+  TemplateCatalogQuerySchema,
+  TemplateKeyParamsSchema,
+  resolveIndustryKey,
 } from '@stratosfera/shared';
-import { withTenantContext } from '@stratosfera/db';
 import { type RequestHandler, Router } from 'express';
 import { requireRole } from '../../middleware/auth';
 import { getAuth } from '../auth/auth-context';
 import { parseIdParams } from '../shared/params';
-import {
-  type TemplatesService,
-  listTemplateSummaries,
-  loadTenantCurrency,
-} from './templates.service';
+import type { TemplatesService } from './templates.service';
 
 export interface TemplatesRouterDeps {
   authenticate: RequestHandler;
@@ -26,24 +21,20 @@ export function createTemplatesRouter(deps: TemplatesRouterDeps): Router {
   const router = Router();
   router.use(deps.authenticate);
 
-  router.get('/', async (req, res) => {
-    const auth = getAuth(req);
-    const { locale } = ListTemplatesQuerySchema.parse(req.query);
-    const currency = await withTenantContext(auth.tenantId, (tx) =>
-      loadTenantCurrency(tx, auth.tenantId),
-    );
-    const body: IndustryTemplateListResponse = {
-      items: listTemplateSummaries(locale, currency),
-    };
-    res.json(body);
+  /** 7 categories → 15 sub-templates, in ONE content language. */
+  router.get('/catalog', async (req, res) => {
+    const { locale } = TemplateCatalogQuerySchema.parse(req.query);
+    res.json(await deps.templatesService.catalog(getAuth(req).tenantId, locale));
   });
 
-  router.post('/:slug/apply', requireRole(...MANAGER_ROLES), async (req, res) => {
-    const auth = getAuth(req);
-    const { slug } = parseIdParams(req.params, TemplateSlugParamsSchema, 'Template');
+  /** `:key` is a catalog key (`dental`) or a legacy v1 slug (`dental-clinic`). */
+  router.post('/:key/apply', requireRole(...MANAGER_ROLES), async (req, res) => {
+    const { key } = parseIdParams(req.params, TemplateKeyParamsSchema, 'Template');
+    const industryKey = resolveIndustryKey(key);
+    if (industryKey === null) throw new AppError('NOT_FOUND', 'Template not found');
     const input = ApplyTemplateRequestSchema.parse(req.body);
     res.json(
-      await deps.templatesService.apply(auth, INDUSTRY_TEMPLATES[slug], input, req.correlationId),
+      await deps.templatesService.apply(getAuth(req), industryKey, input, req.correlationId),
     );
   });
 

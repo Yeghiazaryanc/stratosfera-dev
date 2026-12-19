@@ -1,4 +1,4 @@
-import type { IndustryTemplateSlug } from '@stratosfera/shared';
+import type { CategoryKey } from '@stratosfera/shared';
 import {
   BedDoubleIcon,
   CarIcon,
@@ -10,12 +10,13 @@ import {
   UtensilsIcon,
 } from 'lucide-react';
 
-export const INDUSTRY_ICONS: Readonly<Record<IndustryTemplateSlug, LucideIcon>> = {
-  'beauty-salon': SparklesIcon,
-  'dental-clinic': StethoscopeIcon,
-  'hotel-resort': BedDoubleIcon,
-  restaurant: UtensilsIcon,
-  'sports-club': DumbbellIcon,
-  entertainment: PartyPopperIcon,
-  'auto-service-detailing': CarIcon,
+/** One icon per template category (Step 1 of the picker, landing page). */
+export const CATEGORY_ICONS: Readonly<Record<CategoryKey, LucideIcon>> = {
+  medical_dental: StethoscopeIcon,
+  beauty_spa: SparklesIcon,
+  hospitality: BedDoubleIcon,
+  restaurant_cafe: UtensilsIcon,
+  sports_fitness: DumbbellIcon,
+  entertainment_kids: PartyPopperIcon,
+  auto_service: CarIcon,
 };

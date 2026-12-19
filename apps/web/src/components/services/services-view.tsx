@@ -1,6 +1,6 @@
 'use client';
 
-import { type ServiceDto, type SupportedCurrency, formatMinorCurrency } from '@stratosfera/shared';
+import type { ServiceDto, SupportedCurrency } from '@stratosfera/shared';
 import {
   FileSpreadsheetIcon,
   Loader2Icon,
@@ -20,11 +20,23 @@ import { useCanManage } from '@/hooks/use-session';
 import { useWorkspace } from '@/hooks/use-workspace';
 import { useDeactivateService, useServices, useUpdateService } from '@/hooks/use-services';
 import { errorMessage } from '@/lib/api-client';
+import { servicePriceLabel } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ServiceDialog } from './service-dialog';
 import { ServicesImportDialog } from './services-import-dialog';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
+
+/** Fixed price as an amount; FREE / UNSET as a badge (never "0 AMD"). */
+function ServicePrice({ service }: { service: ServiceDto }) {
+  const { t } = useI18n();
+  const label = servicePriceLabel(service.priceMinor, service.priceStatus, service.currency, {
+    free: t.services.priceFree,
+    unset: t.services.priceUnset,
+  });
+  if (service.priceStatus === 'SET') return <>{label}</>;
+  return <Badge variant={service.priceStatus === 'FREE' ? 'success' : 'warning'}>{label}</Badge>;
+}
 
 export function ServicesView() {
   const { t } = useI18n();
@@ -207,7 +219,7 @@ export function ServicesView() {
                     {fmt(t.common.minutesShort, { n: s.durationMinutes })}
                   </span>
                   <span className="font-semibold">
-                    {formatMinorCurrency(s.priceMinor, s.currency)}
+                    <ServicePrice service={s} />
                   </span>
                 </div>
                 {canManage && <div className="mt-2 border-t pt-2">{renderActions(s)}</div>}
@@ -260,7 +272,7 @@ export function ServicesView() {
                         {fmt(t.common.minutesShort, { n: s.durationMinutes })}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums">
-                        {formatMinorCurrency(s.priceMinor, s.currency)}
+                        <ServicePrice service={s} />
                       </td>
                       <td className="px-4 py-3">
                         <Badge variant={s.isActive ? 'success' : 'outline'}>

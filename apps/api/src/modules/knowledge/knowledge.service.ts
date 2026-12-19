@@ -5,6 +5,10 @@ import {
   CONTENT_TYPE_BY_EXT,
   type CreateTextSourceRequest,
   type ImportUrlRequest,
+  type KbDocument,
+  type KbDocumentResponse,
+  KbDocumentSchema,
+  type KbPreviewResponse,
   KNOWLEDGE_CHUNK_PREVIEW_LIMIT,
   KNOWLEDGE_MAX_UPLOAD_BYTES,
   KNOWLEDGE_UPLOAD_EXPIRES_SEC,
@@ -18,8 +22,11 @@ import {
   type PresignUploadRequest,
   type PresignUploadResponse,
   UPLOAD_CONTENT_TYPES,
+  type UpdateKbDocumentRequest,
   UploadContentTypeSchema,
   maxUploadBytesFor,
+  sanitizeKnowledgeDocument,
+  setKbLineEnabled,
 } from '@stratosfera/shared';
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
 import type { Logger } from '../../lib/logger';
@@ -69,9 +76,35 @@ export function toKnowledgeSourceDto(row: SourceRow): KnowledgeSourceDto {
     chunkCount: row._count.chunks,
     hasFile: row.storageKey !== null,
     sourceUrl: row.sourceUrl,
+    templateKey: row.templateKey,
+    locale: row.locale,
+    editable: row.document !== null,
+    hiddenLineCount: row.hiddenLineCount,
+    reindexPending: isReindexPending(row),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   });
+}
+
+/** A structured document whose latest saved generation is not indexed yet. */
+function isReindexPending(row: {
+  document: Prisma.JsonValue;
+  indexGeneration: number;
+  indexedGeneration: number | null;
+}): boolean {
+  return row.document !== null && (row.indexedGeneration ?? -1) < row.indexGeneration;
+}
+
+/** The source's structured document; 409 for sources without one (uploads, URLs). */
+function requireDocument(row: SourceRow): KbDocument {
+  if (row.document === null) {
+    throw new AppError('CONFLICT', 'This knowledge source has no editable document');
+  }
+  const parsed = KbDocumentSchema.safeParse(row.document);
+  if (!parsed.success) {
+    throw new AppError('CONFLICT', 'This knowledge document is invalid and cannot be edited');
+  }
+  return parsed.data;
 }
 
 async function findSource(tx: Tx, id: string): Promise<SourceRow> {
@@ -87,18 +120,33 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
    * Enqueues indexing after the DB commit. If Redis is down the source is
    * marked FAILED (so the UI never polls forever) and the client gets 503.
    */
-  async function enqueueOrFail(tenantId: string, sourceId: string, correlationId: string) {
+  async function enqueueOrFail(
+    tenantId: string,
+    sourceId: string,
+    correlationId: string,
+    generation?: number,
+  ) {
     try {
-      await indexingQueue.enqueue({ tenantId, sourceId, correlationId });
+      await indexingQueue.enqueue({
+        tenantId,
+        sourceId,
+        correlationId,
+        ...(generation !== undefined && { generation }),
+      });
     } catch (err: unknown) {
       logger.error({ err, correlationId, sourceId }, 'failed to enqueue knowledge indexing');
       try {
-        await withTenantContext(tenantId, (tx) =>
-          tx.knowledgeSource.updateMany({
-            where: { id: sourceId },
+        // A READY source keeps serving its last good chunks; only the error is recorded.
+        await withTenantContext(tenantId, async (tx) => {
+          await tx.knowledgeSource.updateMany({
+            where: { id: sourceId, status: 'READY' },
+            data: { errorMessage: ENQUEUE_FAILED_MESSAGE },
+          });
+          await tx.knowledgeSource.updateMany({
+            where: { id: sourceId, status: { not: 'READY' } },
             data: { status: 'FAILED', errorMessage: ENQUEUE_FAILED_MESSAGE },
-          }),
-        );
+          });
+        });
       } catch (secondary: unknown) {
         // The client still gets the 503 for the original enqueue failure.
         logger.error(
@@ -119,6 +167,66 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
       // The DB row is already gone; an orphaned blob is harmless and logged for cleanup.
       logger.warn({ err, correlationId }, 'failed to delete knowledge object from storage');
     }
+  }
+
+  /**
+   * Saves a new document generation in one TX (optimistic on
+   * `expectedGeneration`), then enqueues the re-index after commit. A READY
+   * source stays READY — its current chunks keep answering until the worker
+   * atomically swaps in the new generation (zero-downtime RAG).
+   */
+  async function saveDocumentGeneration(
+    auth: AuthContext,
+    id: string,
+    correlationId: string,
+    change: {
+      expectedGeneration?: number;
+      /** New document; omitted → re-index the current one unchanged. */
+      next?: (current: KbDocument) => KbDocument;
+      action: string;
+      metadata?: Record<string, string | number | boolean>;
+    },
+  ): Promise<KnowledgeSourceDto> {
+    const { row, generation } = await withTenantContext(auth.tenantId, async (tx) => {
+      const source = await findSource(tx, id);
+      const current = requireDocument(source);
+      const expected = change.expectedGeneration ?? source.indexGeneration;
+      if (expected !== source.indexGeneration) {
+        throw new AppError(
+          'CONFLICT',
+          'This document was changed in another tab or by a teammate. Reload to see the latest version.',
+        );
+      }
+      const document = change.next === undefined ? undefined : change.next(current);
+      // Guarded on the generation we read: a concurrent save makes this a no-op.
+      const { count } = await tx.knowledgeSource.updateMany({
+        where: { id, indexGeneration: expected },
+        data: {
+          ...(document !== undefined && { document, editedAt: new Date() }),
+          indexGeneration: { increment: 1 },
+          errorMessage: null,
+          ...(source.status !== 'READY' && { status: 'PENDING' }),
+        },
+      });
+      if (count === 0) {
+        throw new AppError(
+          'CONFLICT',
+          'This document was changed in another tab or by a teammate. Reload to see the latest version.',
+        );
+      }
+      await writeAudit(tx, {
+        tenantId: auth.tenantId,
+        actorUserId: auth.userId,
+        action: change.action,
+        resourceType: 'knowledge_source',
+        resourceId: id,
+        metadata: { generation: expected + 1, ...change.metadata },
+        correlationId,
+      });
+      return { row: await findSource(tx, id), generation: expected + 1 };
+    });
+    await enqueueOrFail(auth.tenantId, id, correlationId, generation);
+    return toKnowledgeSourceDto(row);
   }
 
   return {
@@ -396,6 +504,15 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
       id: string,
       correlationId: string,
     ): Promise<KnowledgeSourceDto> {
+      const isDocument = await withTenantContext(auth.tenantId, async (tx) => {
+        const source = await findSource(tx, id);
+        return source.document !== null;
+      });
+      if (isDocument) {
+        return saveDocumentGeneration(auth, id, correlationId, {
+          action: 'knowledge.source.reindexed',
+        });
+      }
       const row = await withTenantContext(auth.tenantId, async (tx) => {
         const source = await findSource(tx, id);
         if (source.storageKey === null) {
@@ -437,6 +554,75 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
         return source.storageKey;
       });
       if (storageKey !== null) await bestEffortDelete(storageKey, correlationId);
+    },
+
+    async getDocument(tenantId: string, id: string): Promise<KbDocumentResponse> {
+      return withTenantContext(tenantId, async (tx) => {
+        const source = await findSource(tx, id);
+        return {
+          sourceId: source.id,
+          templateKey: toKnowledgeSourceDto(source).templateKey,
+          locale: toKnowledgeSourceDto(source).locale,
+          document: requireDocument(source),
+          generation: source.indexGeneration,
+          editedAt: source.editedAt?.toISOString() ?? null,
+        };
+      });
+    },
+
+    /** Full document save (owner edits); optimistic on `expectedGeneration`. */
+    async updateDocument(
+      auth: AuthContext,
+      id: string,
+      input: UpdateKbDocumentRequest,
+      correlationId: string,
+    ): Promise<KnowledgeSourceDto> {
+      const rendered = sanitizeKnowledgeDocument(input.document);
+      return saveDocumentGeneration(auth, id, correlationId, {
+        expectedGeneration: input.expectedGeneration,
+        next: () => input.document,
+        action: 'knowledge.document.updated',
+        metadata: {
+          visibleLines: rendered.counts.visible + rendered.counts.freeStripped,
+          hiddenLines: rendered.hiddenCount,
+        },
+      });
+    },
+
+    /** Enable / disable one promotional line. */
+    async toggleLine(
+      auth: AuthContext,
+      id: string,
+      lineId: string,
+      enabled: boolean,
+      correlationId: string,
+    ): Promise<KnowledgeSourceDto> {
+      return saveDocumentGeneration(auth, id, correlationId, {
+        next: (current) => {
+          const next = setKbLineEnabled(current, lineId, enabled);
+          if (next === null) throw new AppError('NOT_FOUND', 'Promotional line not found');
+          return next;
+        },
+        action: 'knowledge.document.line_toggled',
+        metadata: { lineId, enabled },
+      });
+    },
+
+    /** "What the AI reads": the sanitized text of the saved document generation. */
+    async preview(tenantId: string, id: string): Promise<KbPreviewResponse> {
+      return withTenantContext(tenantId, async (tx) => {
+        const source = await findSource(tx, id);
+        const rendered = sanitizeKnowledgeDocument(requireDocument(source));
+        return {
+          sourceId: source.id,
+          text: rendered.text,
+          sections: rendered.sections,
+          counts: rendered.counts,
+          hiddenCount: rendered.hiddenCount,
+          generation: source.indexGeneration,
+          upToDate: source.status === 'READY' && !isReindexPending(source),
+        };
+      });
     },
 
     async search(tenantId: string, query: string, topN: number): Promise<KnowledgeSearchResponse> {

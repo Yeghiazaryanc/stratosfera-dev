@@ -7,6 +7,8 @@ import {
   type BusyInterval,
   type CalendarBlocks,
   type CategoryPool,
+  type PriceStatus,
+  PriceStatusSchema,
   type TimeInterval,
   categoryKey,
   classifyCalendarEvents,
@@ -42,6 +44,8 @@ export interface BookableService {
   name: string;
   durationMinutes: number;
   priceMinor: number;
+  /** `UNSET` → the price is not filled in: never quote `priceMinor` (0) to customers. */
+  priceStatus: PriceStatus;
   currency: string;
   category: string | null;
   /** Normalized `category` (see `categoryKey`). */
@@ -95,6 +99,7 @@ const SERVICE_SELECT = {
   name: true,
   durationMinutes: true,
   priceMinor: true,
+  priceStatus: true,
   currency: true,
   category: true,
 } as const;
@@ -104,10 +109,27 @@ function toBookableService(row: {
   name: string;
   durationMinutes: number;
   priceMinor: number;
+  priceStatus: string;
   currency: string;
   category: string | null;
 }): BookableService {
-  return { ...row, categoryKey: categoryKey(row.category) };
+  return {
+    ...row,
+    // DB CHECK guarantees SET | FREE | UNSET; parse keeps the type honest.
+    priceStatus: PriceStatusSchema.parse(row.priceStatus),
+    categoryKey: categoryKey(row.category),
+  };
+}
+
+/** Combined price of several services; null when any of them is not priced yet. */
+export function totalQuotablePrice(
+  services: readonly Pick<BookableService, 'priceMinor' | 'priceStatus'>[],
+  multiplier: number,
+): number | null {
+  if (services.some((s) => s.priceStatus === 'UNSET')) return null;
+  return (
+    services.reduce((sum, s) => sum + (s.priceStatus === 'FREE' ? 0 : s.priceMinor), 0) * multiplier
+  );
 }
 
 async function loadActiveResources(tx: Tx, tenantId: string): Promise<BookingResourceRow[]> {

@@ -91,6 +91,8 @@ type Phrase =
   | 'pricesAll'
   | 'pricesMatched'
   | 'minutes'
+  | 'free'
+  | 'priceTbc'
   | 'noCatalog'
   | 'hours'
   | 'booking'
@@ -106,6 +108,8 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     pricesAll: 'Ահա մեր ծառայություններն ու գները՝',
     pricesMatched: 'Ահա այս ծառայության մանրամասները՝',
     minutes: 'րոպե',
+    free: 'անվճար',
+    priceTbc: 'գինը կհաստատի մեր թիմը',
     noCatalog: 'Գների մասին մեր ադմինիստրատորը շուտով կտեղեկացնի Ձեզ։',
     hours: 'Մեր աշխատանքային ժամերն են՝',
     booking:
@@ -122,6 +126,8 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     pricesAll: 'Вот наши услуги и цены:',
     pricesMatched: 'Вот информация по услуге:',
     minutes: 'мин',
+    free: 'бесплатно',
+    priceTbc: 'цену уточнит наша команда',
     noCatalog: 'Наш администратор скоро сообщит вам цены.',
     hours: 'Наш график работы:',
     booking:
@@ -137,6 +143,8 @@ const PHRASES: Readonly<Record<LanguageCode, Readonly<Record<Phrase, string>>>> 
     pricesAll: 'Here are our services and prices:',
     pricesMatched: 'Here are the details:',
     minutes: 'min',
+    free: 'free',
+    priceTbc: 'price to be confirmed by our team',
     noCatalog: 'Our administrator will share prices with you shortly.',
     hours: 'Our working hours:',
     booking:
@@ -257,9 +265,13 @@ export function composeMockReply(input: LlmGenerateInput): { text: string; lang:
   } else if (toList.length > 0) {
     lines.push(matched.length > 0 ? p.pricesMatched : p.pricesAll);
     for (const s of toList) {
-      lines.push(
-        `• ${s.name} — ${formatMinorCurrency(s.priceMinor, s.currency)}, ${String(s.durationMinutes)} ${p.minutes}`,
-      );
+      const price =
+        s.priceStatus === 'UNSET'
+          ? p.priceTbc
+          : s.priceStatus === 'FREE'
+            ? p.free
+            : formatMinorCurrency(s.priceMinor, s.currency);
+      lines.push(`• ${s.name} — ${price}, ${String(s.durationMinutes)} ${p.minutes}`);
     }
   }
   if (intents.has('hours')) {

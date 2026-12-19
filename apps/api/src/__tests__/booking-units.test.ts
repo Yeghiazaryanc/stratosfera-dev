@@ -373,6 +373,7 @@ describe('booking tools', () => {
           inputs.push(input);
           const result: BookingResult = {
             booking,
+            priceStatus: 'SET',
             created: true,
             calendarSynced: false,
             businessAddress: null,

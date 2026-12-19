@@ -14,6 +14,8 @@ import {
   WaitlistPageSchema,
   WebhookTestResponseSchema,
   addLocalDays,
+  getSubTemplate,
+  templateKbTitle,
   toLocalDate,
   toLocalTime,
   zonedDateTimeToUtc,
@@ -308,8 +310,9 @@ describe('AI config: outbound webhook (SSRF + encrypted secret)', () => {
 });
 
 describe('Auto Service & Detailing template', () => {
-  it('applies services, FAQ, the 4-question prompt, HOURLY mode and Vision', async () => {
+  it('applies services, KB, the 4-question prompt, HOURLY mode and Vision (legacy slug)', async () => {
     const owner = await fixtures.registerOwner(app, 'auto-service');
+    const auto = getSubTemplate('auto_repair_service');
     await owner.agent
       .post('/api/v1/templates/auto-service-detailing/apply')
       .send({ mode: 'replace', locale: 'en' })
@@ -320,29 +323,23 @@ describe('Auto Service & Detailing template', () => {
     );
     expect(config.visionEnabled).toBe(true);
     expect(config.bookingMode).toBe('HOURLY');
-    expect(config.personaName).toBe('Davit');
+    expect(config.personaName).toBe(auto.locales.en.personaName);
+    expect(config.appliedTemplateKey).toBe('auto_repair_service');
     expect(config.systemPromptOverride).toContain(AUTO_SERVICE_QUALIFICATION_RULE);
 
     const tenantId = owner.me.tenant.id;
-    const { services, faq } = await withTenantContext(tenantId, async (tx) => ({
+    const { services, kb } = await withTenantContext(tenantId, async (tx) => ({
       services: await tx.service.findMany({ where: { tenantId, isActive: true } }),
-      faq: await tx.knowledgeSource.findFirst({
-        where: { tenantId, title: 'Auto Service & Detailing — Starter FAQ' },
+      kb: await tx.knowledgeSource.findFirst({
+        where: { tenantId, title: templateKbTitle(auto, 'en') },
         include: { _count: { select: { chunks: true } } },
       }),
     }));
-    expect(services.map((s) => s.name)).toEqual(
-      expect.arrayContaining([
-        'Full detailing',
-        'Ceramic coating',
-        'Interior deep clean',
-        'Oil & filter service',
-        'Brake inspection',
-        'Paint correction / scratch estimate',
-      ]),
+    expect(services.map((s) => s.name).sort()).toEqual(
+      auto.locales.en.services.map((s) => s.name).sort(),
     );
-    expect(faq?.status).toBe('READY');
-    expect(faq?._count.chunks).toBe(5);
+    expect(kb?.status).toBe('READY');
+    expect(kb?._count.chunks).toBeGreaterThan(0);
   });
 });
 

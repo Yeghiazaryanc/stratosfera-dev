@@ -2,6 +2,7 @@ import { withTenantContext } from '@stratosfera/db';
 import {
   type KnowledgeMatchType,
   type KnowledgeSearchHit,
+  containsPlaceholder,
   toPgVectorLiteral,
 } from '@stratosfera/shared';
 import type { EmbeddingProvider } from '../ai/embedding-provider';
@@ -159,7 +160,12 @@ export async function retrieveKnowledge(
     return { vectorRows, trigramRows };
   });
 
-  return reciprocalRankFusion(vectorRows.map(toChunk), trigramRows.map(toChunk), {
+  // Defence in depth: chunks indexed before the KB sanitizer existed (or by any
+  // future path that bypasses it) must never put a raw template placeholder
+  // in front of the AI.
+  const safe = (rows: readonly ChunkRow[]) =>
+    rows.filter((row) => !containsPlaceholder(row.content)).map(toChunk);
+  return reciprocalRankFusion(safe(vectorRows), safe(trigramRows), {
     topN: options.topN ?? 5,
   });
 }

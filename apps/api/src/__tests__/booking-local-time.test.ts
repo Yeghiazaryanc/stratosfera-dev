@@ -47,6 +47,7 @@ function dto(startAt: Date, endAt: Date): BookingDto {
 function result(startAt: Date): BookingResult {
   return {
     booking: dto(startAt, new Date(startAt.getTime() + 60 * 60_000)),
+    priceStatus: 'SET',
     created: true,
     calendarSynced: false,
     businessAddress: null,

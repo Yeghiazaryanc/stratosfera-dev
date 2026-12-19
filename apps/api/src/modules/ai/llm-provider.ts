@@ -5,6 +5,7 @@ import type {
   DetectedLanguage,
   LlmProviderName,
   LocalDateMapEntry,
+  PriceStatus,
   SupportedCurrency,
 } from '@stratosfera/shared';
 
@@ -20,6 +21,8 @@ export interface CatalogService {
   description: string | null;
   durationMinutes: number;
   priceMinor: number;
+  /** `UNSET` → never quote `priceMinor`; `FREE` → explicitly free. */
+  priceStatus: PriceStatus;
   currency: SupportedCurrency;
 }
 

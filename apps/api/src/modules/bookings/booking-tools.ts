@@ -20,6 +20,7 @@ import {
 import { z } from 'zod';
 import type { LlmToolDefinition, LlmToolResult, LlmToolset } from '../ai/llm-provider';
 import { ALTERNATIVE_DAYS_SCAN, type AvailabilityService } from './availability.service';
+import { type BookableService, totalQuotablePrice } from './booking-context';
 import {
   CalendarUnavailableError,
   ComboRescheduleError,
@@ -459,7 +460,9 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
         localTime: toLocalTime(startAt, deps.timezone),
         localEndDate: toLocalDate(endAt, deps.timezone),
         localEndTime: toLocalTime(endAt, deps.timezone),
-        estimatedValueMinor: b.estimatedValueMinor,
+        priceStatus: result.priceStatus,
+        // Not priced yet → no number at all: the AI says the team will confirm the price.
+        estimatedValueMinor: result.priceStatus === 'UNSET' ? null : b.estimatedValueMinor,
         currency: b.currency,
         businessAddress: result.businessAddress,
         googleMapsUrl: result.googleMapsUrl,
@@ -489,13 +492,17 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
   function comboView(
     combo: ComboSlot,
     view: {
-      services: readonly { id: string; name: string; priceMinor: number; currency: string }[];
+      services: readonly Pick<
+        BookableService,
+        'id' | 'name' | 'priceMinor' | 'priceStatus' | 'currency'
+      >[];
       resourceNames: ReadonlyMap<string, string>;
     },
     quantity: number,
   ) {
     const start = new Date(combo.startAt);
     const currency = view.services[0]?.currency ?? null;
+    const hasUnsetPrice = view.services.some((svc) => svc.priceStatus === 'UNSET');
     return {
       localDate: toLocalDate(start, deps.timezone),
       localStartTime: toLocalTime(start, deps.timezone),
@@ -503,14 +510,17 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
       legs: combo.legs.map((leg, i) => ({
         serviceId: leg.serviceId,
         serviceName: view.services[i]?.name ?? '',
+        priceStatus: view.services[i]?.priceStatus ?? 'UNSET',
         localTime: toLocalTime(new Date(leg.startAt), deps.timezone),
         localEndTime: toLocalTime(new Date(leg.endAt), deps.timezone),
         resource: { id: leg.resourceId, name: view.resourceNames.get(leg.resourceId) ?? '' },
       })),
-      // Only summed when every service shares one currency.
+      hasUnsetPrice,
+      // Only summed when every service shares one currency; never a partial total
+      // (any not-yet-priced leg → null, the AI says the team confirms the price).
       ...(currency !== null &&
         view.services.every((svc) => svc.currency === currency) && {
-          totalPriceMinor: view.services.reduce((sum, svc) => sum + svc.priceMinor, 0) * quantity,
+          totalPriceMinor: totalQuotablePrice(view.services, quantity),
           currency,
         }),
     };
@@ -541,6 +551,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
           localEndTime: toLocalTime(new Date(b.endAt), deps.timezone),
         })),
         totalValueMinor: result.totalValueMinor,
+        hasUnsetPrice: result.hasUnsetPrice,
         currency: first?.currency ?? null,
         businessAddress: result.businessAddress,
         googleMapsUrl: result.googleMapsUrl,
@@ -651,6 +662,7 @@ export function createBookingToolset(deps: BookingToolsetDeps): BookingToolset {
               available: result.available,
               ...(result.closureOverlapped && { closedByCalendar: true }),
               nightsCount: result.nightsCount,
+              priceStatus: result.priceStatus,
               totalPriceMinor: result.totalPriceMinor,
               currency: result.currency,
               checkInAt: result.startAt,

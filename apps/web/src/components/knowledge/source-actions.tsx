@@ -1,16 +1,24 @@
 'use client';
 
 import type { KnowledgeSourceDto } from '@stratosfera/shared';
-import { EyeIcon, Loader2Icon, RefreshCwIcon, Trash2Icon } from 'lucide-react';
+import {
+  EyeIcon,
+  FileTextIcon,
+  Loader2Icon,
+  PencilIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { useReindexSource } from '@/hooks/use-knowledge';
+import { isReindexInProgress, useReindexSource } from '@/hooks/use-knowledge';
 import { errorMessage } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
 
 export interface SourceActionHandlers {
   onPreview: (source: KnowledgeSourceDto) => void;
+  onEdit: (source: KnowledgeSourceDto) => void;
   onDelete: (source: KnowledgeSourceDto) => void;
 }
 
@@ -27,8 +35,11 @@ export function SourceActions({
 }) {
   const { t } = useI18n();
   const reindex = useReindexSource();
-  const busy = source.status === 'PENDING' || source.status === 'INDEXING';
+  const busy =
+    source.status === 'PENDING' || source.status === 'INDEXING' || isReindexInProgress(source);
   const reindexing = reindex.isPending && reindex.variables === source.id;
+  // Template documents re-index from the stored document; other sources need their file.
+  const canReindex = source.hasFile || source.editable;
 
   const runReindex = async () => {
     if (reindex.isPending) return;
@@ -53,14 +64,27 @@ export function SourceActions({
         <EyeIcon aria-hidden="true" />
         <span>{t.knowledge.chunks}</span>
       </Button>
+      {source.editable && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            handlers.onEdit(source);
+          }}
+          aria-label={`${canManage ? t.knowledge.editor.open : t.knowledge.editor.tabAiReads}: ${source.title}`}
+        >
+          {canManage ? <PencilIcon aria-hidden="true" /> : <FileTextIcon aria-hidden="true" />}
+          <span>{canManage ? t.knowledge.editor.open : t.knowledge.editor.tabAiReads}</span>
+        </Button>
+      )}
       {canManage && (
         <>
           <Button
             variant="ghost"
             size="sm"
             onClick={() => void runReindex()}
-            disabled={busy || reindexing || !source.hasFile}
-            title={source.hasFile ? undefined : t.knowledge.noFile}
+            disabled={busy || reindexing || !canReindex}
+            title={canReindex ? undefined : t.knowledge.noFile}
             aria-label={`${t.knowledge.reindex}: ${source.title}`}
           >
             {reindexing ? (

@@ -30,14 +30,20 @@ export function StatusPill({
 }) {
   const { t } = useI18n();
   const { label: labelKey, variant, icon: Icon, spin } = STATUS[status];
-  const label = t.knowledge[labelKey];
+  // READY + error: a background re-index failed; the previous chunks keep serving.
+  const stale = status === 'READY' && errorMessage !== null;
+  const label = stale ? t.knowledge.statusStale : t.knowledge[labelKey];
   const pill = (
-    <Badge variant={variant}>
-      <Icon className={spin ? 'animate-spin' : undefined} aria-hidden="true" />
+    <Badge variant={stale ? 'warning' : variant}>
+      {stale ? (
+        <AlertCircleIcon aria-hidden="true" />
+      ) : (
+        <Icon className={spin ? 'animate-spin' : undefined} aria-hidden="true" />
+      )}
       {label}
     </Badge>
   );
-  if (status !== 'FAILED' || errorMessage === null) return pill;
+  if ((status !== 'FAILED' && !stale) || errorMessage === null) return pill;
   return (
     <Tooltip>
       <TooltipTrigger asChild>

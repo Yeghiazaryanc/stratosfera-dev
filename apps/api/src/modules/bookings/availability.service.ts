@@ -174,7 +174,9 @@ export function createAvailabilityService(deps: AvailabilityServiceDeps) {
           startAt: result.startAt,
           endAt: result.endAt,
           nightsCount: result.nightsCount,
-          totalPriceMinor: result.totalPriceMinor,
+          // Room not priced yet → no total at all (never a 0 quote).
+          totalPriceMinor: ctx.service.priceStatus === 'UNSET' ? null : result.totalPriceMinor,
+          priceStatus: ctx.service.priceStatus,
           currency,
           available: result.resourceIds.length > 0,
           closureOverlapped: result.closureOverlapped,

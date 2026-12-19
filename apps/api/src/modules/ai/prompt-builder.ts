@@ -179,7 +179,13 @@ function formatVoiceRules(voiceReplyEnabled: boolean): string {
 function formatService(s: CatalogService, withId: boolean): string {
   const desc = s.description === null || s.description === '' ? '' : ` — ${s.description}`;
   const id = withId ? ` [id: ${s.id}]` : '';
-  return `- ${s.name}${id}: ${formatMinorCurrency(s.priceMinor, s.currency)}, ${String(s.durationMinutes)} min${desc}`;
+  const price =
+    s.priceStatus === 'UNSET'
+      ? 'price to be confirmed by the team'
+      : s.priceStatus === 'FREE'
+        ? 'free'
+        : formatMinorCurrency(s.priceMinor, s.currency);
+  return `- ${s.name}${id}: ${price}, ${String(s.durationMinutes)} min${desc}`;
 }
 
 const LATEST_LANGUAGE_DIRECTIVE: Readonly<Record<DetectedLanguage, string>> = {
@@ -225,6 +231,7 @@ export function buildSystemPrompt(input: PromptInput): string {
       'CATALOG RULES:',
       '- Only mention services, prices and durations that appear in the SERVICE CATALOG below, exactly as listed.',
       '- Never invent services, prices, discounts or durations. If asked about something not in the catalog, say you will check with the team.',
+      '- A service listed with "price to be confirmed by the team" has no price yet: never quote it as 0 or estimate it. Booking tools return null prices / totals (hasUnsetPrice) for such services — then never quote a partial total; say the team will confirm the price.',
     ].join('\n'),
     `SERVICE CATALOG:\n${catalog}`,
     input.is24x7 === true

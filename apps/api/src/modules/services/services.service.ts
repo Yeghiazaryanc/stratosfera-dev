@@ -3,6 +3,7 @@ import {
   AppError,
   type CreateServiceRequest,
   type ListServicesQuery,
+  type PriceStatus,
   type ServicePage,
   type UpdateServiceRequest,
 } from '@stratosfera/shared';
@@ -56,7 +57,9 @@ export async function createService(
       name: input.name,
       description: input.description ?? null,
       durationMinutes: input.durationMinutes,
-      priceMinor: input.priceMinor,
+      // FREE / UNSET carry no amount (DB CHECK `price_status = 'SET' OR price_minor = 0`).
+      priceMinor: input.priceStatus === 'SET' ? input.priceMinor : 0,
+      priceStatus: input.priceStatus,
       currency: input.currency,
       category: input.category ?? null,
       isActive: input.isActive,
@@ -73,6 +76,28 @@ export async function createService(
   return row;
 }
 
+/**
+ * Price columns of a PATCH:
+ * - explicit `FREE` / `UNSET` → amount cleared to 0;
+ * - explicit `SET` → status set (amount only if given);
+ * - status omitted + a positive amount → the owner priced it: `SET`;
+ * - status omitted + amount 0 → amount only (a `FREE` / `UNSET` service is
+ *   never silently flipped to `SET` by a 0 patch).
+ */
+export function pricePatch(p: Pick<UpdateServiceRequest, 'priceMinor' | 'priceStatus'>): {
+  priceMinor?: number;
+  priceStatus?: PriceStatus;
+} {
+  if (p.priceStatus === 'FREE' || p.priceStatus === 'UNSET') {
+    return { priceStatus: p.priceStatus, priceMinor: 0 };
+  }
+  if (p.priceStatus === 'SET') {
+    return { priceStatus: 'SET', ...(p.priceMinor !== undefined && { priceMinor: p.priceMinor }) };
+  }
+  if (p.priceMinor === undefined) return {};
+  return p.priceMinor > 0 ? { priceMinor: p.priceMinor, priceStatus: 'SET' } : { priceMinor: 0 };
+}
+
 export async function updateService(
   tx: Tx,
   auth: AuthContext,
@@ -87,7 +112,7 @@ export async function updateService(
       ...(p.name !== undefined && { name: p.name }),
       ...(p.description !== undefined && { description: p.description }),
       ...(p.durationMinutes !== undefined && { durationMinutes: p.durationMinutes }),
-      ...(p.priceMinor !== undefined && { priceMinor: p.priceMinor }),
+      ...pricePatch(p),
       ...(p.currency !== undefined && { currency: p.currency }),
       ...(p.category !== undefined && { category: p.category }),
       ...(p.isActive !== undefined && { isActive: p.isActive }),

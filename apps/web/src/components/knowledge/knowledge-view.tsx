@@ -13,6 +13,7 @@ import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 import { ChunksDialog } from './chunks-dialog';
 import { DeleteSourceDialog } from './delete-dialog';
+import { KbDocumentDialog } from './kb-document-dialog';
 import { SearchPanel } from './search-panel';
 import { SourcesList } from './sources-list';
 import { TextSourceDialog } from './text-source-dialog';
@@ -27,11 +28,17 @@ export function KnowledgeView() {
   const [textOpen, setTextOpen] = useState(false);
   const [urlOpen, setUrlOpen] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<KnowledgeSourceDto | null>(null);
+  // The live (polling) row, so re-index state updates while the editor is open.
+  const editing = sources.data?.items.find((s) => s.id === editingId) ?? null;
 
   const handlers = {
     onPreview: (s: KnowledgeSourceDto) => {
       setPreviewId(s.id);
+    },
+    onEdit: (s: KnowledgeSourceDto) => {
+      setEditingId(s.id);
     },
     onDelete: (s: KnowledgeSourceDto) => {
       setDeleting(s);
@@ -142,6 +149,13 @@ export function KnowledgeView() {
         sourceId={previewId}
         onOpenChange={(open) => {
           if (!open) setPreviewId(null);
+        }}
+      />
+      <KbDocumentDialog
+        source={editing}
+        canManage={canManage}
+        onOpenChange={(open) => {
+          if (!open) setEditingId(null);
         }}
       />
       <DeleteSourceDialog

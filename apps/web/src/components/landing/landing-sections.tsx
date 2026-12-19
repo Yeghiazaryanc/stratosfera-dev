@@ -1,11 +1,6 @@
 'use client';
 
-import {
-  INDUSTRY_TEMPLATE_LIST,
-  PLAN_TIER_LIST,
-  type PlanTierSpec,
-  TRIAL_DAYS,
-} from '@stratosfera/shared';
+import { CATEGORY_LIST, PLAN_TIER_LIST, type PlanTierSpec, TRIAL_DAYS } from '@stratosfera/shared';
 import {
   ArrowRightIcon,
   BookOpenIcon,
@@ -21,7 +16,7 @@ import {
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { RoiCalculator } from '@/components/roi/roi-calculator';
-import { INDUSTRY_ICONS } from '@/components/templates/industry-icons';
+import { CATEGORY_ICONS } from '@/components/templates/industry-icons';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -33,7 +28,9 @@ import { cn } from '@/lib/utils';
 function SectionHeader({ title, subtitle }: { title: string; subtitle: string }) {
   return (
     <div className="mx-auto max-w-2xl space-y-3 text-center">
-      <h2 className="text-2xl font-semibold tracking-tight text-balance break-words md:text-3xl">{title}</h2>
+      <h2 className="text-2xl font-semibold tracking-tight text-balance break-words md:text-3xl">
+        {title}
+      </h2>
       <p className="text-pretty break-words text-subtle-foreground">{subtitle}</p>
     </div>
   );
@@ -158,10 +155,10 @@ export function IndustriesSection() {
     <Section id="industries">
       <SectionHeader title={t.landing.industries.title} subtitle={t.landing.industries.subtitle} />
       <ul className="grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {INDUSTRY_TEMPLATE_LIST.map((tpl) => {
-          const Icon = INDUSTRY_ICONS[tpl.slug];
+        {CATEGORY_LIST.map((tpl) => {
+          const Icon = CATEGORY_ICONS[tpl.key];
           return (
-            <li key={tpl.slug} className="min-w-0">
+            <li key={tpl.key} className="min-w-0">
               <Card className="h-full gap-3 p-5">
                 <span
                   className="flex size-11 items-center justify-center rounded-xl bg-accent text-accent-foreground"
@@ -306,7 +303,9 @@ export function CtaSection() {
   return (
     <Section>
       <div className="rounded-3xl bg-primary px-6 py-12 text-center text-primary-foreground md:px-12">
-        <h2 className="text-2xl font-semibold tracking-tight text-balance break-words md:text-3xl">{c.title}</h2>
+        <h2 className="text-2xl font-semibold tracking-tight text-balance break-words md:text-3xl">
+          {c.title}
+        </h2>
         <p className="mx-auto mt-3 max-w-xl break-words opacity-90">{c.body}</p>
         <Button asChild size="lg" variant="secondary" className="mt-6 min-h-11">
           <Link href="/register">

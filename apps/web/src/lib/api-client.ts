@@ -89,7 +89,7 @@ function refreshSession(): Promise<boolean> {
 }
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   /** Multipart body (the browser sets the boundary `content-type` itself). */
   form?: FormData;

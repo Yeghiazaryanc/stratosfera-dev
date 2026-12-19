@@ -19,6 +19,7 @@ const SERVICES: CatalogService[] = [
     description: 'Wash & cut',
     durationMinutes: 60,
     priceMinor: 12_000,
+    priceStatus: 'SET',
     currency: 'AMD',
   },
   {
@@ -27,6 +28,7 @@ const SERVICES: CatalogService[] = [
     description: null,
     durationMinutes: 75,
     priceMinor: 10_000,
+    priceStatus: 'SET',
     currency: 'AMD',
   },
 ];

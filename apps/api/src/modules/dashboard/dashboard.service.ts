@@ -36,8 +36,10 @@ export async function getDashboardSummary(
     where: { tenantId, isActive: true },
     _count: { _all: true },
   });
+  // Only real prices: FREE / not-yet-priced (UNSET) services would drag the
+  // average to 0. No SET service → `_avg` is null → `averageServicePriceMinor: null`.
   const pricedServices = await tx.service.aggregate({
-    where: { tenantId, isActive: true, currency: tenant.currency },
+    where: { tenantId, isActive: true, currency: tenant.currency, priceStatus: 'SET' },
     _avg: { priceMinor: true },
   });
 

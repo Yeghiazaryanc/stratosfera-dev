@@ -8,6 +8,7 @@ import {
   MESSAGE_DEBOUNCE_MAX_SECONDS,
   MESSAGE_DEBOUNCE_MIN_SECONDS,
 } from './meta';
+import { CatalogLocaleSchema, IndustryKeySchema } from './template-catalog/keys';
 
 export const TONES_OF_VOICE = [
   'friendly_professional',
@@ -70,6 +71,9 @@ export const AiConfigSchema = z.object({
   personaName: z.string(),
   toneOfVoice: ToneOfVoiceSchema,
   systemPromptOverride: z.string().nullable(),
+  /** Industry sub-template last applied (catalog key) and its content language. */
+  appliedTemplateKey: IndustryKeySchema.nullable(),
+  appliedTemplateLocale: CatalogLocaleSchema.nullable(),
   supportedLanguages: z.array(AiLanguageSchema),
   businessHours: BusinessHoursSchema,
   fallbackMessage: z.string().nullable(),

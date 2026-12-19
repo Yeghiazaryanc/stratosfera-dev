@@ -4,6 +4,8 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import {
   CURRENCY_DECIMALS,
   CATEGORY_MAX_LENGTH,
+  PRICE_STATUSES,
+  PriceStatusSchema,
   type ServiceDto,
   SUPPORTED_CURRENCIES,
   type SupportedCurrency,
@@ -44,6 +46,7 @@ import { fmt } from '@/lib/i18n/format';
 
 /** Sentinel issue message; the localized, currency-aware text is rendered in the component. */
 const PRICE_FORMAT_ERROR = 'price_format';
+const PRICE_REQUIRED_ERROR = 'Enter a price';
 
 const ServiceFormSchema = z
   .object({
@@ -59,11 +62,18 @@ const ServiceFormSchema = z
       .int({ error: 'Whole minutes only' })
       .min(5, { error: 'Minimum 5 minutes' })
       .max(1440, { error: 'Maximum 24 hours' }),
-    price: z.string().trim().min(1, { error: 'Enter a price' }),
+    priceStatus: PriceStatusSchema,
+    price: z.string().trim(),
     currency: SupportedCurrencySchema,
     isActive: z.boolean(),
   })
   .superRefine((v, ctx) => {
+    // Only a fixed price needs an amount; FREE / UNSET are stored as 0 with their status.
+    if (v.priceStatus !== 'SET') return;
+    if (v.price === '') {
+      ctx.addIssue({ code: 'custom', path: ['price'], message: PRICE_REQUIRED_ERROR });
+      return;
+    }
     if (parseMajorToMinor(v.price, v.currency) === null) {
       ctx.addIssue({
         code: 'custom',
@@ -81,6 +91,7 @@ function defaults(service: ServiceDto | null, currency: SupportedCurrency): Serv
       description: '',
       category: '',
       durationMinutes: 60,
+      priceStatus: 'SET',
       price: '',
       currency,
       isActive: true,
@@ -91,7 +102,9 @@ function defaults(service: ServiceDto | null, currency: SupportedCurrency): Serv
     description: service.description ?? '',
     category: service.category ?? '',
     durationMinutes: service.durationMinutes,
-    price: minorToMajorString(service.priceMinor, service.currency),
+    priceStatus: service.priceStatus,
+    price:
+      service.priceStatus === 'SET' ? minorToMajorString(service.priceMinor, service.currency) : '',
     currency: service.currency,
     isActive: service.isActive,
   };
@@ -122,6 +135,7 @@ export function ServiceDialog({
   const { errors } = form.formState;
   const decimals = CURRENCY_DECIMALS[form.watch('currency')];
   const wholeUnits = decimals === 0;
+  const priceStatus = form.watch('priceStatus');
   const priceError =
     errors.price?.message === PRICE_FORMAT_ERROR
       ? wholeUnits
@@ -130,7 +144,8 @@ export function ServiceDialog({
       : errors.price?.message;
 
   const onSubmit = (values: ServiceFormValues) => {
-    const priceMinor = parseMajorToMinor(values.price, values.currency);
+    const priceMinor =
+      values.priceStatus === 'SET' ? parseMajorToMinor(values.price, values.currency) : 0;
     if (priceMinor === null) return;
     setFormError('');
     const payload = {
@@ -138,6 +153,7 @@ export function ServiceDialog({
       description: values.description === '' ? null : values.description,
       category: values.category === '' ? null : values.category,
       durationMinutes: values.durationMinutes,
+      priceStatus: values.priceStatus,
       priceMinor,
       currency: values.currency,
       isActive: values.isActive,
@@ -158,7 +174,8 @@ export function ServiceDialog({
               field === 'description' ||
               field === 'category' ||
               field === 'durationMinutes' ||
-              field === 'currency'
+              field === 'currency' ||
+              field === 'priceStatus'
             ) {
               form.setError(field, { message });
             }
@@ -233,6 +250,44 @@ export function ServiceDialog({
               {...form.register('category')}
             />
           </FormField>
+          <FormField
+            id="svc-price-status"
+            label={t.services.fieldPriceStatus}
+            error={errors.priceStatus?.message}
+            description={priceStatus === 'UNSET' ? t.services.priceStatusUnsetHint : undefined}
+          >
+            <Controller
+              control={form.control}
+              name="priceStatus"
+              render={({ field }) => (
+                <Select
+                  value={field.value}
+                  onValueChange={(next) => {
+                    const parsed = PriceStatusSchema.safeParse(next);
+                    if (!parsed.success) return;
+                    field.onChange(parsed.data);
+                    if (parsed.data !== 'SET') form.clearErrors('price');
+                  }}
+                  disabled={pending}
+                >
+                  <SelectTrigger id="svc-price-status">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PRICE_STATUSES.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {s === 'SET'
+                          ? t.services.priceStatusSet
+                          : s === 'FREE'
+                            ? t.services.priceStatusFree
+                            : t.services.priceStatusUnset}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+            />
+          </FormField>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <FormField
               id="svc-duration"
@@ -253,8 +308,16 @@ export function ServiceDialog({
               <Input
                 {...fieldA11y('svc-price', priceError)}
                 inputMode={wholeUnits ? 'numeric' : 'decimal'}
-                placeholder={wholeUnits ? '12000' : '19.99'}
-                disabled={pending}
+                placeholder={
+                  priceStatus === 'SET'
+                    ? wholeUnits
+                      ? '12000'
+                      : '19.99'
+                    : priceStatus === 'FREE'
+                      ? t.services.priceFree
+                      : t.services.priceUnset
+                }
+                disabled={pending || priceStatus !== 'SET'}
                 {...form.register('price')}
               />
             </FormField>

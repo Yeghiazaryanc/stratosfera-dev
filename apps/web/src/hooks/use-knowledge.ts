@@ -4,6 +4,8 @@ import {
   type CreateTextSourceRequest,
   type ImportUrlRequest,
   IN_PROGRESS_INDEXING_STATUSES,
+  KbDocumentResponseSchema,
+  KbPreviewResponseSchema,
   type KnowledgeSearchRequest,
   KnowledgeSearchResponseSchema,
   KnowledgeSourceDetailSchema,
@@ -12,6 +14,7 @@ import {
   KnowledgeSourcePageSchema,
   KnowledgeSourceSchema,
   PresignUploadResponseSchema,
+  type UpdateKbDocumentRequest,
   type UploadContentType,
 } from '@stratosfera/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -22,9 +25,25 @@ import { putPresigned } from '@/lib/upload';
 export const KNOWLEDGE_POLL_INTERVAL_MS = 3_000;
 const SOURCES_PAGE_SIZE = 100;
 
-/** Poll only while at least one source is still PENDING / INDEXING. */
+/**
+ * A READY source being re-indexed in the background (old chunks keep serving).
+ * A failed re-index keeps it READY with an `errorMessage` — that is NOT in
+ * progress any more (the UI offers Retry instead of an endless spinner).
+ */
+export function isReindexInProgress(source: KnowledgeSourceDto): boolean {
+  return source.reindexPending && source.errorMessage === null;
+}
+
+export function isReindexFailed(source: KnowledgeSourceDto): boolean {
+  return source.reindexPending && source.errorMessage !== null;
+}
+
+/** Poll only while at least one source is still PENDING / INDEXING / re-indexing. */
 export function knowledgePollInterval(page: KnowledgeSourcePage | undefined): number | false {
-  const busy = page?.items.some((s) => IN_PROGRESS_INDEXING_STATUSES.includes(s.status)) ?? false;
+  const busy =
+    page?.items.some(
+      (s) => IN_PROGRESS_INDEXING_STATUSES.includes(s.status) || isReindexInProgress(s),
+    ) ?? false;
   return busy ? KNOWLEDGE_POLL_INTERVAL_MS : false;
 }
 
@@ -138,12 +157,75 @@ export function useUploadDocument() {
 
 export function useReindexSource() {
   const upsert = useUpsertSource();
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) =>
       apiJson(`/api/v1/knowledge/sources/${id}/reindex`, KnowledgeSourceSchema, {
         method: 'POST',
       }),
-    onSuccess: upsert,
+    onSuccess: async (source) => {
+      await Promise.all([
+        upsert(source),
+        queryClient.invalidateQueries({ queryKey: queryKeys.kbDocument(source.id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.kbPreview(source.id) }),
+      ]);
+    },
+  });
+}
+
+/** Structured (template) KB document — editable line by line. */
+export function useKbDocument(id: string | null) {
+  return useQuery({
+    queryKey: queryKeys.kbDocument(id ?? 'none'),
+    enabled: id !== null,
+    // A refetch would reset an in-progress draft; conflicts surface as 409 on save instead.
+    refetchOnWindowFocus: false,
+    queryFn: ({ signal }) =>
+      apiJson(`/api/v1/knowledge/sources/${id ?? ''}/document`, KbDocumentResponseSchema, {
+        signal,
+      }),
+  });
+}
+
+/** "What the AI reads": sanitized text; polls until the chunks catch up (unless it failed). */
+export function useKbPreview(id: string | null, { reindexFailed }: { reindexFailed: boolean }) {
+  return useQuery({
+    queryKey: queryKeys.kbPreview(id ?? 'none'),
+    enabled: id !== null,
+    queryFn: ({ signal }) =>
+      apiJson(`/api/v1/knowledge/sources/${id ?? ''}/preview`, KbPreviewResponseSchema, {
+        signal,
+      }),
+    refetchInterval: (query) =>
+      query.state.data !== undefined && !query.state.data.upToDate && !reindexFailed
+        ? KNOWLEDGE_POLL_INTERVAL_MS
+        : false,
+  });
+}
+
+function useAfterDocumentChange() {
+  const upsert = useUpsertSource();
+  const queryClient = useQueryClient();
+  return async (source: KnowledgeSourceDto) => {
+    await Promise.all([
+      upsert(source),
+      queryClient.invalidateQueries({ queryKey: queryKeys.kbDocument(source.id) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.kbPreview(source.id) }),
+      queryClient.invalidateQueries({ queryKey: ['templates'] }),
+    ]);
+  };
+}
+
+/** Optimistic concurrency: a stale `expectedGeneration` → 409 CONFLICT. */
+export function useSaveKbDocument() {
+  const after = useAfterDocumentChange();
+  return useMutation({
+    mutationFn: ({ id, ...body }: UpdateKbDocumentRequest & { id: string }) =>
+      apiJson(`/api/v1/knowledge/sources/${id}/document`, KnowledgeSourceSchema, {
+        method: 'PUT',
+        body,
+      }),
+    onSuccess: after,
   });
 }
 

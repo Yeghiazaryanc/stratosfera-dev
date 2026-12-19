@@ -7,7 +7,12 @@ import {
   KNOWLEDGE_EMBEDDING_DIMENSIONS,
   KNOWLEDGE_INDEXING_QUEUE,
   KNOWLEDGE_MAX_UPLOAD_BYTES,
+  type KbDocument,
+  KbDocumentSchema,
   type KnowledgeFileKind,
+  hiddenTotal,
+  sanitizeKnowledgeDocument,
+  sanitizeKnowledgeText,
 } from '@stratosfera/shared';
 import { type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
@@ -43,32 +48,51 @@ export interface IndexingProcessorDeps {
 }
 
 export type IndexingOutcome =
-  | { status: 'ready'; chunkCount: number; contentHash: string }
-  | { status: 'skipped'; reason: 'source_deleted' };
+  | { status: 'ready'; chunkCount: number; contentHash: string; hiddenLines: number }
+  | { status: 'skipped'; reason: 'source_deleted' | 'stale_generation' };
 
-interface PreparedSource {
-  storageKey: string;
-  kind: KnowledgeFileKind;
-}
+type PreparedSource =
+  | { kind: 'file'; storageKey: string; fileKind: KnowledgeFileKind; generation: number }
+  | { kind: 'document'; document: KbDocument; generation: number };
 
-/** TX1: claim the source (status → INDEXING). `null` when it was deleted meanwhile. */
-async function claimSource(payload: IndexingJobPayload): Promise<PreparedSource | null> {
+type Claim = PreparedSource | { kind: 'skip'; reason: 'source_deleted' | 'stale_generation' };
+
+/**
+ * TX1: claim the source. A source that is already READY keeps serving its
+ * current chunks while it is re-indexed (zero-downtime RAG); only a source
+ * without live chunks moves to INDEXING.
+ */
+async function claimSource(payload: IndexingJobPayload): Promise<Claim> {
   return withTenantContext(payload.tenantId, async (tx) => {
     const source = await tx.knowledgeSource.findFirst({
       where: { id: payload.sourceId },
-      select: { id: true, type: true, storageKey: true },
+      select: { id: true, status: true, storageKey: true, document: true, indexGeneration: true },
     });
-    if (source === null) return null;
-    // URL sources are indexed from the server-stored text snapshot taken at import time.
-    if (source.storageKey === null) throw new KnowledgeIndexingError('FILE_MISSING');
-    const ext = storageKeyExt(source.storageKey);
-    const kind = ext === null ? undefined : FILE_KIND_BY_EXT[ext];
-    if (kind === undefined) throw new KnowledgeIndexingError('UNSUPPORTED_TYPE');
-    await tx.knowledgeSource.update({
-      where: { id: source.id },
-      data: { status: 'INDEXING', errorMessage: null },
-    });
-    return { storageKey: source.storageKey, kind };
+    if (source === null) return { kind: 'skip', reason: 'source_deleted' };
+    const generation = payload.generation ?? source.indexGeneration;
+    // A newer edit has its own job queued: let that one do the swap.
+    if (generation !== source.indexGeneration) return { kind: 'skip', reason: 'stale_generation' };
+
+    let prepared: PreparedSource;
+    if (source.document !== null) {
+      const parsed = KbDocumentSchema.safeParse(source.document);
+      if (!parsed.success) throw new KnowledgeIndexingError('EXTRACTION_FAILED');
+      prepared = { kind: 'document', document: parsed.data, generation };
+    } else {
+      // URL sources are indexed from the server-stored text snapshot taken at import time.
+      if (source.storageKey === null) throw new KnowledgeIndexingError('FILE_MISSING');
+      const ext = storageKeyExt(source.storageKey);
+      const fileKind = ext === null ? undefined : FILE_KIND_BY_EXT[ext];
+      if (fileKind === undefined) throw new KnowledgeIndexingError('UNSUPPORTED_TYPE');
+      prepared = { kind: 'file', storageKey: source.storageKey, fileKind, generation };
+    }
+    if (source.status !== 'READY') {
+      await tx.knowledgeSource.update({
+        where: { id: source.id },
+        data: { status: 'INDEXING', errorMessage: null },
+      });
+    }
+    return prepared;
   });
 }
 
@@ -92,6 +116,7 @@ async function embedChunks(
   chunks: readonly string[],
   timeoutMs: number,
 ): Promise<number[][]> {
+  if (chunks.length === 0) return [];
   let embeddings: number[][];
   try {
     ({ embeddings } = await provider.embed(chunks, AbortSignal.timeout(timeoutMs)));
@@ -112,60 +137,102 @@ async function embedChunks(
   return embeddings;
 }
 
-/** TX2: replace the source's chunks atomically and mark it READY. */
+interface IndexedContent {
+  chunks: readonly string[];
+  embeddings: readonly number[][];
+  contentHash: string;
+  hiddenLines: number;
+  generation: number;
+}
+
+/**
+ * TX2: atomically swap the source's chunks and mark it READY — only if no
+ * newer edit bumped `index_generation` meanwhile. The guarded UPDATE runs
+ * first, so it also holds the row lock for the rest of the swap.
+ */
 async function writeChunks(
   payload: IndexingJobPayload,
-  chunks: readonly string[],
-  embeddings: readonly number[][],
-  contentHash: string,
-): Promise<boolean> {
+  content: IndexedContent,
+): Promise<'written' | 'source_deleted' | 'stale_generation'> {
   return withTenantContext(payload.tenantId, async (tx) => {
-    const exists = await tx.knowledgeSource.findFirst({
-      where: { id: payload.sourceId },
-      select: { id: true },
+    const { count } = await tx.knowledgeSource.updateMany({
+      where: { id: payload.sourceId, indexGeneration: content.generation },
+      data: {
+        status: 'READY',
+        contentHash: content.contentHash,
+        errorMessage: null,
+        indexedGeneration: content.generation,
+        hiddenLineCount: content.hiddenLines,
+      },
     });
-    if (exists === null) return false;
+    if (count === 0) {
+      const exists = await tx.knowledgeSource.findFirst({
+        where: { id: payload.sourceId },
+        select: { id: true },
+      });
+      return exists === null ? 'source_deleted' : 'stale_generation';
+    }
     await tx.knowledgeChunk.deleteMany({ where: { sourceId: payload.sourceId } });
-    await insertChunkRows(tx, {
-      tenantId: payload.tenantId,
-      sourceId: payload.sourceId,
-      chunks,
-      embeddings,
-    });
-    await tx.knowledgeSource.update({
-      where: { id: payload.sourceId },
-      data: { status: 'READY', contentHash, errorMessage: null },
-    });
-    return true;
+    if (content.chunks.length > 0) {
+      await insertChunkRows(tx, {
+        tenantId: payload.tenantId,
+        sourceId: payload.sourceId,
+        chunks: content.chunks,
+        embeddings: content.embeddings,
+      });
+    }
+    return 'written';
   });
+}
+
+/** Source → the exact sanitized text the AI may read (+ hidden line count). */
+async function sanitizedText(
+  deps: IndexingProcessorDeps,
+  prepared: PreparedSource,
+): Promise<{ text: string; hiddenLines: number }> {
+  if (prepared.kind === 'document') {
+    const rendered = sanitizeKnowledgeDocument(prepared.document);
+    return { text: rendered.text, hiddenLines: rendered.hiddenCount };
+  }
+  const bytes = await download(deps.storage, prepared.storageKey);
+  assertFileSignature(bytes, prepared.fileKind);
+  const extracted = await extractDocumentText(bytes, prepared.fileKind);
+  if (extracted.trim() === '') throw new KnowledgeIndexingError('NO_TEXT');
+  const { text, counts } = sanitizeKnowledgeText(extracted);
+  return { text, hiddenLines: hiddenTotal(counts) };
 }
 
 /**
  * One indexing run. Failure-first discipline: no DB transaction is held open
- * across storage I/O, parsing or the embedding HTTP call.
+ * across storage I/O, parsing or the embedding HTTP call. Every source type
+ * passes through the KB sanitizer; a source whose sanitized text is empty
+ * (only unfilled placeholders) becomes READY with zero chunks.
  */
 export async function processIndexingJob(
   deps: IndexingProcessorDeps,
   payload: IndexingJobPayload,
 ): Promise<IndexingOutcome> {
   const prepared = await claimSource(payload);
-  if (prepared === null) return { status: 'skipped', reason: 'source_deleted' };
+  if (prepared.kind === 'skip') return { status: 'skipped', reason: prepared.reason };
 
-  const bytes = await download(deps.storage, prepared.storageKey);
-  const contentHash = createHash('sha256').update(bytes).digest('hex');
-  assertFileSignature(bytes, prepared.kind);
-  const text = await extractDocumentText(bytes, prepared.kind);
-  const chunks = chunkText(text, deps.chunkOptions);
-  if (chunks.length === 0) throw new KnowledgeIndexingError('NO_TEXT');
+  const { text, hiddenLines } = await sanitizedText(deps, prepared);
+  const chunks = text === '' ? [] : chunkText(text, deps.chunkOptions);
   const embeddings = await embedChunks(
     deps.embeddingProvider,
     chunks,
     deps.embeddingTimeoutMs ?? EMBEDDING_TIMEOUT_MS,
   );
+  const contentHash = createHash('sha256').update(text).digest('hex');
 
-  const written = await writeChunks(payload, chunks, embeddings, contentHash);
-  if (!written) return { status: 'skipped', reason: 'source_deleted' };
-  return { status: 'ready', chunkCount: chunks.length, contentHash };
+  const written = await writeChunks(payload, {
+    chunks,
+    embeddings,
+    contentHash,
+    hiddenLines,
+    generation: prepared.generation,
+  });
+  if (written !== 'written') return { status: 'skipped', reason: written };
+  return { status: 'ready', chunkCount: chunks.length, contentHash, hiddenLines };
 }
 
 function toIndexingError(err: unknown): KnowledgeIndexingError {
@@ -174,13 +241,23 @@ function toIndexingError(err: unknown): KnowledgeIndexingError {
   return new KnowledgeIndexingError('INTERNAL', { retryable: true, cause: err });
 }
 
+/**
+ * A source still serving chunks from a previous generation stays READY (its
+ * last good index keeps answering) and only records the error; anything
+ * else becomes FAILED. Stale jobs never touch the row.
+ */
 async function markFailed(payload: IndexingJobPayload, message: string): Promise<void> {
-  await withTenantContext(payload.tenantId, (tx) =>
-    tx.knowledgeSource.updateMany({
-      where: { id: payload.sourceId },
+  await withTenantContext(payload.tenantId, async (tx) => {
+    const current = payload.generation === undefined ? {} : { indexGeneration: payload.generation };
+    await tx.knowledgeSource.updateMany({
+      where: { id: payload.sourceId, status: 'READY', ...current },
+      data: { errorMessage: message },
+    });
+    await tx.knowledgeSource.updateMany({
+      where: { id: payload.sourceId, status: { not: 'READY' }, ...current },
       data: { status: 'FAILED', errorMessage: message },
-    }),
-  );
+    });
+  });
 }
 
 export interface KnowledgeIndexingWorkerDeps extends IndexingProcessorDeps {

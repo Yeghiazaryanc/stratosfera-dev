@@ -402,6 +402,130 @@ describe('category eligibility (service flow)', () => {
   });
 });
 
+describe('not-yet-priced (UNSET) services in AI tools', () => {
+  let owner: Owner;
+  let tid: string;
+  let priced: string;
+  let unset: string;
+  let free: string;
+  let conv: Conv;
+
+  function tools(messageId = randomUUID()) {
+    return createBookingToolset({
+      tenantId: tid,
+      timezone: TZ,
+      conversationId: conv.id,
+      messageId,
+      contactId: conv.contactId,
+      correlationId: 'corr-price-status',
+      bookingService,
+      availabilityService,
+      waitlistService,
+    });
+  }
+
+  beforeAll(async () => {
+    owner = await fixtures.registerOwner(app, 'price-status');
+    tid = owner.me.tenant.id;
+    await owner.agent.patch('/api/v1/ai-config').send({ businessHours: ALL_WEEK }).expect(200);
+    priced = (await createService(owner, { name: 'Cut', durationMinutes: 30 })).id;
+    const unsetSvc = await createService(owner, {
+      name: 'Coloring',
+      durationMinutes: 30,
+      priceMinor: 0,
+      priceStatus: 'UNSET',
+    });
+    expect(unsetSvc.priceStatus).toBe('UNSET');
+    unset = unsetSvc.id;
+    free = (
+      await createService(owner, {
+        name: 'Consultation',
+        durationMinutes: 30,
+        priceMinor: 0,
+        priceStatus: 'FREE',
+      })
+    ).id;
+    conv = await sandboxConversation(owner);
+  });
+
+  const ComboCheck = z.object({
+    ok: z.literal(true),
+    data: z.object({
+      suggestedCombos: z.array(
+        z.object({
+          hasUnsetPrice: z.boolean(),
+          totalPriceMinor: z.number().nullable().optional(),
+          legs: z.array(z.object({ priceStatus: z.string() })),
+        }),
+      ),
+    }),
+  });
+
+  it('a combo with an UNSET leg has no total (never a partial / zero sum)', async () => {
+    const res = ComboCheck.parse(
+      await tools().execute('check_combo_availability', {
+        serviceIds: [priced, unset],
+        date: DATE,
+        preferredTime: '10:00',
+      }),
+    );
+    expect(res.data.suggestedCombos.length).toBeGreaterThan(0);
+    for (const combo of res.data.suggestedCombos) {
+      expect(combo.hasUnsetPrice).toBe(true);
+      expect(combo.totalPriceMinor).toBeNull();
+      expect(combo.legs.map((l) => l.priceStatus)).toEqual(['SET', 'UNSET']);
+    }
+  });
+
+  it('a FREE leg contributes 0 to an otherwise fully priced total', async () => {
+    const res = ComboCheck.parse(
+      await tools().execute('check_combo_availability', {
+        serviceIds: [priced, free],
+        date: DATE,
+        preferredTime: '12:00',
+      }),
+    );
+    for (const combo of res.data.suggestedCombos) {
+      expect(combo.hasUnsetPrice).toBe(false);
+      expect(combo.totalPriceMinor).toBe(10_000);
+    }
+  });
+
+  it('book_combo_appointment returns totalValueMinor null + hasUnsetPrice', async () => {
+    const res = z
+      .object({
+        ok: z.literal(true),
+        data: z.object({ totalValueMinor: z.number().nullable(), hasUnsetPrice: z.boolean() }),
+      })
+      .parse(
+        await tools().execute('book_combo_appointment', {
+          serviceIds: [priced, unset],
+          date: DATE,
+          time: '14:00',
+          customerName: 'Mane',
+        }),
+      );
+    expect(res.data).toEqual({ totalValueMinor: null, hasUnsetPrice: true });
+  });
+
+  it('book_appointment exposes priceStatus and never quotes an UNSET value', async () => {
+    const res = z
+      .object({
+        ok: z.literal(true),
+        data: z.object({ priceStatus: z.string(), estimatedValueMinor: z.number().nullable() }),
+      })
+      .parse(
+        await tools().execute('book_appointment', {
+          serviceId: unset,
+          date: DATE,
+          time: '16:00',
+          customerName: 'Mane',
+        }),
+      );
+    expect(res.data).toEqual({ priceStatus: 'UNSET', estimatedValueMinor: null });
+  });
+});
+
 describe('sequential combo booking', () => {
   let salon: Owner;
   let tid: string;

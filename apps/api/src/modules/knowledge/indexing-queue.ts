@@ -11,12 +11,19 @@ import type { Logger } from '../../lib/logger';
 export const INDEXING_JOB_NAME = 'index-source';
 export const INDEXING_MAX_ATTEMPTS = 3;
 
-export function indexingJobOptions(sourceId: string, nowMs: number): JobsOptions {
+export function indexingJobOptions(
+  sourceId: string,
+  nowMs: number,
+  generation?: number,
+): JobsOptions {
+  const gen = generation === undefined ? '' : `-g${String(generation)}`;
   return {
-    jobId: `index-${sourceId}-${String(nowMs)}`,
-    // At most one queued/active run per source; a re-enqueue while one is in
-    // flight is a no-op (the dedup key clears when the job completes or fails).
-    deduplication: { id: `source-${sourceId}` },
+    jobId: `index-${sourceId}${gen}-${String(nowMs)}`,
+    // At most one queued/active run per source (per document generation); a
+    // re-enqueue while one is in flight is a no-op (the dedup key clears when
+    // the job completes or fails). A newer document edit gets its own key, so
+    // it is never swallowed by an older in-flight run — which then skips as stale.
+    deduplication: { id: `source-${sourceId}${gen}` },
     attempts: INDEXING_MAX_ATTEMPTS,
     backoff: { type: 'exponential', delay: 2_000 },
     removeOnComplete: { age: 3_600, count: 500 },
@@ -57,7 +64,11 @@ export function createIndexingQueue(options: BullQueueOptions): IndexingQueue {
   return {
     async enqueue(payload) {
       const data = IndexingJobPayloadSchema.parse(payload);
-      await queue.add(INDEXING_JOB_NAME, data, indexingJobOptions(data.sourceId, now()));
+      await queue.add(
+        INDEXING_JOB_NAME,
+        data,
+        indexingJobOptions(data.sourceId, now(), data.generation),
+      );
     },
     async close() {
       await queue.close();

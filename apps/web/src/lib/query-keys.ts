@@ -7,6 +7,8 @@ export const queryKeys = {
   sandboxMessages: (id: string) => ['sandbox', 'messages', id] as const,
   knowledgeSources: ['knowledge', 'sources'] as const,
   knowledgeSource: (id: string) => ['knowledge', 'source', id] as const,
+  kbDocument: (id: string) => ['knowledge', 'document', id] as const,
+  kbPreview: (id: string) => ['knowledge', 'preview', id] as const,
   dashboardSummary: ['dashboard', 'summary'] as const,
   templates: (locale: string) => ['templates', locale] as const,
   bookings: ['bookings'] as const,
