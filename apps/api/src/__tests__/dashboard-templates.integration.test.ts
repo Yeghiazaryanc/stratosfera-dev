@@ -10,6 +10,7 @@ import {
   KnowledgeSearchResponseSchema,
   PLAN_TIERS,
   TRIAL_PLAN_TIER,
+  starterPriceMinor,
   templateFaqTitle,
 } from '@stratosfera/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -25,6 +26,7 @@ let ownerA: Owner;
 let agentA: Member;
 let ownerB: Owner;
 let ownerC: Owner;
+let ownerUsd: Owner;
 
 const DENTAL = INDUSTRY_TEMPLATES['dental-clinic'];
 
@@ -83,6 +85,11 @@ beforeAll(async () => {
   agentA = await fixtures.addMemberAndLogin(app, ownerA.me.tenant.id, 'AGENT', 'dash-agent');
   ownerB = await fixtures.registerOwner(app, 'dash-b');
   ownerC = await fixtures.registerOwner(app, 'dash-c');
+  ownerUsd = await fixtures.registerOwner(app, 'dash-usd');
+  const tenantUsd = ownerUsd.me.tenant.id;
+  await withTenantContext(tenantUsd, (tx) =>
+    tx.tenant.update({ where: { id: tenantUsd }, data: { currency: 'USD' } }),
+  );
 });
 
 afterAll(async () => {
@@ -193,6 +200,24 @@ describe('GET /api/v1/templates', () => {
       (await agentA.agent.get('/api/v1/templates?locale=hy').expect(200)).body,
     );
     expect(hy.items.find((i) => i.slug === 'dental-clinic')?.name).toBe(DENTAL.name.hy);
+    // AMD workspace: sample prices are the unchanged AMD reference prices.
+    const dental = en.items.find((i) => i.slug === 'dental-clinic');
+    expect(dental?.sampleServices.map((s) => [s.priceMinor, s.currency])).toEqual(
+      DENTAL.services.map((s) => [s.priceAmd, 'AMD']),
+    );
+  });
+
+  it('previews sample prices in the workspace currency (USD)', async () => {
+    const list = IndustryTemplateListResponseSchema.parse(
+      (await ownerUsd.agent.get('/api/v1/templates').expect(200)).body,
+    );
+    const beauty = list.items.find((i) => i.slug === 'beauty-salon');
+    expect(beauty?.sampleServices.map((s) => [s.priceMinor, s.currency])).toEqual(
+      INDUSTRY_TEMPLATES['beauty-salon'].services.map((s) => [
+        starterPriceMinor(s.priceAmd, 'USD'),
+        'USD',
+      ]),
+    );
   });
 });
 
@@ -258,7 +283,7 @@ describe('POST /api/v1/templates/:slug/apply', () => {
     });
     expect(audit?.correlationId).toBeTruthy();
     expect(aiConfig.personaName).toBe(DENTAL.aiConfig.personaName);
-    expect(aiConfig.systemPromptOverride).toContain('Never diagnose');
+    expect(aiConfig.systemPromptOverride).toMatch(/never diagnose/i);
 
     const s = await summary(ownerA);
     expect(s.onboarding).toMatchObject({
@@ -350,6 +375,35 @@ describe('POST /api/v1/templates/:slug/apply', () => {
 
     // Re-applying after a soft-deactivation never hits a unique violation.
     await apply(ownerA, 'dental-clinic', 'merge').expect(200);
+  });
+
+  it('seeds services in the workspace currency with scaled minor units (USD tenant)', async () => {
+    const tenantUsd = ownerUsd.me.tenant.id;
+    const beauty = INDUSTRY_TEMPLATES['beauty-salon'];
+    const res = await apply(ownerUsd, 'beauty-salon', 'merge', 'en');
+    expect(res.status).toBe(200);
+    const services = await withTenantContext(tenantUsd, (tx) =>
+      tx.service.findMany({
+        where: { tenantId: tenantUsd, isActive: true },
+        select: { name: true, priceMinor: true, currency: true },
+      }),
+    );
+    expect(services).toHaveLength(beauty.services.length);
+    const expected = new Map(
+      beauty.services.map((s) => [s.name.en, starterPriceMinor(s.priceAmd, 'USD')]),
+    );
+    for (const svc of services) {
+      expect(svc.currency).toBe('USD');
+      expect(Number.isSafeInteger(svc.priceMinor)).toBe(true);
+      expect(svc.priceMinor % 100).toBe(0);
+      expect(svc.priceMinor).toBe(expected.get(svc.name));
+    }
+    // Sanity: a USD price is not the raw AMD amount.
+    const priced = beauty.services.find((s) => s.priceAmd > 0);
+    expect(priced).toBeDefined();
+    if (priced !== undefined) {
+      expect(expected.get(priced.name.en)).not.toBe(priced.priceAmd);
+    }
   });
 
   it('never touches another tenant', async () => {

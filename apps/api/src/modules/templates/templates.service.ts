@@ -9,10 +9,13 @@ import {
   type IndustryTemplateSpec,
   type IndustryTemplateSummary,
   KNOWLEDGE_EMBEDDING_DIMENSIONS,
+  type SupportedCurrency,
   TEMPLATE_FAQ_TITLE_SUFFIX,
   type UiLocale,
   buildTemplateInstructions,
+  isSupportedCurrency,
   renderTemplateFaqChunks,
+  starterPriceMinor,
   templateFaqTitle,
 } from '@stratosfera/shared';
 import type { Logger } from '../../lib/logger';
@@ -25,9 +28,25 @@ import { ensureAiConfig } from '../shared/dto';
 
 export const DEFAULT_TEMPLATE_LOCALE: UiLocale = 'en';
 
+/** The workspace currency template services are seeded (and previewed) in. */
+export async function loadTenantCurrency(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+): Promise<SupportedCurrency> {
+  const { currency } = await tx.tenant.findUniqueOrThrow({
+    where: { id: tenantId },
+    select: { currency: true },
+  });
+  if (!isSupportedCurrency(currency)) {
+    throw new AppError('VALIDATION_ERROR', 'Workspace currency is not supported');
+  }
+  return currency;
+}
+
 export function toTemplateSummary(
   template: IndustryTemplateSpec,
   locale: UiLocale,
+  currency: SupportedCurrency,
 ): IndustryTemplateSummary {
   return {
     slug: template.slug,
@@ -38,14 +57,18 @@ export function toTemplateSummary(
     faqCount: template.faq.length,
     sampleServices: template.services.map((s) => ({
       name: s.name[locale],
-      priceMinor: s.priceAmd,
+      priceMinor: starterPriceMinor(s.priceAmd, currency),
+      currency,
       durationMinutes: s.durationMinutes,
     })),
   };
 }
 
-export function listTemplateSummaries(locale: UiLocale): IndustryTemplateSummary[] {
-  return INDUSTRY_TEMPLATE_LIST.map((t) => toTemplateSummary(t, locale));
+export function listTemplateSummaries(
+  locale: UiLocale,
+  currency: SupportedCurrency,
+): IndustryTemplateSummary[] {
+  return INDUSTRY_TEMPLATE_LIST.map((t) => toTemplateSummary(t, locale, currency));
 }
 
 /** Case/whitespace-insensitive service-name key used for merge dedupe. */
@@ -103,7 +126,7 @@ export function createTemplatesService(deps: TemplatesServiceDeps) {
     tx: Prisma.TransactionClient,
     tenantId: string,
     template: IndustryTemplateSpec,
-    input: { mode: ApplyTemplateRequest['mode']; locale: UiLocale },
+    input: { mode: ApplyTemplateRequest['mode']; locale: UiLocale; currency: SupportedCurrency },
   ): Promise<{ created: number; deactivated: number }> {
     const active = await tx.service.findMany({
       where: { tenantId, isActive: true },
@@ -148,8 +171,8 @@ export function createTemplatesService(deps: TemplatesServiceDeps) {
           name: s.name[input.locale],
           description: s.description[input.locale],
           durationMinutes: s.durationMinutes,
-          priceMinor: s.priceAmd,
-          currency: 'AMD',
+          priceMinor: starterPriceMinor(s.priceAmd, input.currency),
+          currency: input.currency,
           isActive: true,
         })),
       });
@@ -242,9 +265,11 @@ export function createTemplatesService(deps: TemplatesServiceDeps) {
           },
         });
 
+        const currency = await loadTenantCurrency(tx, auth.tenantId);
         const services = await applyServices(tx, auth.tenantId, template, {
           mode: input.mode,
           locale,
+          currency,
         });
         const knowledgeSourceId = await applyKnowledge(tx, auth.tenantId, faq, input.mode);
         const servicesCount = await tx.service.count({

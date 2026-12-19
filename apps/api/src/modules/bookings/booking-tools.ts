@@ -118,7 +118,12 @@ export const BOOKING_TOOL_DEFINITIONS: readonly LlmToolDefinition[] = [
           type: 'string',
           description: 'Email for reminders, only if the customer shared it',
         },
-        notes: { type: 'string' },
+        notes: {
+          type: 'string',
+          maxLength: 1000,
+          description:
+            'Optional booking notes: unanswered customer questions, insurance details, occasion, or a "[Friend / Referral: <name>]" tag',
+        },
       },
       required: ['serviceId', 'customerName'],
       additionalProperties: false,

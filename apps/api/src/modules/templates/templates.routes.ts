@@ -6,11 +6,16 @@ import {
   MANAGER_ROLES,
   TemplateSlugParamsSchema,
 } from '@stratosfera/shared';
+import { withTenantContext } from '@stratosfera/db';
 import { type RequestHandler, Router } from 'express';
 import { requireRole } from '../../middleware/auth';
 import { getAuth } from '../auth/auth-context';
 import { parseIdParams } from '../shared/params';
-import { type TemplatesService, listTemplateSummaries } from './templates.service';
+import {
+  type TemplatesService,
+  listTemplateSummaries,
+  loadTenantCurrency,
+} from './templates.service';
 
 export interface TemplatesRouterDeps {
   authenticate: RequestHandler;
@@ -21,9 +26,15 @@ export function createTemplatesRouter(deps: TemplatesRouterDeps): Router {
   const router = Router();
   router.use(deps.authenticate);
 
-  router.get('/', (req, res) => {
+  router.get('/', async (req, res) => {
+    const auth = getAuth(req);
     const { locale } = ListTemplatesQuerySchema.parse(req.query);
-    const body: IndustryTemplateListResponse = { items: listTemplateSummaries(locale) };
+    const currency = await withTenantContext(auth.tenantId, (tx) =>
+      loadTenantCurrency(tx, auth.tenantId),
+    );
+    const body: IndustryTemplateListResponse = {
+      items: listTemplateSummaries(locale, currency),
+    };
     res.json(body);
   });
 

@@ -151,7 +151,7 @@ describe('buildSystemPrompt', () => {
     for (const label of [
       'German (Deutsch)',
       'French (Français)',
-      'Arabic (العربية)',
+      'Arabic (العربية, incl. regional dialects)',
       'Portuguese',
     ]) {
       expect(prompt).toContain(label);

@@ -59,7 +59,13 @@ export const IndustryTemplateSummarySchema = z.object({
   servicesCount: Count,
   faqCount: Count,
   sampleServices: z.array(
-    z.object({ name: z.string(), priceMinor: Count, durationMinutes: Count }),
+    z.object({
+      name: z.string(),
+      /** Minor units of `currency` (the requesting workspace's currency). */
+      priceMinor: Count,
+      currency: SupportedCurrencySchema,
+      durationMinutes: Count,
+    }),
   ),
 });
 export type IndustryTemplateSummary = z.infer<typeof IndustryTemplateSummarySchema>;

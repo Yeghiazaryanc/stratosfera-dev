@@ -81,3 +81,45 @@ export function minorToMajorString(amountMinor: number, currency: SupportedCurre
 export function isSupportedCurrency(value: string): value is SupportedCurrency {
   return Object.hasOwn(CURRENCY_DECIMALS, value);
 }
+
+/**
+ * Fixed reference rates (AMD per 1 major unit) for scaling AMD-authored
+ * template starter prices. Stored as integer ratios so all math is exact.
+ * Starter prices are placeholders that owners edit, not live FX quotes.
+ */
+const STARTER_AMD_PER_MAJOR: Readonly<
+  Record<SupportedCurrency, { num: number; den: number }>
+> = {
+  AMD: { num: 1, den: 1 },
+  USD: { num: 390, den: 1 },
+  EUR: { num: 420, den: 1 },
+  RUB: { num: 9, den: 2 },
+};
+
+/** "Nice" rounding step (major units) for a converted starter price. */
+function starterRoundingStep(currency: SupportedCurrency, approxMajor: number): number {
+  if (currency === 'RUB') return approxMajor < 1_000 ? 50 : 100;
+  if (approxMajor < 20) return 1;
+  if (approxMajor < 200) return 5;
+  return 10;
+}
+
+/**
+ * Scales an AMD-authored template starter price into `currency` minor units,
+ * rounded to a realistic "nice" amount (e.g. 12,000 AMD → 3000 USD minor = $30,
+ * → 270000 RUB minor = ₽2,700). Pure and deterministic; a positive price
+ * never rounds to zero. AMD amounts are returned unchanged.
+ */
+export function starterPriceMinor(priceAmd: number, currency: SupportedCurrency): number {
+  if (!Number.isSafeInteger(priceAmd) || priceAmd < 0) {
+    throw new RangeError('priceAmd must be a non-negative safe integer');
+  }
+  if (currency === 'AMD' || priceAmd === 0) return priceAmd;
+  const { num, den } = STARTER_AMD_PER_MAJOR[currency];
+  const scaled = priceAmd * den;
+  const step = starterRoundingStep(currency, Math.floor(scaled / num));
+  const unit = num * step;
+  // Integer half-up rounding of scaled / unit.
+  const steps = Math.max(1, Math.floor((2 * scaled + unit) / (2 * unit)));
+  return steps * step * 10 ** CURRENCY_DECIMALS[currency];
+}

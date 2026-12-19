@@ -1,6 +1,10 @@
 'use client';
 
-import type { IndustryTemplateSummary, TemplateApplyMode } from '@stratosfera/shared';
+import {
+  type IndustryTemplateSummary,
+  type TemplateApplyMode,
+  formatMinorCurrency,
+} from '@stratosfera/shared';
 import { ArrowLeftIcon, CheckIcon, Loader2Icon } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -29,7 +33,6 @@ import { useApplyTemplate, useTemplates } from '@/hooks/use-dashboard';
 import { errorMessage } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
-import { formatMoney } from '@/lib/i18n/number';
 import { cn } from '@/lib/utils';
 import { INDUSTRY_ICONS } from './industry-icons';
 
@@ -166,7 +169,7 @@ export function TemplateDialog({
                       <span className="shrink-0 text-right text-xs text-muted-foreground tabular-nums">
                         {fmt(t.common.minutesShort, { n: svc.durationMinutes })} ·{' '}
                         <span className="font-medium text-foreground">
-                          {formatMoney(locale, svc.priceMinor, 'AMD')}
+                          {formatMinorCurrency(svc.priceMinor, svc.currency)}
                         </span>
                       </span>
                     </li>

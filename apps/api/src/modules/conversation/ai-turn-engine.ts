@@ -317,7 +317,11 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
       input: { contentType: MessageContentType; body: string },
       correlationId: string,
       tools: BookingToolset,
-      options: { humanHandoffAvailable?: boolean } = {},
+      options: {
+        humanHandoffAvailable?: boolean;
+        /** Effective voice delivery (config switch + channel / plan gate) for prompt rules. */
+        voiceReplyActive?: boolean;
+      } = {},
     ): Promise<GenerateResult> {
       const signal = AbortSignal.timeout(timeoutMs);
       const media = await mediaPreprocessor.preprocess(
@@ -356,6 +360,7 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
         toneOfVoice: ctx.config.toneOfVoice,
         systemPromptOverride: ctx.config.systemPromptOverride,
         ...(options.humanHandoffAvailable === true && { humanHandoffAvailable: true }),
+        voiceReplyEnabled: options.voiceReplyActive === true,
       });
       const output = await llmProvider.generateReply(
         {

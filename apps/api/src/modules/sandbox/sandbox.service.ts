@@ -339,9 +339,13 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     input: { contentType: MessageContentType; body: string },
     correlationId: string,
     tools: BookingToolset,
+    voicePreview: boolean,
   ): Promise<GenerateResult> {
     try {
-      return await engine.generate(auth.tenantId, turn, input, correlationId, tools);
+      // Mirrors `synthesizeVoice`: a forced preview or the config switch.
+      return await engine.generate(auth.tenantId, turn, input, correlationId, tools, {
+        voiceReplyActive: voicePreview || turn.config.voiceReplyEnabled,
+      });
     } catch (err: unknown) {
       return failTurn(auth, conversationId, turn, correlationId, err, 'llm');
     }
@@ -624,7 +628,15 @@ export function createSandboxService(deps: SandboxServiceDeps) {
     ): Promise<SendSandboxMessageResponse> {
       const turn = await prepareTurn(auth, conversationId, input, correlationId);
       const tools = toolsFor(auth, turn, conversationId, correlationId);
-      const result = await generateOrFail(auth, conversationId, turn, input, correlationId, tools);
+      const result = await generateOrFail(
+        auth,
+        conversationId,
+        turn,
+        input,
+        correlationId,
+        tools,
+        false,
+      );
       return finishTurn(auth, conversationId, turn, result, correlationId, tools, {
         customerText: input.body,
         mediaUsage: [],
@@ -681,6 +693,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
           { contentType: upload.kind, body: typed },
           correlationId,
           tools,
+          fields.voiceReply,
         );
         return finishTurn(auth, conversationId, turn, result, correlationId, tools, {
           customerText: typed,
@@ -708,6 +721,7 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         { contentType: 'TEXT', body: understood.llmText },
         correlationId,
         tools,
+        fields.voiceReply,
       );
       return finishTurn(auth, conversationId, turn, result, correlationId, tools, {
         customerText: understood.intentText,

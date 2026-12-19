@@ -556,7 +556,14 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
           : { contentType: understood.mediaOnlyKind, body: '' },
         correlationId,
         tools,
-        { humanHandoffAvailable: true },
+        {
+          humanHandoffAvailable: true,
+          // Same gate as `synthesizeVoice` below: WhatsApp + VIP voice allowance + switch on.
+          voiceReplyActive:
+            recipient.channelType === 'WHATSAPP' &&
+            allowance.voiceAllowed &&
+            ctx.config.voiceReplyEnabled,
+        },
       );
     } catch (err: unknown) {
       if (err instanceof LlmProviderError) {
