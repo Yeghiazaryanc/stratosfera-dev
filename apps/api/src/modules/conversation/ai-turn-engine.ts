@@ -34,7 +34,7 @@ import {
   type MediaTokenUsage,
 } from '../ai/media-provider';
 import { AUDIO_PRICING } from '../ai/pricing';
-import { buildSystemPrompt } from '../ai/prompt-builder';
+import { buildSystemPrompt, buildVisionPrompt, formatPhotoNote } from '../ai/prompt-builder';
 import type { AvailabilityService } from '../bookings/availability.service';
 import type { BookingService } from '../bookings/booking.service';
 import { type BookingToolset, createBookingToolset } from '../bookings/booking-tools';
@@ -460,15 +460,12 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
         {
           imageBuffer: media.bytes,
           mimeType: media.mimeType,
-          prompt:
-            `Describe what the customer is showing and which service they most likely want.` +
-            (catalog.length > 0 ? ` The business offers: ${catalog.join('; ')}.` : '') +
-            (typed === '' ? '' : ` The customer wrote: "${typed}".`),
+          prompt: buildVisionPrompt(catalog, typed),
           languageHint: languageHint(ctx, typed),
         },
         signal,
       );
-      const photoNote = `[The customer sent a photo. Photo description: ${vision.description}]`;
+      const photoNote = formatPhotoNote(vision.description);
       const llmText = typed === '' ? photoNote : `${typed}\n\n${photoNote}`;
       return {
         summary: vision.description,

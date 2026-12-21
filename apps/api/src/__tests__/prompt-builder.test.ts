@@ -1,7 +1,13 @@
 import { DEFAULT_BUSINESS_HOURS, buildLocalDateMap } from '@stratosfera/shared';
 import { describe, expect, it } from 'vitest';
 import type { BookingChatContext, CatalogService } from '../modules/ai/llm-provider';
-import { type PromptInput, buildSystemPrompt } from '../modules/ai/prompt-builder';
+import {
+  PHOTO_NOTE_PREFIX,
+  type PromptInput,
+  buildSystemPrompt,
+  buildVisionPrompt,
+  formatPhotoNote,
+} from '../modules/ai/prompt-builder';
 import { localNowLabel } from '../modules/conversation/ai-turn-engine';
 
 const SERVICES: CatalogService[] = [
@@ -145,6 +151,61 @@ describe('buildSystemPrompt — production messaging rules', () => {
     const voice = buildSystemPrompt({ ...BASE, voiceReplyEnabled: true });
     expect(voice).toContain('Voice replies are ACTIVE');
     expect(voice).not.toContain('Reply with concise written text.');
+  });
+
+  it('treats the Vision photo description as seen, never "cannot see images"', () => {
+    const prompt = buildSystemPrompt(BASE);
+    expect(prompt).toContain('PHOTOS:');
+    expect(prompt).toContain(`"${PHOTO_NOTE_PREFIX} ...]"`);
+    expect(prompt).toContain('Treat that description as what you see directly in the photo');
+    expect(prompt).toContain('NEVER say you cannot see, open or view images');
+    expect(prompt).toContain(
+      'never ask the customer to describe what the description already covers',
+    );
+    // The photo rules sit right after the voice rules.
+    expect(prompt.indexOf('PHOTOS:')).toBeGreaterThan(prompt.indexOf('VOICE MESSAGES:'));
+    expect(prompt.indexOf('PHOTOS:')).toBeLessThan(prompt.indexOf('CATALOG RULES:'));
+    // Same rules with an empty catalog and with voice replies on.
+    expect(buildSystemPrompt({ ...BASE, services: [] })).toContain('NEVER say you cannot see');
+    expect(buildSystemPrompt({ ...BASE, voiceReplyEnabled: true })).toContain('PHOTOS:');
+  });
+
+  it('grounds photo replies in the catalog and forbids invented services', () => {
+    const prompt = buildSystemPrompt({ ...BASE, services: [] });
+    expect(prompt).toContain(
+      'Ground every offer strictly in the SERVICE CATALOG and the knowledge base',
+    );
+    expect(prompt).toContain(
+      'or the catalog is empty, NEVER invent or suggest a service that is not listed',
+    );
+    expect(prompt).toContain(
+      'explain what the business does offer (or that the team will follow up)',
+    );
+    expect(prompt).toContain('(The catalog is empty.');
+  });
+
+  it('wraps the Vision description in the exact marker the photo rules quote', () => {
+    const note = formatPhotoNote('White text "HI 42" on a red background, blue circle.');
+    expect(note).toBe(
+      '[The customer sent a photo. Photo description: White text "HI 42" on a red background, blue circle.]',
+    );
+    expect(note.startsWith(PHOTO_NOTE_PREFIX)).toBe(true);
+  });
+
+  it('keeps the Vision prompt inside the catalog and quoting visible text', () => {
+    const empty = buildVisionPrompt([], '');
+    expect(empty).toContain('quote any visible text exactly');
+    expect(empty).toContain('has not listed any services');
+    expect(empty).toContain('do not guess or suggest any service');
+    expect(empty).not.toContain('most likely want');
+    expect(empty).not.toContain('The customer wrote');
+
+    const listed = buildVisionPrompt(['Teeth cleaning', 'Whitening'], 'How much for this?');
+    expect(listed).toContain('The business offers only: Teeth cleaning; Whitening.');
+    expect(listed).toContain('otherwise say it matches none of them');
+    expect(listed).toContain('Never suggest any other service.');
+    expect(listed).toContain('The customer wrote: "How much for this?".');
+    expect(listed).not.toContain('has not listed any services');
   });
 
   it('limits human handoff to explicit requests, upset clients and media needing review', () => {

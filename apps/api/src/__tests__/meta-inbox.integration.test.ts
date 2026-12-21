@@ -19,6 +19,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { z } from 'zod';
 import { createBookingDomain } from '../composition';
 import { createLogger } from '../lib/logger';
+import { DEFAULT_RATE_LIMITS, createRedisRateLimiter } from '../lib/rate-limiter';
 import { closeRedis, createBullConnection, createQueuedRedisClient } from '../lib/redis';
 import { createMediaPreprocessor } from '../modules/ai/media-preprocessor';
 import { MockEmbeddingProvider } from '../modules/ai/mock-embedding-provider';
@@ -53,6 +54,7 @@ import {
   TEST_TOKEN_CIPHER,
   TestFixtures,
   buildTestApp,
+  createMemoryRateLimiter,
   createRecordingEngagementScheduler,
   createRecordingMetaInboundQueue,
   createRecordingReminderScheduler,
@@ -124,6 +126,10 @@ const inbound = createMetaInboundProcessor({
   storage,
   debounce,
   aiReplies,
+  senderRateLimit: {
+    limiter: createMemoryRateLimiter(),
+    rule: DEFAULT_RATE_LIMITS.metaInboundSender,
+  },
   engagement,
   publisher,
   logger,
@@ -482,6 +488,74 @@ describe('Debounced AI replies', () => {
   });
 });
 
+describe('Per-sender anti-spam (Meta inbound)', () => {
+  it('stores messages over the sender budget without an AI turn, and never logs PII', async () => {
+    const tenantId = owner.me.tenant.id;
+    const spamLogger = createLogger({ level: 'silent' });
+    const warn = vi.spyOn(spamLogger, 'warn');
+    const limited = createMetaInboundProcessor({
+      metaProvider: meta,
+      cipher: TEST_TOKEN_CIPHER,
+      storage,
+      debounce,
+      aiReplies,
+      senderRateLimit: { limiter: createMemoryRateLimiter(), rule: { limit: 2, windowSec: 600 } },
+      engagement,
+      publisher,
+      logger: spamLogger,
+      now,
+    });
+    const conv = await conversationFor(tenantId, 1);
+    const customerBefore = (await messagesOf(tenantId, conv.id)).filter(
+      (r) => r.senderType === 'CUSTOMER',
+    ).length;
+
+    await simulate(owner.agent, { scenario: 'whatsapp_burst', customer: 1 });
+    const jobs = inboundQueue.payloads.splice(0);
+    expect(jobs).toHaveLength(3);
+    const outcomes = [];
+    for (const job of jobs) outcomes.push(await limited.process(job));
+    expect(outcomes.map((o) => o.status)).toEqual(['stored', 'stored', 'rate_limited']);
+    // Only the two allowed messages reach the debounce → AI pipeline.
+    expect(scheduled).toHaveLength(2);
+
+    // A Meta redelivery is deduped before the limiter: no extra hit, no new row.
+    const last = jobs[2];
+    if (last === undefined) throw new Error('expected a third job');
+    expect(await limited.process(last)).toEqual({ status: 'skipped', reason: 'duplicate' });
+
+    // Every message (the dropped one included) stays visible in the Inbox.
+    const customerAfter = (await messagesOf(tenantId, conv.id)).filter(
+      (r) => r.senderType === 'CUSTOMER',
+    ).length;
+    expect(customerAfter - customerBefore).toBe(3);
+
+    // One structured warning with ids and counts only: no phone number, no message text.
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [fields, message] = warn.mock.calls[0] ?? [];
+    expect(message).toBe('meta sender rate limit exceeded; AI reply skipped');
+    expect(fields).toMatchObject({
+      tenantId,
+      channel: 'WHATSAPP',
+      conversationId: conv.id,
+      correlationId: last.correlationId,
+      count: 3,
+      limit: 2,
+      windowSec: 600,
+    });
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).not.toContain(demoCustomer(1).waId);
+    for (const job of jobs) {
+      expect(job.event.text).not.toBe('');
+      expect(logged).not.toContain(job.event.text);
+    }
+
+    // The allowed burst still gets exactly one batched AI reply.
+    const replyOutcomes = await drainReplies();
+    expect(replyOutcomes.at(-1)).toMatchObject({ status: 'sent', batched: 2 });
+  });
+});
+
 describe('Safe Lead-Capture Mode (live channel, no connected calendar)', () => {
   it('never books a live slot: tools exclude booking and the prompt enforces lead capture + handoff', async () => {
     const tenantId = owner.me.tenant.id;
@@ -824,6 +898,10 @@ describe('BullMQ end-to-end (real Redis queues)', () => {
         storage,
         debounce: realDebounce,
         aiReplies: realScheduler,
+        senderRateLimit: {
+          limiter: createRedisRateLimiter(commands, `${prefix}:rl`),
+          rule: DEFAULT_RATE_LIMITS.metaInboundSender,
+        },
         engagement,
         publisher,
         logger,

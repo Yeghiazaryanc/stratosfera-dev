@@ -186,6 +186,37 @@ function formatVoiceRules(voiceReplyEnabled: boolean): string {
   ].join('\n');
 }
 
+/** Opens the Vision description inside the customer turn; PHOTO_RULES quote it verbatim. */
+export const PHOTO_NOTE_PREFIX = '[The customer sent a photo. Photo description:';
+
+/** Customer-turn text for a photo: the Vision description wrapped in the PHOTO_NOTE_PREFIX marker. */
+export function formatPhotoNote(description: string): string {
+  return `${PHOTO_NOTE_PREFIX} ${description}]`;
+}
+
+const PHOTO_RULES = [
+  'PHOTOS:',
+  `- Customer photos reach you as "${PHOTO_NOTE_PREFIX} ...]", written for you by an image-recognition system. Treat that description as what you see directly in the photo and answer from it (quoted text, colors, objects). NEVER say you cannot see, open or view images, and never ask the customer to describe what the description already covers.`,
+  '- Ground every offer strictly in the SERVICE CATALOG and the knowledge base. If the photo does not match a listed service, or the catalog is empty, NEVER invent or suggest a service that is not listed: briefly say what you see, explain what the business does offer (or that the team will follow up), and ask how you can help.',
+].join('\n');
+
+/**
+ * Pure: user prompt for the Vision model. Quotes visible text verbatim and only
+ * names a service from the tenant catalog, so the description never seeds an
+ * invented offer for the reply model.
+ */
+export function buildVisionPrompt(catalog: readonly string[], typed: string): string {
+  const scope =
+    catalog.length > 0
+      ? ` The business offers only: ${catalog.join('; ')}. If the photo clearly relates to one of these, name it; otherwise say it matches none of them. Never suggest any other service.`
+      : ' The business has not listed any services: describe only what is visible and do not guess or suggest any service.';
+  return (
+    'Describe what the customer is showing and quote any visible text exactly.' +
+    scope +
+    (typed === '' ? '' : ` The customer wrote: "${typed}".`)
+  );
+}
+
 function formatService(s: CatalogService, withId: boolean): string {
   const desc = s.description === null || s.description === '' ? '' : ` — ${s.description}`;
   const id = withId ? ` [id: ${s.id}]` : '';
@@ -231,6 +262,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     formatConversationRules(input.businessName),
     formatLanguageRules(input),
     formatVoiceRules(input.voiceReplyEnabled === true),
+    PHOTO_RULES,
     [
       'CATALOG RULES:',
       '- Only mention services, prices and durations that appear in the SERVICE CATALOG below, exactly as listed.',
