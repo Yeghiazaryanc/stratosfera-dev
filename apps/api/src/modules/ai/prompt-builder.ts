@@ -72,7 +72,10 @@ function formatDateMap(b: BookingChatContext): string[] {
  * follow-up never loses it). Small models otherwise read "vaxy" as today.
  */
 const TRANSLIT_DATE_GLOSSARY =
-  '- ARMENIAN TRANSLIT DATES: aysor/aysorva/esor = today; vaxy/vaxe/vaghy/vaghe/vaxva/vaghva = tomorrow; myus or/myusor/musor/mysor = day after tomorrow; erek/yerek = yesterday (past); erkushabti/yerkushabti = Monday; ereqshabti/yereqshabti = Tuesday; choreqshabti = Wednesday; hingshabti = Thursday; urbat = Friday; shabat = Saturday; kiraki = Sunday. Resolve each to its exact YYYY-MM-DD row in the DATE MAP, and always name the resolved weekday and date when offering or confirming times.';
+  '- ARMENIAN TRANSLIT DATES: aysor/aysorva/esor = այսօր (today); vaxy/vaxe/vaghy/vaghe/vaxva/vaghva = վաղը (tomorrow); myus or/myusor/musor/mysor = մյուս օրը (day after tomorrow); erek/yerek = երեկ (yesterday, past); erkushabti/yerkushabti = Monday; ereqshabti/yereqshabti = Tuesday; choreqshabti = Wednesday; hingshabti = Thursday; urbat = Friday; shabat = Saturday; kiraki = Sunday. Resolve each to its exact YYYY-MM-DD row in the DATE MAP. Write these days in proper Armenian («այսօր», «վաղը», «մյուս օրը», «երեկ») — NEVER phonetically transliterate Latin words into Armenian non-words (never «Վաքսի»). Every slot offer and confirmation must name the resolved calendar date (e.g. «դեկտեմբերի 22»).';
+
+const PAST_DATE_RULE =
+  '- PAST DATES: if the customer asks for a date or time that has already passed (erek/yerek, yesterday, or an earlier hour today), first say clearly that this time is in the past and cannot be booked, then offer 2 upcoming slots with their explicit dates. Never silently move the request to another day.';
 
 const UPCOMING_DATE_RULE =
   '- Compare the FULL YYYY-MM-DD date (never only HH:MM) before treating an upcoming booking as same-day or a duplicate.';
@@ -116,6 +119,7 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
     `- Now: ${b.nowLocal} (${timezone}). Resolve "today", "tomorrow", "vaxy", "завтра", weekdays etc. against this date.`,
     ...formatDateMap(b),
     TRANSLIT_DATE_GLOSSARY,
+    PAST_DATE_RULE,
     '- TIMES ARE LOCAL: every date and time you see or pass (check_availability, book_appointment, reschedule_appointment, UPCOMING BOOKINGS) is business local time. Never convert to or from UTC and never add timezone offsets.',
     `- Mode: ${MODE_HINT[b.bookingMode]}`,
     '- Pass the service `id` from the SERVICE CATALOG as serviceId. Call check_availability before proposing times, and only offer times it returned.',

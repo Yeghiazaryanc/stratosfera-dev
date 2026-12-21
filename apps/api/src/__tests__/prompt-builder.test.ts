@@ -188,10 +188,10 @@ describe('buildSystemPrompt — date map & Armenian translit dates', () => {
   it('maps translit relative dates and weekdays, and asks to name the resolved date', () => {
     const prompt = buildSystemPrompt({ ...BASE, booking: WITH_MAP });
     expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
-    expect(prompt).toMatch(/aysor\/aysorva\/esor = today/);
-    expect(prompt).toMatch(/vaxy\/vaxe\/vaghy\/vaghe\/vaxva\/vaghva = tomorrow/);
-    expect(prompt).toMatch(/myus or\/myusor\/musor\/mysor = day after tomorrow/);
-    expect(prompt).toMatch(/erek\/yerek = yesterday/);
+    expect(prompt).toContain('aysor/aysorva/esor = այսօր (today)');
+    expect(prompt).toContain('vaxy/vaxe/vaghy/vaghe/vaxva/vaghva = վաղը (tomorrow)');
+    expect(prompt).toContain('myus or/myusor/musor/mysor = մյուս օրը (day after tomorrow)');
+    expect(prompt).toContain('erek/yerek = երեկ (yesterday, past)');
     for (const day of [
       'erkushabti/yerkushabti = Monday',
       'ereqshabti/yereqshabti = Tuesday',
@@ -204,10 +204,29 @@ describe('buildSystemPrompt — date map & Armenian translit dates', () => {
       expect(prompt).toContain(day);
     }
     expect(prompt).toContain('exact YYYY-MM-DD row in the DATE MAP');
-    expect(prompt).toContain('always name the resolved weekday and date');
-    // ASCII-only glossary (no look-alike Armenian letters such as "օ").
+    // Proper Armenian wording, never phonetic non-words, always the explicit date.
+    expect(prompt).toContain('«այսօր», «վաղը», «մյուս օրը», «երեկ»');
+    expect(prompt).toContain(
+      'NEVER phonetically transliterate Latin words into Armenian non-words (never «Վաքսի»)',
+    );
+    expect(prompt).toContain('must name the resolved calendar date (e.g. «դեկտեմբերի 22»)');
+    // Latin keys stay pure ASCII (no look-alike Armenian letters such as "օ" in "esor").
     const glossary = prompt.split('\n').find((l) => l.includes('ARMENIAN TRANSLIT DATES')) ?? '';
-    expect(glossary).toMatch(/^[\x20-\x7E]+$/);
+    const latinKeys = glossary
+      .replace('- ARMENIAN TRANSLIT DATES: ', '')
+      .split('; ')
+      .map((entry) => entry.split(' = ')[0] ?? '');
+    expect(latinKeys).toHaveLength(11);
+    for (const key of latinKeys) expect(key).toMatch(/^[a-z /]+$/);
+  });
+
+  it('refuses past dates explicitly instead of silently moving them', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: WITH_MAP });
+    expect(prompt).toContain('- PAST DATES:');
+    expect(prompt).toMatch(/erek\/yerek, yesterday, or an earlier hour today/);
+    expect(prompt).toContain('say clearly that this time is in the past and cannot be booked');
+    expect(prompt).toContain('offer 2 upcoming slots with their explicit dates');
+    expect(prompt).toContain('Never silently move the request to another day.');
   });
 
   it('keeps the glossary in lead-capture mode without tool or availability claims', () => {

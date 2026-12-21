@@ -69,6 +69,18 @@ describe('detectLanguage', () => {
     ['myusor kiraki?', 'hy-translit'],
     ['yerek, choreqshabti?', 'hy-translit'],
     ['vaghva hingshabti', 'hy-translit'],
+    // A single unambiguous translit word is enough (staging: "myusor 15:00" got English).
+    ['myusor 15:00', 'hy-translit'],
+    ['vaxy?', 'hy-translit'],
+    ['aysorva 12:00', 'hy-translit'],
+    ['Barev', 'hy-translit'],
+    // Ambiguous words alone still need context; other languages are untouched.
+    ['erek 15:00', 'auto'],
+    ['urbat', 'auto'],
+    ['shabat 15:00', 'auto'],
+    ['Can I come tomorrow at 15:00?', 'en'],
+    ['Yarın saat 15:00 müsait misiniz?', 'auto'],
+    ['Можно завтра в 15:00?', 'ru'],
     ['Здравствуйте, сколько стоит?', 'ru'],
     ['Hi, how much is a haircut?', 'en'],
     ['Can I book an appointment for tomorrow?', 'en'],

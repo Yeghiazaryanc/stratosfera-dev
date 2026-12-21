@@ -141,6 +141,21 @@ const STRONG_TRANSLIT = new Set([
   'ara',
 ]);
 const WEAK_TRANSLIT = new Set(['en', 'em', 'es', 'ek', 'enq', 'el', 'u', 'ov']);
+/**
+ * Translit words that exist in no other common language: one is enough, so a
+ * short message like "myusor 15:00" is still Armenian. Ambiguous words
+ * (erek, urbat, shabat, …) keep needing a second signal.
+ */
+const UNAMBIGUOUS_TRANSLIT = new Set([
+  'barev',
+  'vaxy',
+  'vaghy',
+  'vaghva',
+  'vaxva',
+  'aysor',
+  'aysorva',
+  'myusor',
+]);
 
 function tokenize(text: string): string[] {
   return text
@@ -186,14 +201,16 @@ export function detectLanguage(text: string): DetectedLanguage {
   let strong = 0;
   let weak = 0;
   let english = 0;
+  let unambiguous = false;
   for (const token of tokens) {
     if (STRONG_TRANSLIT.has(token)) strong += 1;
     else if (WEAK_TRANSLIT.has(token)) weak += 1;
     if (ENGLISH_MARKERS.has(token)) english += 1;
+    if (UNAMBIGUOUS_TRANSLIT.has(token)) unambiguous = true;
   }
   // "@" is the common Latin stand-in for Armenian "ը" (e.g. "gner@").
   if (/[a-z]@/i.test(text)) strong += 1;
-  if (strong >= 2 || (strong >= 1 && weak >= 1)) return 'hy-translit';
+  if (unambiguous || strong >= 2 || (strong >= 1 && weak >= 1)) return 'hy-translit';
   if (english >= ENGLISH_MIN_MARKERS) return 'en';
   return 'auto';
 }
