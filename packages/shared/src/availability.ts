@@ -454,3 +454,37 @@ export function computeMultiDayAvailability(
     resourceIds,
   };
 }
+
+const WEEKDAY_NAMES: Readonly<Record<Weekday, string>> = {
+  mon: 'Monday',
+  tue: 'Tuesday',
+  wed: 'Wednesday',
+  thu: 'Thursday',
+  fri: 'Friday',
+  sat: 'Saturday',
+  sun: 'Sunday',
+};
+
+export interface LocalDateMapEntry {
+  /** `Today`, `Tomorrow`, `In 2 days`, … */
+  label: string;
+  weekday: string;
+  /** `YYYY-MM-DD` in the tenant timezone. */
+  date: string;
+}
+
+/**
+ * Precomputed relative-date table for the AI prompt (small models miscount
+ * weekdays): `days` entries starting at today's local date in `timezone`.
+ */
+export function buildLocalDateMap(now: Date, timezone: string, days = 7): LocalDateMapEntry[] {
+  const today = toLocalDate(now, timezone);
+  return Array.from({ length: days }, (_, i) => {
+    const date = addLocalDays(today, i);
+    return {
+      label: i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : `In ${String(i)} days`,
+      weekday: WEEKDAY_NAMES[weekdayOfLocalDate(date)],
+      date,
+    };
+  });
+}

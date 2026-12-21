@@ -58,6 +58,25 @@ const MODE_HINT: Readonly<Record<BookingChatContext['bookingMode'], string>> = {
     'Multi-day stays: use checkInDate + checkOutDate (YYYY-MM-DD); price = nights × service price.',
 };
 
+/** Relative-date table rendered right below `Now:`. */
+function formatDateMap(b: BookingChatContext): string[] {
+  if (b.dateMap === undefined || b.dateMap.length === 0) return [];
+  return [
+    '- DATE MAP (business local; use these exact dates for "today", "tomorrow", weekdays etc. — never compute dates yourself):',
+    ...b.dateMap.map((d) => `  ${d.label}: ${d.weekday} ${d.date}`),
+  ];
+}
+
+/**
+ * Armenian Latin-transliteration date words (always emitted, so a mixed-language
+ * follow-up never loses it). Small models otherwise read "vaxy" as today.
+ */
+const TRANSLIT_DATE_GLOSSARY =
+  '- ARMENIAN TRANSLIT DATES: aysor/aysorva/esor = today; vaxy/vaxe/vaghy/vaghe/vaxva/vaghva = tomorrow; myus or/myusor/musor/mysor = day after tomorrow; erek/yerek = yesterday (past); erkushabti/yerkushabti = Monday; ereqshabti/yereqshabti = Tuesday; choreqshabti = Wednesday; hingshabti = Thursday; urbat = Friday; shabat = Saturday; kiraki = Sunday. Resolve each to its exact YYYY-MM-DD row in the DATE MAP, and always name the resolved weekday and date when offering or confirming times.';
+
+const UPCOMING_DATE_RULE =
+  '- Compare the FULL YYYY-MM-DD date (never only HH:MM) before treating an upcoming booking as same-day or a duplicate.';
+
 function formatLocalRange(u: UpcomingBookingSummary): string {
   return u.localEndDate === u.localDate
     ? `${u.localDate} ${u.localTime}–${u.localEndTime}`
@@ -74,13 +93,15 @@ function formatUpcoming(b: BookingChatContext): string {
               `- id ${u.id}: ${u.serviceName ?? 'booking'} with ${u.resourceName}, ${formatLocalRange(u)}`,
           )
           .join('\n');
-  return `${b.customerName === null ? '' : `- Known customer name: ${b.customerName}.\n`}UPCOMING BOOKINGS:\n${upcoming}`;
+  return `${b.customerName === null ? '' : `- Known customer name: ${b.customerName}.\n`}UPCOMING BOOKINGS:\n${UPCOMING_DATE_RULE}\n${upcoming}`;
 }
 
 function formatLeadCaptureRules(b: BookingChatContext, timezone: string): string {
   return [
     'BOOKING — SAFE LEAD CAPTURE (online booking is not connected on this channel):',
     `- Now: ${b.nowLocal} (${timezone}).`,
+    ...formatDateMap(b),
+    TRANSLIT_DATE_GLOSSARY,
     '- NEVER confirm, promise or imply that a specific time is booked or available, and do not claim to check availability.',
     '- Warmly collect, asking only for what is missing: the desired service, preferred date and time, the customer’s full name, and a phone / WhatsApp number or email.',
     '- Once you have these details, call request_human_handoff once with a reason that lists them (service, date/time, name, contact), then tell the customer an administrator will confirm the booking here shortly.',
@@ -93,6 +114,8 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
   return [
     'BOOKING TOOLS (you CAN book):',
     `- Now: ${b.nowLocal} (${timezone}). Resolve "today", "tomorrow", "vaxy", "завтра", weekdays etc. against this date.`,
+    ...formatDateMap(b),
+    TRANSLIT_DATE_GLOSSARY,
     '- TIMES ARE LOCAL: every date and time you see or pass (check_availability, book_appointment, reschedule_appointment, UPCOMING BOOKINGS) is business local time. Never convert to or from UTC and never add timezone offsets.',
     `- Mode: ${MODE_HINT[b.bookingMode]}`,
     '- Pass the service `id` from the SERVICE CATALOG as serviceId. Call check_availability before proposing times, and only offer times it returned.',

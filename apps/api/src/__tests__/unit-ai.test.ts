@@ -64,6 +64,11 @@ describe('detectLanguage', () => {
     ['Բարև, ինչքա՞ն արժե սանրվածքը', 'hy'],
     ['barev, gner@ inchqan en?', 'hy-translit'],
     ['barev, vaxy tex ka?', 'hy-translit'],
+    // Translit relative dates / weekdays (staging regression: "vaxy" read as today).
+    ['barev, vaxy 14:00 azat jam uneq?', 'hy-translit'],
+    ['myusor kiraki?', 'hy-translit'],
+    ['yerek, choreqshabti?', 'hy-translit'],
+    ['vaghva hingshabti', 'hy-translit'],
     ['Здравствуйте, сколько стоит?', 'ru'],
     ['Hi, how much is a haircut?', 'en'],
     ['Can I book an appointment for tomorrow?', 'en'],

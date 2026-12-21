@@ -1,4 +1,4 @@
-import { DEFAULT_BUSINESS_HOURS } from '@stratosfera/shared';
+import { DEFAULT_BUSINESS_HOURS, buildLocalDateMap } from '@stratosfera/shared';
 import { describe, expect, it } from 'vitest';
 import type { BookingChatContext, CatalogService } from '../modules/ai/llm-provider';
 import { type PromptInput, buildSystemPrompt } from '../modules/ai/prompt-builder';
@@ -163,6 +163,105 @@ describe('buildSystemPrompt — production messaging rules', () => {
       voiceReplyEnabled: true,
     };
     expect(buildSystemPrompt(input)).toBe(buildSystemPrompt(input));
+  });
+});
+
+describe('buildSystemPrompt — date map & Armenian translit dates', () => {
+  const WITH_MAP: BookingChatContext = {
+    ...BOOKING,
+    today: '2026-12-21',
+    nowLocal: 'Monday, 2026-12-21 17:05',
+    dateMap: buildLocalDateMap(new Date('2026-12-21T13:05:00Z'), 'Asia/Yerevan'),
+  };
+
+  it('renders the 7-day date map right below Now:', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: WITH_MAP });
+    const now = prompt.indexOf('- Now: Monday, 2026-12-21 17:05 (Asia/Yerevan)');
+    const map = prompt.indexOf('- DATE MAP');
+    expect(now).toBeGreaterThan(-1);
+    expect(map).toBeGreaterThan(now);
+    expect(prompt).toContain('  Today: Monday 2026-12-21');
+    expect(prompt).toContain('  Tomorrow: Tuesday 2026-12-22');
+    expect(prompt).toContain('  In 6 days: Sunday 2026-12-27');
+  });
+
+  it('maps translit relative dates and weekdays, and asks to name the resolved date', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: WITH_MAP });
+    expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
+    expect(prompt).toMatch(/aysor\/aysorva\/esor = today/);
+    expect(prompt).toMatch(/vaxy\/vaxe\/vaghy\/vaghe\/vaxva\/vaghva = tomorrow/);
+    expect(prompt).toMatch(/myus or\/myusor\/musor\/mysor = day after tomorrow/);
+    expect(prompt).toMatch(/erek\/yerek = yesterday/);
+    for (const day of [
+      'erkushabti/yerkushabti = Monday',
+      'ereqshabti/yereqshabti = Tuesday',
+      'choreqshabti = Wednesday',
+      'hingshabti = Thursday',
+      'urbat = Friday',
+      'shabat = Saturday',
+      'kiraki = Sunday',
+    ]) {
+      expect(prompt).toContain(day);
+    }
+    expect(prompt).toContain('exact YYYY-MM-DD row in the DATE MAP');
+    expect(prompt).toContain('always name the resolved weekday and date');
+    // ASCII-only glossary (no look-alike Armenian letters such as "օ").
+    const glossary = prompt.split('\n').find((l) => l.includes('ARMENIAN TRANSLIT DATES')) ?? '';
+    expect(glossary).toMatch(/^[\x20-\x7E]+$/);
+  });
+
+  it('keeps the glossary in lead-capture mode without tool or availability claims', () => {
+    const prompt = buildSystemPrompt({
+      ...BASE,
+      booking: WITH_MAP,
+      humanHandoffAvailable: true,
+      calendarLeadCaptureMode: true,
+    });
+    expect(prompt).toContain('- DATE MAP');
+    expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
+    expect(prompt).not.toContain('book_appointment');
+    expect(prompt).not.toContain('check_availability');
+  });
+
+  it('emits the glossary on every booking turn, whatever the latest message language', () => {
+    for (const lang of ['en', 'ru', 'hy', 'auto'] as const) {
+      const prompt = buildSystemPrompt({
+        ...BASE,
+        latestMessageLanguage: lang,
+        booking: WITH_MAP,
+      });
+      expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
+    }
+  });
+
+  it('omits the date map (but keeps the glossary) when no map is provided', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: BOOKING });
+    expect(prompt).not.toContain('- DATE MAP');
+    expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
+  });
+
+  it('requires a full-date comparison before calling a booking same-day or a duplicate', () => {
+    const prompt = buildSystemPrompt({
+      ...BASE,
+      booking: {
+        ...WITH_MAP,
+        upcomingBookings: [
+          {
+            id: '00000000-0000-4000-8000-0000000000f2',
+            serviceName: 'Haircut',
+            resourceName: 'Default',
+            localDate: '2026-12-23',
+            localTime: '15:00',
+            localEndDate: '2026-12-23',
+            localEndTime: '15:40',
+            bookingMode: 'HOURLY',
+          },
+        ],
+      },
+    });
+    expect(prompt).toMatch(
+      /UPCOMING BOOKINGS:\n- Compare the FULL YYYY-MM-DD date \(never only HH:MM\) before treating an upcoming booking as same-day or a duplicate\.\n- id 00000000-0000-4000-8000-0000000000f2: Haircut with Default, 2026-12-23 15:00–15:40/,
+    );
   });
 });
 
