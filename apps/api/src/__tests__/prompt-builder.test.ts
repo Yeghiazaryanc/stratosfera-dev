@@ -1,7 +1,13 @@
-import { DEFAULT_BUSINESS_HOURS } from '@stratosfera/shared';
+import { DEFAULT_BUSINESS_HOURS, buildLocalDateMap } from '@stratosfera/shared';
 import { describe, expect, it } from 'vitest';
 import type { BookingChatContext, CatalogService } from '../modules/ai/llm-provider';
-import { type PromptInput, buildSystemPrompt } from '../modules/ai/prompt-builder';
+import {
+  PHOTO_NOTE_PREFIX,
+  type PromptInput,
+  buildSystemPrompt,
+  buildVisionPrompt,
+  formatPhotoNote,
+} from '../modules/ai/prompt-builder';
 import { localNowLabel } from '../modules/conversation/ai-turn-engine';
 
 const SERVICES: CatalogService[] = [
@@ -197,6 +203,61 @@ describe('buildSystemPrompt — production messaging rules', () => {
     expect(voice).not.toContain('Reply with concise written text.');
   });
 
+  it('treats the Vision photo description as seen, never "cannot see images"', () => {
+    const prompt = buildSystemPrompt(BASE);
+    expect(prompt).toContain('PHOTOS:');
+    expect(prompt).toContain(`"${PHOTO_NOTE_PREFIX} ...]"`);
+    expect(prompt).toContain('Treat that description as what you see directly in the photo');
+    expect(prompt).toContain('NEVER say you cannot see, open or view images');
+    expect(prompt).toContain(
+      'never ask the customer to describe what the description already covers',
+    );
+    // The photo rules sit right after the voice rules.
+    expect(prompt.indexOf('PHOTOS:')).toBeGreaterThan(prompt.indexOf('VOICE MESSAGES:'));
+    expect(prompt.indexOf('PHOTOS:')).toBeLessThan(prompt.indexOf('CATALOG RULES:'));
+    // Same rules with an empty catalog and with voice replies on.
+    expect(buildSystemPrompt({ ...BASE, services: [] })).toContain('NEVER say you cannot see');
+    expect(buildSystemPrompt({ ...BASE, voiceReplyEnabled: true })).toContain('PHOTOS:');
+  });
+
+  it('grounds photo replies in the catalog and forbids invented services', () => {
+    const prompt = buildSystemPrompt({ ...BASE, services: [] });
+    expect(prompt).toContain(
+      'Ground every offer strictly in the SERVICE CATALOG and the knowledge base',
+    );
+    expect(prompt).toContain(
+      'or the catalog is empty, NEVER invent or suggest a service that is not listed',
+    );
+    expect(prompt).toContain(
+      'explain what the business does offer (or that the team will follow up)',
+    );
+    expect(prompt).toContain('(The catalog is empty.');
+  });
+
+  it('wraps the Vision description in the exact marker the photo rules quote', () => {
+    const note = formatPhotoNote('White text "HI 42" on a red background, blue circle.');
+    expect(note).toBe(
+      '[The customer sent a photo. Photo description: White text "HI 42" on a red background, blue circle.]',
+    );
+    expect(note.startsWith(PHOTO_NOTE_PREFIX)).toBe(true);
+  });
+
+  it('keeps the Vision prompt inside the catalog and quoting visible text', () => {
+    const empty = buildVisionPrompt([], '');
+    expect(empty).toContain('quote any visible text exactly');
+    expect(empty).toContain('has not listed any services');
+    expect(empty).toContain('do not guess or suggest any service');
+    expect(empty).not.toContain('most likely want');
+    expect(empty).not.toContain('The customer wrote');
+
+    const listed = buildVisionPrompt(['Teeth cleaning', 'Whitening'], 'How much for this?');
+    expect(listed).toContain('The business offers only: Teeth cleaning; Whitening.');
+    expect(listed).toContain('otherwise say it matches none of them');
+    expect(listed).toContain('Never suggest any other service.');
+    expect(listed).toContain('The customer wrote: "How much for this?".');
+    expect(listed).not.toContain('has not listed any services');
+  });
+
   it('limits human handoff to explicit requests, upset clients and media needing review', () => {
     const prompt = buildSystemPrompt({ ...BASE, humanHandoffAvailable: true });
     expect(prompt).toContain('explicitly asks for a human');
@@ -213,6 +274,124 @@ describe('buildSystemPrompt — production messaging rules', () => {
       voiceReplyEnabled: true,
     };
     expect(buildSystemPrompt(input)).toBe(buildSystemPrompt(input));
+  });
+});
+
+describe('buildSystemPrompt — date map & Armenian translit dates', () => {
+  const WITH_MAP: BookingChatContext = {
+    ...BOOKING,
+    today: '2026-12-21',
+    nowLocal: 'Monday, 2026-12-21 17:05',
+    dateMap: buildLocalDateMap(new Date('2026-12-21T13:05:00Z'), 'Asia/Yerevan'),
+  };
+
+  it('renders the 7-day date map right below Now:', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: WITH_MAP });
+    const now = prompt.indexOf('- Now: Monday, 2026-12-21 17:05 (Asia/Yerevan)');
+    const map = prompt.indexOf('- DATE MAP');
+    expect(now).toBeGreaterThan(-1);
+    expect(map).toBeGreaterThan(now);
+    expect(prompt).toContain('  Today: Monday 2026-12-21');
+    expect(prompt).toContain('  Tomorrow: Tuesday 2026-12-22');
+    expect(prompt).toContain('  In 6 days: Sunday 2026-12-27');
+  });
+
+  it('maps translit relative dates and weekdays, and asks to name the resolved date', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: WITH_MAP });
+    expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
+    expect(prompt).toContain('aysor/aysorva/esor = այսօր (today)');
+    expect(prompt).toContain('vaxy/vaxe/vaghy/vaghe/vaxva/vaghva = վաղը (tomorrow)');
+    expect(prompt).toContain('myus or/myusor/musor/mysor = մյուս օրը (day after tomorrow)');
+    expect(prompt).toContain('erek/yerek = երեկ (yesterday, past)');
+    for (const day of [
+      'erkushabti/yerkushabti = Monday',
+      'ereqshabti/yereqshabti = Tuesday',
+      'choreqshabti = Wednesday',
+      'hingshabti = Thursday',
+      'urbat = Friday',
+      'shabat = Saturday',
+      'kiraki = Sunday',
+    ]) {
+      expect(prompt).toContain(day);
+    }
+    expect(prompt).toContain('exact YYYY-MM-DD row in the DATE MAP');
+    // Proper Armenian wording, never phonetic non-words, always the explicit date.
+    expect(prompt).toContain('«այսօր», «վաղը», «մյուս օրը», «երեկ»');
+    expect(prompt).toContain(
+      'NEVER phonetically transliterate Latin words into Armenian non-words (never «Վաքսի»)',
+    );
+    expect(prompt).toContain('must name the resolved calendar date (e.g. «դեկտեմբերի 22»)');
+    // Latin keys stay pure ASCII (no look-alike Armenian letters such as "օ" in "esor").
+    const glossary = prompt.split('\n').find((l) => l.includes('ARMENIAN TRANSLIT DATES')) ?? '';
+    const latinKeys = glossary
+      .replace('- ARMENIAN TRANSLIT DATES: ', '')
+      .split('; ')
+      .map((entry) => entry.split(' = ')[0] ?? '');
+    expect(latinKeys).toHaveLength(11);
+    for (const key of latinKeys) expect(key).toMatch(/^[a-z /]+$/);
+  });
+
+  it('refuses past dates explicitly instead of silently moving them', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: WITH_MAP });
+    expect(prompt).toContain('- PAST DATES:');
+    expect(prompt).toMatch(/erek\/yerek, yesterday, or an earlier hour today/);
+    expect(prompt).toContain('say clearly that this time is in the past and cannot be booked');
+    expect(prompt).toContain('offer 2 upcoming slots with their explicit dates');
+    expect(prompt).toContain('Never silently move the request to another day.');
+  });
+
+  it('keeps the glossary in lead-capture mode without tool or availability claims', () => {
+    const prompt = buildSystemPrompt({
+      ...BASE,
+      booking: WITH_MAP,
+      humanHandoffAvailable: true,
+      calendarLeadCaptureMode: true,
+    });
+    expect(prompt).toContain('- DATE MAP');
+    expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
+    expect(prompt).not.toContain('book_appointment');
+    expect(prompt).not.toContain('check_availability');
+  });
+
+  it('emits the glossary on every booking turn, whatever the latest message language', () => {
+    for (const lang of ['en', 'ru', 'hy', 'auto'] as const) {
+      const prompt = buildSystemPrompt({
+        ...BASE,
+        latestMessageLanguage: lang,
+        booking: WITH_MAP,
+      });
+      expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
+    }
+  });
+
+  it('omits the date map (but keeps the glossary) when no map is provided', () => {
+    const prompt = buildSystemPrompt({ ...BASE, booking: BOOKING });
+    expect(prompt).not.toContain('- DATE MAP');
+    expect(prompt).toContain('ARMENIAN TRANSLIT DATES');
+  });
+
+  it('requires a full-date comparison before calling a booking same-day or a duplicate', () => {
+    const prompt = buildSystemPrompt({
+      ...BASE,
+      booking: {
+        ...WITH_MAP,
+        upcomingBookings: [
+          {
+            id: '00000000-0000-4000-8000-0000000000f2',
+            serviceName: 'Haircut',
+            resourceName: 'Default',
+            localDate: '2026-12-23',
+            localTime: '15:00',
+            localEndDate: '2026-12-23',
+            localEndTime: '15:40',
+            bookingMode: 'HOURLY',
+          },
+        ],
+      },
+    });
+    expect(prompt).toMatch(
+      /UPCOMING BOOKINGS:\n- Compare the FULL YYYY-MM-DD date \(never only HH:MM\) before treating an upcoming booking as same-day or a duplicate\.\n- id 00000000-0000-4000-8000-0000000000f2: Haircut with Default, 2026-12-23 15:00–15:40/,
+    );
   });
 });
 

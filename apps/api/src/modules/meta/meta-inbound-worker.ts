@@ -37,6 +37,7 @@ import type { AiReplyScheduler } from './ai-reply-queue';
 import type { DebounceStore } from './debounce-store';
 import { loadActiveMetaConnection } from './meta-credentials';
 import { META_HTTP_TIMEOUT_MS, type MetaProvider, MetaProviderError } from './meta-provider';
+import { type MetaSenderRateLimit, hitMetaSenderRate } from './sender-rate-limit';
 
 type Tx = Prisma.TransactionClient;
 
@@ -52,6 +53,8 @@ export interface MetaInboundDeps {
   storage: ObjectStorage;
   debounce: DebounceStore;
   aiReplies: AiReplyScheduler;
+  /** Per-sender anti-spam: over budget, messages are stored but get no AI reply. */
+  senderRateLimit: MetaSenderRateLimit;
   engagement?: Pick<EngagementScheduler, 'cancelFollowUp'>;
   publisher: InboxEventPublisher;
   /** Timed AI pause auto-resume after an owner echo (best-effort). */
@@ -63,6 +66,7 @@ export interface MetaInboundDeps {
 export type MetaInboundOutcome =
   | { status: 'skipped'; reason: 'unknown_account' | 'not_connected' | 'duplicate' | 'own_echo' }
   | { status: 'stored'; conversationId: string; messageId: string; aiScheduled: boolean }
+  | { status: 'rate_limited'; conversationId: string; messageId: string }
   | { status: 'handoff'; conversationId: string; messageId: string };
 
 interface StoredMedia {
@@ -237,6 +241,14 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
     );
     if (exists !== null) return { status: 'skipped', reason: 'duplicate' };
 
+    // Anti-spam, counted after dedupe so Meta redeliveries never use up the budget.
+    const rate = await hitMetaSenderRate(
+      deps.senderRateLimit,
+      tenantId,
+      event.channelType,
+      event.from,
+    );
+
     const media = await downloadMedia(
       tenantId,
       resolved.connectionId,
@@ -362,6 +374,31 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
         conversationId: stored.conversationId,
         messageId: stored.messageId,
         aiScheduled: false,
+      };
+    }
+    if (!rate.allowed) {
+      // Kept in the Inbox for staff, but no debounce entry and no AI turn (no OpenAI
+      // cost). Warn once per window; later drops in the same window log at debug.
+      const { rule } = deps.senderRateLimit;
+      const fields = {
+        tenantId,
+        channel: event.channelType,
+        conversationId: stored.conversationId,
+        correlationId,
+        count: rate.count,
+        limit: rule.limit,
+        windowSec: rule.windowSec,
+        retryAfterSec: rate.retryAfterSec,
+      };
+      if (rate.count === rule.limit + 1) {
+        logger.warn(fields, 'meta sender rate limit exceeded; AI reply skipped');
+      } else {
+        logger.debug(fields, 'meta sender still rate limited; AI reply skipped');
+      }
+      return {
+        status: 'rate_limited',
+        conversationId: stored.conversationId,
+        messageId: stored.messageId,
       };
     }
     const generation = await deps.debounce.push(tenantId, stored.conversationId, stored.messageId);

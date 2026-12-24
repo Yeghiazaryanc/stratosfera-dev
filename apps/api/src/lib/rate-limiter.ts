@@ -42,6 +42,8 @@ export interface RateLimitConfig {
   inboxSend: RateLimitRule;
   /** POST /feedback (Feedback & Ideas emails), per user. */
   feedback: RateLimitRule;
+  /** Meta inbound anti-spam: customer messages that may trigger an AI reply, per (tenant, channel, sender). */
+  metaInboundSender: RateLimitRule;
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
@@ -57,6 +59,7 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   metaSimulate: { limit: 30, windowSec: 60 },
   inboxSend: { limit: 120, windowSec: 60 },
   feedback: { limit: 5, windowSec: 60 * 60 },
+  metaInboundSender: { limit: 20, windowSec: 10 * 60 },
 };
 
 /**

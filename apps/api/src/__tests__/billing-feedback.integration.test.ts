@@ -16,6 +16,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createBookingDomain } from '../composition';
 import { createLogger } from '../lib/logger';
+import { DEFAULT_RATE_LIMITS } from '../lib/rate-limiter';
 import { createMediaPreprocessor } from '../modules/ai/media-preprocessor';
 import { MockEmbeddingProvider } from '../modules/ai/mock-embedding-provider';
 import { MockMediaProvider } from '../modules/ai/mock-media-provider';
@@ -115,6 +116,10 @@ const inbound = createMetaInboundProcessor({
   storage,
   debounce,
   aiReplies,
+  senderRateLimit: {
+    limiter: createMemoryRateLimiter(),
+    rule: DEFAULT_RATE_LIMITS.metaInboundSender,
+  },
   engagement,
   publisher,
   logger,

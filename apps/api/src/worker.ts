@@ -9,6 +9,7 @@ import { disconnectPrisma } from '@stratosfera/db';
 import { createBookingDomain } from './composition';
 import { loadWorkerEnv } from './config/env';
 import { createLogger } from './lib/logger';
+import { DEFAULT_RATE_LIMITS, createRedisRateLimiter } from './lib/rate-limiter';
 import { closeRedis, createBullConnection, createQueuedRedisClient } from './lib/redis';
 import { createObjectStorage } from './lib/storage/factory';
 import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto';
@@ -62,7 +63,7 @@ const logger = createLogger({ level: env.LOG_LEVEL, service: 'stratosfera-worker
 const connection = createBullConnection(env.REDIS_URL, 'worker', logger);
 // Producers (AI booking → reminders / engagement / webhooks; debounce scheduling).
 const producerConnection = createBullConnection(env.REDIS_URL, 'producer', logger);
-// Plain commands: debounce Lua scripts + Inbox Pub/Sub publishing.
+// Plain commands: debounce Lua scripts, Inbox Pub/Sub publishing, sender rate limits.
 const redis = createQueuedRedisClient(env.REDIS_URL, logger, 'worker-commands');
 
 const now = (): Date => new Date();
@@ -194,6 +195,10 @@ const metaInbound = createMetaInboundWorker({
     storage,
     debounce,
     aiReplies: producers.aiReplies,
+    senderRateLimit: {
+      limiter: createRedisRateLimiter(redis),
+      rule: DEFAULT_RATE_LIMITS.metaInboundSender,
+    },
     engagement: producers.engagement,
     publisher,
     aiResume: producers.aiResume,

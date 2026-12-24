@@ -67,6 +67,19 @@ function formatDateMap(b: BookingChatContext): string[] {
   ];
 }
 
+/**
+ * Armenian Latin-transliteration date words (always emitted, so a mixed-language
+ * follow-up never loses it). Small models otherwise read "vaxy" as today.
+ */
+const TRANSLIT_DATE_GLOSSARY =
+  '- ARMENIAN TRANSLIT DATES: aysor/aysorva/esor = այսօր (today); vaxy/vaxe/vaghy/vaghe/vaxva/vaghva = վաղը (tomorrow); myus or/myusor/musor/mysor = մյուս օրը (day after tomorrow); erek/yerek = երեկ (yesterday, past); erkushabti/yerkushabti = Monday; ereqshabti/yereqshabti = Tuesday; choreqshabti = Wednesday; hingshabti = Thursday; urbat = Friday; shabat = Saturday; kiraki = Sunday. Resolve each to its exact YYYY-MM-DD row in the DATE MAP. Write these days in proper Armenian («այսօր», «վաղը», «մյուս օրը», «երեկ») — NEVER phonetically transliterate Latin words into Armenian non-words (never «Վաքսի»). Every slot offer and confirmation must name the resolved calendar date (e.g. «դեկտեմբերի 22»).';
+
+const PAST_DATE_RULE =
+  '- PAST DATES: if the customer asks for a date or time that has already passed (erek/yerek, yesterday, or an earlier hour today), first say clearly that this time is in the past and cannot be booked, then offer 2 upcoming slots with their explicit dates. Never silently move the request to another day.';
+
+const UPCOMING_DATE_RULE =
+  '- Compare the FULL YYYY-MM-DD date (never only HH:MM) before treating an upcoming booking as same-day or a duplicate.';
+
 function formatLocalRange(u: UpcomingBookingSummary): string {
   return u.localEndDate === u.localDate
     ? `${u.localDate} ${u.localTime}–${u.localEndTime}`
@@ -83,7 +96,7 @@ function formatUpcoming(b: BookingChatContext): string {
               `- id ${u.id}: ${u.serviceName ?? 'booking'} with ${u.resourceName}, ${formatLocalRange(u)}${u.comboGroupId === null || u.comboGroupId === undefined ? '' : ` [combo ${u.comboGroupId.slice(0, 8)}]`}`,
           )
           .join('\n');
-  return `${b.customerName === null ? '' : `- Known customer name: ${b.customerName}.\n`}UPCOMING BOOKINGS:\n${upcoming}`;
+  return `${b.customerName === null ? '' : `- Known customer name: ${b.customerName}.\n`}UPCOMING BOOKINGS:\n${UPCOMING_DATE_RULE}\n${upcoming}`;
 }
 
 function formatLeadCaptureRules(b: BookingChatContext, timezone: string): string {
@@ -91,6 +104,7 @@ function formatLeadCaptureRules(b: BookingChatContext, timezone: string): string
     'BOOKING — SAFE LEAD CAPTURE (online booking is not connected on this channel):',
     `- Now: ${b.nowLocal} (${timezone}).`,
     ...formatDateMap(b),
+    TRANSLIT_DATE_GLOSSARY,
     '- NEVER confirm, promise or imply that a specific time is booked or available, and do not claim to check availability.',
     '- Warmly collect, asking only for what is missing: the desired service, preferred date and time, the customer’s full name, and a phone / WhatsApp number or email.',
     '- Once you have these details, call request_human_handoff once with a reason that lists them (service, date/time, name, contact), then tell the customer an administrator will confirm the booking here shortly.',
@@ -104,6 +118,8 @@ function formatBookingRules(b: BookingChatContext, timezone: string): string {
     'BOOKING TOOLS (you CAN book):',
     `- Now: ${b.nowLocal} (${timezone}). Resolve "today", "tomorrow", "vaxy", "завтра", weekdays etc. against this date.`,
     ...formatDateMap(b),
+    TRANSLIT_DATE_GLOSSARY,
+    PAST_DATE_RULE,
     '- TIMES ARE LOCAL: every date and time you see or pass (check_availability, book_appointment, reschedule_appointment, UPCOMING BOOKINGS) is business local time. Never convert to or from UTC and never add timezone offsets.',
     `- Mode: ${MODE_HINT[b.bookingMode]}`,
     '- Pass the service `id` from the SERVICE CATALOG as serviceId. Call check_availability before proposing times, and only offer times it returned.',
@@ -179,6 +195,37 @@ function formatVoiceRules(voiceReplyEnabled: boolean): string {
   ].join('\n');
 }
 
+/** Opens the Vision description inside the customer turn; PHOTO_RULES quote it verbatim. */
+export const PHOTO_NOTE_PREFIX = '[The customer sent a photo. Photo description:';
+
+/** Customer-turn text for a photo: the Vision description wrapped in the PHOTO_NOTE_PREFIX marker. */
+export function formatPhotoNote(description: string): string {
+  return `${PHOTO_NOTE_PREFIX} ${description}]`;
+}
+
+const PHOTO_RULES = [
+  'PHOTOS:',
+  `- Customer photos reach you as "${PHOTO_NOTE_PREFIX} ...]", written for you by an image-recognition system. Treat that description as what you see directly in the photo and answer from it (quoted text, colors, objects). NEVER say you cannot see, open or view images, and never ask the customer to describe what the description already covers.`,
+  '- Ground every offer strictly in the SERVICE CATALOG and the knowledge base. If the photo does not match a listed service, or the catalog is empty, NEVER invent or suggest a service that is not listed: briefly say what you see, explain what the business does offer (or that the team will follow up), and ask how you can help.',
+].join('\n');
+
+/**
+ * Pure: user prompt for the Vision model. Quotes visible text verbatim and only
+ * names a service from the tenant catalog, so the description never seeds an
+ * invented offer for the reply model.
+ */
+export function buildVisionPrompt(catalog: readonly string[], typed: string): string {
+  const scope =
+    catalog.length > 0
+      ? ` The business offers only: ${catalog.join('; ')}. If the photo clearly relates to one of these, name it; otherwise say it matches none of them. Never suggest any other service.`
+      : ' The business has not listed any services: describe only what is visible and do not guess or suggest any service.';
+  return (
+    'Describe what the customer is showing and quote any visible text exactly.' +
+    scope +
+    (typed === '' ? '' : ` The customer wrote: "${typed}".`)
+  );
+}
+
 function formatService(s: CatalogService, withId: boolean): string {
   const desc = s.description === null || s.description === '' ? '' : ` — ${s.description}`;
   const id = withId ? ` [id: ${s.id}]` : '';
@@ -230,6 +277,7 @@ export function buildSystemPrompt(input: PromptInput): string {
     formatConversationRules(input.businessName),
     formatLanguageRules(input),
     formatVoiceRules(input.voiceReplyEnabled === true),
+    PHOTO_RULES,
     [
       'CATALOG RULES:',
       '- Only mention services, prices and durations that appear in the SERVICE CATALOG below, exactly as listed.',
