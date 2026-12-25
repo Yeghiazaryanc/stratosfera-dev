@@ -1,4 +1,5 @@
 import { pino, type DestinationStream, type Logger, type LevelWithSilent } from 'pino';
+import { serializeError } from './error-serializer';
 
 /** Paths censored in every log line (PII & secrets). */
 export const REDACT_PATHS = [
@@ -49,6 +50,7 @@ export function createLogger({
     base: { service },
     timestamp: pino.stdTimeFunctions.isoTime,
     redact: { paths: [...REDACT_PATHS], censor: '[REDACTED]' },
+    serializers: { err: (err: unknown) => serializeError(err) },
   };
   return destination === undefined ? pino(options) : pino(options, destination);
 }

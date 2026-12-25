@@ -24,6 +24,7 @@ import {
   ObjectTooLargeError,
   storageKeyExt,
 } from '../../lib/storage/object-storage';
+import { safeErrorMessage } from '../../lib/worker-failure';
 import { EMBEDDING_TIMEOUT_MS, type EmbeddingProvider } from '../ai/embedding-provider';
 import { LlmProviderError } from '../ai/llm-provider';
 import { type ChunkOptions, chunkText } from './chunker';
@@ -325,10 +326,17 @@ export function createKnowledgeIndexingWorker(
       return outcome;
     } catch (err: unknown) {
       const failure = toIndexingError(err);
+      const cause = failure.cause instanceof Error ? failure.cause : failure;
       const maxAttempts = job.opts.attempts ?? INDEXING_MAX_ATTEMPTS;
       const isFinal = !failure.retryable || job.attemptsMade + 1 >= maxAttempts;
-      log[isFinal ? 'error' : 'warn'](
-        { err: failure.cause ?? failure, code: failure.code, final: isFinal },
+      // Diagnostics only: the shared worker failure handler raises the alert.
+      log.warn(
+        {
+          // Parser and database messages can quote the customer's document.
+          err: { name: cause.name, message: safeErrorMessage(cause) },
+          code: failure.code,
+          final: isFinal,
+        },
         'knowledge indexing attempt failed',
       );
       if (!isFinal) throw failure;

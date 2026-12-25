@@ -2,6 +2,7 @@ import type { Server } from 'node:http';
 import { disconnectPrisma, pingDatabase } from '@stratosfera/db';
 import { createApp } from './app';
 import { loadApiEnv } from './config/env';
+import { checkDbRole, mustEnforceDbRole, queryAppDbRole } from './lib/db-role-guard';
 import { createLogger, type Logger } from './lib/logger';
 import { createRedisRateLimiter } from './lib/rate-limiter';
 import {
@@ -43,6 +44,15 @@ const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const env = loadApiEnv();
 const logger = createLogger({ level: env.LOG_LEVEL });
+
+// Before any connection or listener: tenant isolation depends on this role.
+const dbRoleAllowed = await checkDbRole({
+  query: queryAppDbRole,
+  enforce: mustEnforceDbRole(env),
+  logger,
+});
+if (!dbRoleAllowed) process.exit(1);
+
 const redis = createRedisClient(env.REDIS_URL, logger);
 const queueConnection = createBullConnection(env.REDIS_URL, 'producer', logger);
 const accessSecret = new TextEncoder().encode(env.JWT_ACCESS_SECRET);

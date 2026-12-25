@@ -8,11 +8,13 @@
 import { disconnectPrisma } from '@stratosfera/db';
 import { createBookingDomain } from './composition';
 import { loadWorkerEnv } from './config/env';
+import { checkDbRole, mustEnforceDbRole, queryAppDbRole } from './lib/db-role-guard';
 import { createLogger } from './lib/logger';
 import { DEFAULT_RATE_LIMITS, createRedisRateLimiter } from './lib/rate-limiter';
 import { closeRedis, createBullConnection, createQueuedRedisClient } from './lib/redis';
 import { createObjectStorage } from './lib/storage/factory';
 import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto';
+import { attachWorkerFailureHandler } from './lib/worker-failure';
 import { createMediaPreprocessor } from './modules/ai/media-preprocessor';
 import {
   createEmbeddingProvider,
@@ -60,6 +62,15 @@ const SHUTDOWN_TIMEOUT_MS = 30_000;
 
 const env = loadWorkerEnv();
 const logger = createLogger({ level: env.LOG_LEVEL, service: 'stratosfera-worker' });
+
+// Before any Worker exists (they start consuming on construction).
+const dbRoleAllowed = await checkDbRole({
+  query: queryAppDbRole,
+  enforce: mustEnforceDbRole(env),
+  logger,
+});
+if (!dbRoleAllowed) process.exit(1);
+
 const connection = createBullConnection(env.REDIS_URL, 'worker', logger);
 // Producers (AI booking → reminders / engagement / webhooks; debounce scheduling).
 const producerConnection = createBullConnection(env.REDIS_URL, 'producer', logger);
@@ -270,7 +281,9 @@ const consumers = [
   passwordResets,
 ];
 
+// Every consumer factory already attaches its own `error` listener.
 for (const { worker } of consumers) {
+  attachWorkerFailureHandler(worker, { logger });
   worker.on('ready', () => {
     logger.info({ queue: worker.name }, 'worker ready');
   });

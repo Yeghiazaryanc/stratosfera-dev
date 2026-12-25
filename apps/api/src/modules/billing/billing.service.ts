@@ -1,4 +1,4 @@
-import { withTenantContext } from '@stratosfera/db';
+import { resolveSubscriptionTenantByPaddle, withTenantContext } from '@stratosfera/db';
 import type { Prisma, SubscriptionRow } from '@stratosfera/db';
 import {
   AppError,
@@ -178,6 +178,20 @@ export function createBillingService(deps: BillingServiceDeps) {
       const linked = linkedOf(sub);
       if (linked === null) {
         throw new AppError('CONFLICT', 'There is no paid subscription to manage yet');
+      }
+      // A Paddle portal session covers the whole customer, and Paddle reuses a
+      // customer by checkout email. Only its single holder may open it. The
+      // resolver sees every tenant; a plain query here would be limited by RLS.
+      const holder = await resolveSubscriptionTenantByPaddle(null, linked.customerId);
+      if (holder !== tenantId) {
+        logger.warn(
+          { tenantId, correlationId, security: true },
+          'billing portal refused: paddle customer is shared by several workspaces',
+        );
+        throw new AppError(
+          'CONFLICT',
+          'The billing portal is unavailable because this billing account is shared by several workspaces',
+        );
       }
       return { url: await provider.portalUrl(linked, correlationId).catch(providerFailure) };
     },

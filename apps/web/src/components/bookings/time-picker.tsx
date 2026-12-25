@@ -71,14 +71,26 @@ export function buildAvailabilityQuery(
   };
 }
 
-/** True when the selection can be submitted as-is. */
+/** True when the loaded availability covers exactly this selection. */
 export function isSelectionBookable(
   mode: BookingMode,
   selection: TimeSelection,
   availability: AvailabilityResponse | undefined,
 ): boolean {
-  if (mode !== 'MULTI_DAY') return selection.startAt !== null;
-  return availability?.mode === 'MULTI_DAY' && availability.available;
+  if (availability === undefined) return false;
+  if (availability.mode === 'MULTI_DAY') {
+    return (
+      mode === 'MULTI_DAY' &&
+      availability.available &&
+      availability.checkInDate === selection.checkIn &&
+      availability.checkOutDate === selection.checkOut
+    );
+  }
+  return (
+    mode !== 'MULTI_DAY' &&
+    availability.date === selection.date &&
+    availability.slots.some((slot) => slot.startAt === selection.startAt)
+  );
 }
 
 export function TimePicker({

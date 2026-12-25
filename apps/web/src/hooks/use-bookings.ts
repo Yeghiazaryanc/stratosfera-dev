@@ -11,7 +11,7 @@ import {
   type RescheduleBookingRequest,
 } from '@stratosfera/shared';
 import {
-  keepPreviousData,
+  queryOptions,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -71,6 +71,7 @@ function availabilityParams(query: AvailabilityQuery): URLSearchParams {
     'partySize',
     'adults',
     'children',
+    'quantity',
   ];
   for (const key of optional) {
     const value = query[key];
@@ -79,17 +80,24 @@ function availabilityParams(query: AvailabilityQuery): URLSearchParams {
   return params;
 }
 
-/** Disabled until the caller has a complete query (service + date or stay). */
-export function useAvailability(query: AvailabilityQuery | null) {
+/**
+ * Disabled until the caller has a complete query (service + date or stay).
+ * No `keepPreviousData`: slots of the previous date would stay bookable while
+ * the new date loads.
+ */
+export function availabilityQueryOptions(query: AvailabilityQuery | null) {
   const qs = query === null ? '' : availabilityParams(query).toString();
-  return useQuery({
+  return queryOptions({
     queryKey: queryKeys.availability(qs),
     enabled: query !== null,
-    placeholderData: keepPreviousData,
     staleTime: 0,
     queryFn: ({ signal }) =>
       apiJson(`/api/v1/bookings/availability?${qs}`, AvailabilityResponseSchema, { signal }),
   });
+}
+
+export function useAvailability(query: AvailabilityQuery | null) {
+  return useQuery(availabilityQueryOptions(query));
 }
 
 function useInvalidateBookings() {

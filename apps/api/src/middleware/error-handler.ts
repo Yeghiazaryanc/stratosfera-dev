@@ -5,9 +5,10 @@ import {
   type FieldErrors,
   toFieldErrors,
 } from '@stratosfera/shared';
-import type { ErrorRequestHandler, RequestHandler } from 'express';
+import type { ErrorRequestHandler, Request, RequestHandler } from 'express';
 import { ZodError } from 'zod';
 import type { Logger } from '../lib/logger';
+import { redactUrl } from './request-logger';
 
 interface MappedError {
   status: number;
@@ -48,6 +49,23 @@ export function mapError(err: unknown): MappedError {
   return { status: 500, code: 'INTERNAL_ERROR', message: 'Internal server error' };
 }
 
+/**
+ * Body-parser errors carry the raw body (`err.body`) and quote it in their
+ * message and stack, so only metadata about them is ever logged.
+ */
+function errorLogFields(err: unknown, req: Request): Record<string, unknown> {
+  if (err instanceof AppError || err instanceof ZodError || !isExposedHttpError(err)) {
+    return { err };
+  }
+  const type: unknown = Reflect.get(err, 'type');
+  return {
+    statusCode: err.status,
+    type: typeof type === 'string' ? type : 'http_error',
+    method: req.method,
+    path: redactUrl(req.originalUrl).split('?')[0],
+  };
+}
+
 export const notFoundHandler: RequestHandler = (req, res) => {
   const body: ErrorResponse = {
     error: {
@@ -66,7 +84,11 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
       return;
     }
     const mapped = mapError(err);
-    const logContext = { err, correlationId: req.correlationId, status: mapped.status };
+    const logContext = {
+      ...errorLogFields(err, req),
+      correlationId: req.correlationId,
+      status: mapped.status,
+    };
     if (mapped.status >= 500) {
       logger.error(logContext, 'request failed');
     } else {

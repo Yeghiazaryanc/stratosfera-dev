@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { withTenantContext } from '@stratosfera/db';
+import { prisma, withTenantContext } from '@stratosfera/db';
 import {
   BillingSummaryResponseSchema,
   CheckoutResponseSchema,
@@ -36,11 +36,13 @@ import { MockMetaProvider } from '../modules/meta/mock-meta-provider';
 import { MockEmailProvider } from '../modules/notifications/email-provider';
 import {
   TEST_ACCESS_SECRET,
+  TEST_BILLING_RUNTIME,
   TEST_FEEDBACK_EMAIL,
   TEST_PADDLE_WEBHOOK_SECRET,
   TEST_TOKEN_CIPHER,
   TestFixtures,
   buildTestApp,
+  createCapturingLogger,
   createMemoryRateLimiter,
   createRecordingEngagementScheduler,
   createRecordingMetaInboundQueue,
@@ -178,8 +180,38 @@ function paddleEvent(input: PaddleEventInput): string {
   });
 }
 
-function postPaddle(raw: string, signature?: string) {
-  const req = request(app).post('/api/v1/webhooks/paddle').set('content-type', 'application/json');
+/** A paid `transaction.completed`: no status and no plan, only ids and the period. */
+function transactionEvent(input: {
+  eventId?: string;
+  occurredAt: Date;
+  subscriptionId: string | null;
+  customerId: string;
+  periodEnd: Date;
+  customData?: unknown;
+}): string {
+  const start = new Date(input.periodEnd.getTime() - 30 * 24 * 3600 * 1000);
+  return JSON.stringify({
+    event_id: input.eventId ?? `evt_${randomUUID()}`,
+    event_type: 'transaction.completed',
+    occurred_at: input.occurredAt.toISOString(),
+    data: {
+      id: `txn_${randomUUID()}`,
+      subscription_id: input.subscriptionId,
+      customer_id: input.customerId,
+      billing_period: { starts_at: start.toISOString(), ends_at: input.periodEnd.toISOString() },
+      custom_data: input.customData ?? null,
+    },
+  });
+}
+
+function ledgerRow(eventId: string) {
+  return prisma.billingWebhookEvent.findUnique({ where: { eventId } });
+}
+
+function postPaddle(raw: string, signature?: string, target = app) {
+  const req = request(target)
+    .post('/api/v1/webhooks/paddle')
+    .set('content-type', 'application/json');
   return (
     signature === undefined
       ? req
@@ -460,6 +492,426 @@ describe('POST /api/v1/webhooks/paddle', () => {
       .send('hello');
     expect(res.status).toBe(415);
   });
+});
+
+describe('Paddle ordering and redelivery', () => {
+  const DAY_MS = 24 * 3600 * 1000;
+  // `app` keeps the real signup limit (10 per 15 min); do not use it up here.
+  const signupApp = buildTestApp();
+
+  it('activates when a later-stamped transaction arrives before the activation', async () => {
+    const shop = await fixtures.registerOwner(signupApp, 'paddle-order');
+    const tenantId = shop.me.tenant.id;
+    const ids = { subscriptionId: `sub_${randomUUID()}`, customerId: `ctm_${randomUUID()}` };
+    const customData = tenantLink.sign(tenantId);
+    const t0 = Date.now() - 60_000;
+
+    const paid = transactionEvent({
+      ...ids,
+      customData,
+      occurredAt: new Date(t0 + 5_000),
+      periodEnd: new Date(t0 + 30 * DAY_MS),
+    });
+    expect((await postPaddle(paid, 'auto')).status).toBe(200);
+    expect(await subscriptionOf(tenantId)).toMatchObject({
+      paddleSubscriptionId: ids.subscriptionId,
+      lastPaddleEventAt: null,
+    });
+
+    const activated = paddleEvent({
+      ...ids,
+      customData,
+      eventType: 'subscription.activated',
+      occurredAt: new Date(t0 + 1_000),
+      priceId: MOCK_PRICE_IDS.STARTER,
+    });
+    expect((await postPaddle(activated, 'auto')).status).toBe(200);
+    expect(await subscriptionOf(tenantId)).toMatchObject({
+      status: 'ACTIVE',
+      plan: 'STARTER',
+      trialEndsAt: null,
+      lastPaddleEventAt: new Date(t0 + 1_000),
+    });
+  });
+
+  it('never moves the billing period back when transactions arrive out of order', async () => {
+    const shop = await fixtures.registerOwner(signupApp, 'paddle-period');
+    const tenantId = shop.me.tenant.id;
+    const ids = { subscriptionId: `sub_${randomUUID()}`, customerId: `ctm_${randomUUID()}` };
+    const customData = tenantLink.sign(tenantId);
+    const t0 = Date.now() - 60_000;
+    const newerEnd = new Date(t0 + 60 * DAY_MS);
+    const newer = transactionEvent({
+      ...ids,
+      customData,
+      occurredAt: new Date(t0 + 9_000),
+      periodEnd: newerEnd,
+    });
+    const older = transactionEvent({
+      ...ids,
+      occurredAt: new Date(t0),
+      periodEnd: new Date(t0 + 30 * DAY_MS),
+    });
+    expect((await postPaddle(newer, 'auto')).status).toBe(200);
+    expect((await postPaddle(older, 'auto')).status).toBe(200);
+    expect((await subscriptionOf(tenantId)).currentPeriodEnd).toEqual(newerEnd);
+  });
+
+  it('answers 500 for an unmapped price, records nothing, and applies the retry once mapped', async () => {
+    const shop = await fixtures.registerOwner(signupApp, 'paddle-price');
+    const tenantId = shop.me.tenant.id;
+    const eventId = `evt_${randomUUID()}`;
+    const priceId = `pri_${randomUUID()}`;
+    const raw = paddleEvent({
+      eventId,
+      eventType: 'subscription.activated',
+      subscriptionId: `sub_${randomUUID()}`,
+      customerId: `ctm_${randomUUID()}`,
+      priceId,
+      customData: tenantLink.sign(tenantId),
+    });
+    expect((await postPaddle(raw, 'auto')).status).toBe(500);
+    expect(await ledgerRow(eventId)).toBeNull();
+    expect(await subscriptionOf(tenantId)).toMatchObject({
+      status: 'TRIALING',
+      paddleSubscriptionId: null,
+      lastPaddleEventAt: null,
+    });
+
+    const fixedApp = buildTestApp({
+      billing: { ...TEST_BILLING_RUNTIME, prices: { ...MOCK_PRICE_IDS, BUSINESS_VIP: priceId } },
+    });
+    expect((await postPaddle(raw, 'auto', fixedApp)).status).toBe(200);
+    expect(await subscriptionOf(tenantId)).toMatchObject({
+      status: 'ACTIVE',
+      plan: 'BUSINESS_VIP',
+    });
+    expect(await ledgerRow(eventId)).not.toBeNull();
+    // Processed now: a further delivery is an idempotent 200.
+    expect((await postPaddle(raw, 'auto', fixedApp)).status).toBe(200);
+    expect(await auditCount(tenantId, 'billing.subscription.updated')).toBe(1);
+  });
+
+  it('answers 500 for an unlinked event, records nothing, and applies the retry once linked', async () => {
+    const shop = await fixtures.registerOwner(signupApp, 'paddle-unlinked');
+    const tenantId = shop.me.tenant.id;
+    const eventId = `evt_${randomUUID()}`;
+    const ids = { subscriptionId: `sub_${randomUUID()}`, customerId: `ctm_${randomUUID()}` };
+    const linkedAt = Date.now() - 60_000;
+    const raw = paddleEvent({
+      ...ids,
+      eventId,
+      eventType: 'subscription.updated',
+      occurredAt: new Date(linkedAt + 10_000),
+      priceId: MOCK_PRICE_IDS.BUSINESS_VIP,
+    });
+    expect((await postPaddle(raw, 'auto')).status).toBe(500);
+    expect((await postPaddle(raw, 'auto')).status).toBe(500);
+    expect(await ledgerRow(eventId)).toBeNull();
+
+    const link = paddleEvent({
+      ...ids,
+      eventType: 'subscription.activated',
+      occurredAt: new Date(linkedAt),
+      priceId: MOCK_PRICE_IDS.STARTER,
+      customData: tenantLink.sign(tenantId),
+    });
+    expect((await postPaddle(link, 'auto')).status).toBe(200);
+    expect((await postPaddle(raw, 'auto')).status).toBe(200);
+    expect(await subscriptionOf(tenantId)).toMatchObject({
+      status: 'ACTIVE',
+      plan: 'BUSINESS_VIP',
+    });
+    expect(await ledgerRow(eventId)).toMatchObject({ tenantId });
+  });
+
+  it('logs ids but no customer data for unlinked and forged events', async () => {
+    const { logger: captured, output } = createCapturingLogger();
+    const loggedApp = buildTestApp({ logger: captured });
+    const base = {
+      eventType: 'subscription.activated',
+      subscriptionId: `sub_${randomUUID()}`,
+      customerId: `ctm_${randomUUID()}`,
+      priceId: MOCK_PRICE_IDS.PRO,
+    };
+    const note = 'person@example.com';
+    const unlinked = paddleEvent({ ...base, eventId: 'evt_log_unlinked', customData: { note } });
+    expect((await postPaddle(unlinked, 'auto', loggedApp)).status).toBe(500);
+    const forged = paddleEvent({
+      ...base,
+      eventId: 'evt_log_forged',
+      customData: { note, tenantId: other.me.tenant.id },
+    });
+    expect((await postPaddle(forged, 'auto', loggedApp)).status).toBe(200);
+    expect(await ledgerRow('evt_log_forged')).toBeNull();
+
+    const lines = output().split('\n');
+    const unlinkedLine = lines.find((l) => l.includes('evt_log_unlinked')) ?? '';
+    const forgedLine = lines.find((l) => l.includes('evt_log_forged')) ?? '';
+    expect(JSON.parse(unlinkedLine)).toMatchObject({
+      level: 50,
+      eventType: 'subscription.activated',
+      priceId: MOCK_PRICE_IDS.PRO,
+      tenantId: null,
+    });
+    expect(JSON.parse(forgedLine)).toMatchObject({ level: 50, security: true });
+    expect(output()).not.toContain(note);
+  });
+});
+
+/** The single captured JSON log line that mentions `eventId` at `level`. */
+function logLine(output: string, eventId: string, level: number): unknown {
+  const matches = output
+    .split('\n')
+    .filter((line) => line.includes(eventId))
+    .map((line): unknown => JSON.parse(line))
+    .filter(
+      (line) =>
+        typeof line === 'object' && line !== null && 'level' in line && line.level === level,
+    );
+  expect(matches).toHaveLength(1);
+  return matches[0];
+}
+
+describe('Paddle tenant lookup order', () => {
+  const lookupApp = buildTestApp();
+  const sharedCustomer = `ctm_${randomUUID()}`;
+  const firstSub = `sub_${randomUUID()}`;
+  let first: Owner;
+  let second: Owner;
+
+  beforeAll(async () => {
+    first = await fixtures.registerOwner(lookupApp, 'paddle-shared-a');
+    second = await fixtures.registerOwner(lookupApp, 'paddle-shared-b');
+    const activated = paddleEvent({
+      eventType: 'subscription.activated',
+      subscriptionId: firstSub,
+      customerId: sharedCustomer,
+      priceId: MOCK_PRICE_IDS.STARTER,
+      customData: tenantLink.sign(first.me.tenant.id),
+    });
+    expect((await postPaddle(activated, 'auto')).status).toBe(200);
+  });
+
+  it('rejects an invalid signature without falling back to the unique customer', async () => {
+    const { logger: captured, output } = createCapturingLogger();
+    const eventId = `evt_${randomUUID()}`;
+    const before = await subscriptionOf(first.me.tenant.id);
+    const forged = paddleEvent({
+      eventId,
+      eventType: 'subscription.canceled',
+      status: 'canceled',
+      subscriptionId: `sub_${randomUUID()}`,
+      customerId: sharedCustomer,
+      priceId: MOCK_PRICE_IDS.STARTER,
+      customData: { tenantId: second.me.tenant.id, tenantSig: 'a'.repeat(64) },
+    });
+    const res = await postPaddle(forged, 'auto', buildTestApp({ logger: captured }));
+    expect(res.status).toBe(200);
+    expect(await ledgerRow(eventId)).toBeNull();
+    expect(await subscriptionOf(first.me.tenant.id)).toEqual(before);
+    expect(await auditCount(first.me.tenant.id, 'billing.webhook.conflict_skipped')).toBe(0);
+    expect(logLine(output(), eventId, 50)).toMatchObject({ security: true, tenantId: null });
+  });
+
+  it('falls back to the customer id when exactly one workspace has it', async () => {
+    const eventId = `evt_${randomUUID()}`;
+    const paid = transactionEvent({
+      eventId,
+      occurredAt: new Date(),
+      subscriptionId: null,
+      customerId: sharedCustomer,
+      periodEnd: new Date(Date.now() + 40 * 24 * 3600 * 1000),
+    });
+    expect((await postPaddle(paid, 'auto')).status).toBe(200);
+    expect(await ledgerRow(eventId)).toMatchObject({ tenantId: first.me.tenant.id });
+  });
+
+  it('routes an unknown subscription of a unique customer, but keeps the live one', async () => {
+    const eventId = `evt_${randomUUID()}`;
+    const before = await subscriptionOf(first.me.tenant.id);
+    const unknownSub = paddleEvent({
+      eventId,
+      eventType: 'subscription.canceled',
+      status: 'canceled',
+      subscriptionId: `sub_${randomUUID()}`,
+      customerId: sharedCustomer,
+      priceId: MOCK_PRICE_IDS.STARTER,
+    });
+    expect((await postPaddle(unknownSub, 'auto')).status).toBe(200);
+    expect(await ledgerRow(eventId)).toMatchObject({ tenantId: first.me.tenant.id });
+    expect(await subscriptionOf(first.me.tenant.id)).toEqual(before);
+    expect(await auditCount(first.me.tenant.id, 'billing.webhook.conflict_skipped')).toBe(1);
+  });
+
+  it('still routes a known subscription whose stored signature no longer verifies', async () => {
+    const eventId = `evt_${randomUUID()}`;
+    // What renewals look like after JWT_ACCESS_SECRET is rotated.
+    const renewal = paddleEvent({
+      eventId,
+      eventType: 'subscription.updated',
+      subscriptionId: firstSub,
+      customerId: sharedCustomer,
+      priceId: MOCK_PRICE_IDS.STARTER,
+      customData: { tenantId: first.me.tenant.id, tenantSig: 'a'.repeat(64) },
+    });
+    expect((await postPaddle(renewal, 'auto')).status).toBe(200);
+    expect(await ledgerRow(eventId)).toMatchObject({ tenantId: first.me.tenant.id });
+    // The customer still belongs to one workspace, so its portal opens.
+    expect((await first.agent.post('/api/v1/billing/portal').send({})).status).toBe(200);
+  });
+
+  it('activates the second workspace of a shared customer from its signed link', async () => {
+    const secondSub = `sub_${randomUUID()}`;
+    const before = await subscriptionOf(first.me.tenant.id);
+    const conflicts = await auditCount(first.me.tenant.id, 'billing.webhook.conflict_skipped');
+    const paid = paddleEvent({
+      eventType: 'subscription.activated',
+      subscriptionId: secondSub,
+      customerId: sharedCustomer,
+      priceId: MOCK_PRICE_IDS.BUSINESS_VIP,
+      customData: tenantLink.sign(second.me.tenant.id),
+    });
+    expect((await postPaddle(paid, 'auto')).status).toBe(200);
+    expect(await subscriptionOf(second.me.tenant.id)).toMatchObject({
+      status: 'ACTIVE',
+      plan: 'BUSINESS_VIP',
+      paddleSubscriptionId: secondSub,
+      paddleCustomerId: sharedCustomer,
+    });
+    expect(await subscriptionOf(first.me.tenant.id)).toEqual(before);
+    expect(await auditCount(first.me.tenant.id, 'billing.webhook.conflict_skipped')).toBe(
+      conflicts,
+    );
+  });
+
+  it('refuses the billing portal to every workspace that shares a Paddle customer', async () => {
+    for (const shop of [first, second]) {
+      const res = await shop.agent.post('/api/v1/billing/portal').send({});
+      expect(res.status).toBe(409);
+      expect(ErrorResponseSchema.parse(res.body).error.code).toBe('CONFLICT');
+      expect(JSON.stringify(res.body)).not.toContain(sharedCustomer);
+    }
+  });
+
+  it('prefers the known subscription id over a signed link to another workspace', async () => {
+    const eventId = `evt_${randomUUID()}`;
+    const updated = paddleEvent({
+      eventId,
+      eventType: 'subscription.updated',
+      subscriptionId: firstSub,
+      customerId: sharedCustomer,
+      priceId: MOCK_PRICE_IDS.PRO,
+      customData: tenantLink.sign(second.me.tenant.id),
+    });
+    expect((await postPaddle(updated, 'auto')).status).toBe(200);
+    expect(await ledgerRow(eventId)).toMatchObject({ tenantId: first.me.tenant.id });
+    expect((await subscriptionOf(first.me.tenant.id)).plan).toBe('PRO');
+    expect((await subscriptionOf(second.me.tenant.id)).plan).toBe('BUSINESS_VIP');
+  });
+
+  it('never guesses between workspaces that share a customer: 500, logged, not recorded', async () => {
+    const { logger: captured, output } = createCapturingLogger();
+    const eventId = `evt_${randomUUID()}`;
+    const before = [
+      await subscriptionOf(first.me.tenant.id),
+      await subscriptionOf(second.me.tenant.id),
+    ];
+    const ambiguous = paddleEvent({
+      eventId,
+      eventType: 'subscription.activated',
+      subscriptionId: `sub_${randomUUID()}`,
+      customerId: sharedCustomer,
+      priceId: MOCK_PRICE_IDS.STARTER,
+    });
+    const res = await postPaddle(ambiguous, 'auto', buildTestApp({ logger: captured }));
+    expect(res.status).toBe(500);
+    expect(await ledgerRow(eventId)).toBeNull();
+    expect([
+      await subscriptionOf(first.me.tenant.id),
+      await subscriptionOf(second.me.tenant.id),
+    ]).toEqual(before);
+    expect(logLine(output(), eventId, 50)).toMatchObject({
+      eventType: 'subscription.activated',
+      priceId: MOCK_PRICE_IDS.STARTER,
+      tenantId: null,
+    });
+  });
+});
+
+describe('Paddle events with a retired price', () => {
+  const retiredApp = buildTestApp();
+  const ids = { subscriptionId: `sub_${randomUUID()}`, customerId: `ctm_${randomUUID()}` };
+  let tenantId: string;
+
+  beforeAll(async () => {
+    tenantId = (await fixtures.registerOwner(retiredApp, 'paddle-retired')).me.tenant.id;
+  });
+
+  /** Puts the tenant back on an active VIP plan through a mapped price. */
+  beforeEach(async () => {
+    const active = paddleEvent({
+      ...ids,
+      eventType: 'subscription.updated',
+      priceId: MOCK_PRICE_IDS.BUSINESS_VIP,
+      customData: tenantLink.sign(tenantId),
+    });
+    expect((await postPaddle(active, 'auto')).status).toBe(200);
+  });
+
+  it.each([
+    { eventType: 'subscription.canceled', status: 'canceled', expected: 'CANCELED' },
+    { eventType: 'subscription.past_due', status: 'past_due', expected: 'PAST_DUE' },
+    { eventType: 'subscription.paused', status: 'paused', expected: 'CANCELED' },
+    { eventType: 'subscription.updated', status: 'past_due', expected: 'PAST_DUE' },
+    { eventType: 'subscription.updated', status: 'canceled', expected: 'CANCELED' },
+    { eventType: 'subscription.updated', status: 'paused', expected: 'CANCELED' },
+  ] as const)(
+    '$eventType ($status) applies the status, keeps the plan and is processed once',
+    async ({ eventType, status, expected }) => {
+      const { logger: captured, output } = createCapturingLogger();
+      const loggedApp = buildTestApp({ logger: captured });
+      const eventId = `evt_${randomUUID()}`;
+      const priceId = `pri_${randomUUID()}`;
+      const raw = paddleEvent({ ...ids, eventId, eventType, status, priceId });
+      const audits = await auditCount(tenantId, 'billing.subscription.updated');
+
+      expect((await postPaddle(raw, 'auto', loggedApp)).status).toBe(200);
+      expect(await subscriptionOf(tenantId)).toMatchObject({
+        status: expected,
+        plan: 'BUSINESS_VIP',
+      });
+      expect(await ledgerRow(eventId)).toMatchObject({ tenantId });
+
+      expect((await postPaddle(raw, 'auto', loggedApp)).status).toBe(200);
+      expect(await auditCount(tenantId, 'billing.subscription.updated')).toBe(audits + 1);
+      // One warning although the event was delivered twice.
+      expect(logLine(output(), eventId, 40)).toMatchObject({ eventType, priceId, tenantId });
+    },
+  );
+
+  it.each([
+    { eventType: 'subscription.updated', status: 'active' },
+    { eventType: 'subscription.updated', status: 'trialing' },
+    { eventType: 'subscription.resumed', status: 'active' },
+    { eventType: 'subscription.created', status: 'past_due' },
+  ] as const)(
+    '$eventType ($status) stays strict: 500 and nothing recorded',
+    async ({ eventType, status }) => {
+      const eventId = `evt_${randomUUID()}`;
+      const before = await subscriptionOf(tenantId);
+      const raw = paddleEvent({
+        ...ids,
+        eventId,
+        eventType,
+        status,
+        priceId: `pri_${randomUUID()}`,
+      });
+      expect((await postPaddle(raw, 'auto')).status).toBe(500);
+      expect(await ledgerRow(eventId)).toBeNull();
+      expect(await subscriptionOf(tenantId)).toEqual(before);
+    },
+  );
 });
 
 describe('Billing API (mock mode) & RBAC', () => {

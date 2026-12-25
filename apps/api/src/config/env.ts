@@ -28,6 +28,14 @@ const CommonEnvShape = {
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   DATABASE_URL: PostgresUrlSchema,
   REDIS_URL: RedisUrlSchema,
+  /**
+   * `true` → refuse to start when the DB role can bypass RLS, in any
+   * environment. Production always enforces this; `false` cannot disable it.
+   */
+  ENFORCE_NON_BYPASS_RLS: z
+    .enum(['true', 'false', ''])
+    .optional()
+    .transform((v) => v === 'true'),
   /** Public web origin (CORS; absolute dashboard links in notification emails). */
   WEB_ORIGIN: z.url().default('http://localhost:3000'),
   LLM_PROVIDER: optionalEnum(['openai', 'mock']),
@@ -156,6 +164,26 @@ function requirePaddleWhenSelected(
   }
 }
 
+/** Mock billing grants any plan for free, so production must never resolve to it. */
+function rejectMockBillingInProduction(
+  env: { NODE_ENV: string; BILLING_PROVIDER?: 'paddle' | 'mock' | undefined } & Partial<
+    Record<(typeof PADDLE_REQUIRED_KEYS)[number], string | undefined>
+  >,
+  ctx: z.RefinementCtx,
+): void {
+  if (env.NODE_ENV !== 'production' || resolveBillingMode(env) !== 'mock') return;
+  ctx.addIssue({
+    code: 'custom',
+    path: ['BILLING_PROVIDER'],
+    message: 'Mock billing is not allowed in production; configure Paddle',
+  });
+  for (const key of PADDLE_REQUIRED_KEYS) {
+    if (env[key] === undefined) {
+      ctx.addIssue({ code: 'custom', path: [key], message: 'Required in production' });
+    }
+  }
+}
+
 /**
  * Express `trust proxy`: `loopback` (default — the local Next.js rewrite proxy)
  * or the number of reverse-proxy hops in front of the API (`1` behind Caddy).
@@ -266,7 +294,8 @@ export const ApiEnvSchema = z
   .superRefine(requireProductionSecrets)
   .superRefine(requireMetaGraphSecrets)
   .superRefine(requireGoogleWhenSelected)
-  .superRefine(requirePaddleWhenSelected);
+  .superRefine(requirePaddleWhenSelected)
+  .superRefine(rejectMockBillingInProduction);
 
 export type ApiEnv = z.infer<typeof ApiEnvSchema>;
 
@@ -280,7 +309,8 @@ export const WorkerEnvSchema = z
   .superRefine(requireProductionSecrets)
   .superRefine(requireMetaGraphSecrets)
   .superRefine(requireGoogleWhenSelected)
-  .superRefine(requirePaddleWhenSelected);
+  .superRefine(requirePaddleWhenSelected)
+  .superRefine(rejectMockBillingInProduction);
 
 export type WorkerEnv = z.infer<typeof WorkerEnvSchema>;
 

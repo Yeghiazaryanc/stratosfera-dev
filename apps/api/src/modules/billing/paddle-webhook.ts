@@ -22,9 +22,25 @@ export type PaddleIngestResult =
   | { status: 'invalid' }
   | { status: 'duplicate' }
   | { status: 'ignored' }
-  /** No tenant could be resolved (no known ids, no valid signed link). */
+  /** No tenant claim, and no id that matches one tenant: not recorded, 500 so Paddle retries. */
   | { status: 'unlinked' }
+  /** `custom_data` claims a tenant without a valid signature: never linked, answered 200. */
+  | { status: 'link_rejected' }
+  /** `unknown_price` is not recorded either and is answered 500 (see `needsRedelivery`). */
   | { status: 'applied' | 'stale' | 'conflict' | 'unknown_price'; tenantId: string };
+
+/** Outcomes left out of the idempotency ledger so a Paddle retry can still apply them. */
+export function needsRedelivery(result: PaddleIngestResult): boolean {
+  return result.status === 'unlinked' || result.status === 'unknown_price';
+}
+
+/** Thrown inside the tenant transaction so the ledger row rolls back with it. */
+class UnknownPriceError extends Error {
+  constructor() {
+    super('Paddle price id is not mapped to a plan');
+    this.name = 'UnknownPriceError';
+  }
+}
 
 export interface PaddleWebhookIngestor {
   ingest(
@@ -42,6 +58,9 @@ export interface PaddleWebhookDeps {
   now: () => Date;
 }
 
+type TenantResolution =
+  { status: 'resolved'; tenantId: string } | { status: 'link_rejected' } | { status: 'unlinked' };
+
 /** A normalized, validated subscription-affecting event. */
 interface NormalizedEvent {
   eventId: string;
@@ -56,6 +75,20 @@ interface NormalizedEvent {
   periodEnd: Date | null;
   /** `null` → leave unchanged (transaction events). */
   cancelAtPeriodEnd: boolean | null;
+}
+
+/** Only these carry the subscription's status and plan, so only they order each other. */
+function isSubscriptionEvent(event: NormalizedEvent): boolean {
+  return event.eventType.startsWith('subscription.');
+}
+
+/** `custom_data` that names a tenant (or carries a signature), whether or not it verifies. */
+function claimsTenant(customData: unknown): boolean {
+  return (
+    typeof customData === 'object' &&
+    customData !== null &&
+    ('tenantId' in customData || 'tenantSig' in customData)
+  );
 }
 
 function periodOf(period: { starts_at: string; ends_at: string } | null | undefined): {
@@ -74,6 +107,28 @@ const PADDLE_STATUS: Readonly<Record<string, SubscriptionStatus>> = {
   // A paused subscription is not entitled to AI replies.
   paused: 'CANCELED',
 };
+
+/**
+ * Events that can end or suspend a subscription. `subscription.updated` is
+ * included because Paddle also sends it for the same status changes.
+ */
+const NEGATIVE_LIFECYCLE_EVENTS: readonly string[] = [
+  'subscription.canceled',
+  'subscription.past_due',
+  'subscription.paused',
+  'subscription.updated',
+];
+
+/**
+ * A retired price id must not keep an unpaid tenant entitled, so these events
+ * apply their status and keep the plan. Anything that grants access stays strict.
+ */
+function toleratesUnknownPrice(event: NormalizedEvent): boolean {
+  return (
+    NEGATIVE_LIFECYCLE_EVENTS.includes(event.eventType) &&
+    (event.status === 'PAST_DUE' || event.status === 'CANCELED')
+  );
+}
 
 /** Rows that must never be re-pointed to a different Paddle subscription. */
 const LIVE_STATUSES: readonly SubscriptionStatus[] = ['ACTIVE', 'PAST_DUE'];
@@ -121,13 +176,21 @@ function normalize(envelope: PaddleEventEnvelope): NormalizedEvent | null {
  * Paddle Billing v2 notifications. Order of operations:
  *   1. HMAC (`Paddle-Signature`, ±5 min) over the raw bytes — 401 otherwise.
  *   2. Zod-validate the envelope and the event data.
- *   3. Resolve the tenant: the SQL resolver (known subscription / customer id)
- *      FIRST; a server-signed `custom_data` link only for a not-yet-linked
- *      subscription. Unsigned / forged `tenantId`s are never trusted.
+ *   3. Resolve the tenant: known subscription id, then the server-signed
+ *      `custom_data` link, then the customer id if exactly one tenant has it.
+ *      An unsigned / forged `tenantId` is rejected without the customer
+ *      fallback, so it can never land on another tenant.
  *   4. One tenant transaction: idempotency ledger insert → row lock →
  *      ordering guard (`occurred_at < last_paddle_event_at` → no change) →
  *      hijack guard (a live row is never re-pointed to another subscription) →
- *      update + audit.
+ *      update + audit. Only `subscription.*` events advance the ordering
+ *      watermark: a transaction carries no status or plan, so it must never
+ *      make an earlier-stamped activation look stale.
+ *
+ * An unlinked tenant or unmapped price leaves no ledger row, so Paddle's
+ * retries (or a manual replay) apply the event once the cause is fixed. The
+ * exception is a cancellation, pause or missed payment with an unmapped price:
+ * its status is applied and the plan is kept (see `toleratesUnknownPrice`).
  */
 export function createPaddleWebhookIngestor(deps: PaddleWebhookDeps): PaddleWebhookIngestor {
   const { logger } = deps;
@@ -141,10 +204,18 @@ export function createPaddleWebhookIngestor(deps: PaddleWebhookDeps): PaddleWebh
     return count === 1;
   }
 
-  async function resolveTenant(event: NormalizedEvent): Promise<string | null> {
-    const known = await resolveSubscriptionTenantByPaddle(event.subscriptionId, event.customerId);
-    if (known !== null) return known;
-    return deps.tenantLink.verify(event.customData);
+  async function resolveTenant(event: NormalizedEvent): Promise<TenantResolution> {
+    const bySubscription = await resolveSubscriptionTenantByPaddle(event.subscriptionId, null);
+    if (bySubscription !== null) return { status: 'resolved', tenantId: bySubscription };
+
+    const signed = deps.tenantLink.verify(event.customData);
+    if (signed !== null) return { status: 'resolved', tenantId: signed };
+    if (claimsTenant(event.customData)) return { status: 'link_rejected' };
+
+    // Workspaces can share a Paddle customer; the resolver returns null for those.
+    const byCustomer = await resolveSubscriptionTenantByPaddle(null, event.customerId);
+    if (byCustomer !== null) return { status: 'resolved', tenantId: byCustomer };
+    return { status: 'unlinked' };
   }
 
   async function apply(
@@ -198,16 +269,33 @@ export function createPaddleWebhookIngestor(deps: PaddleWebhookDeps): PaddleWebh
     let plan: PlanTier = sub.plan;
     if (event.priceId !== null) {
       const mapped = planForPrice(deps.prices, event.priceId);
-      if (mapped === null) {
-        logger.error(
-          { tenantId, eventType: event.eventType, correlationId },
-          'paddle price id is not mapped to a plan (check PADDLE_PRICE_*)',
+      if (mapped !== null) {
+        plan = mapped;
+      } else if (toleratesUnknownPrice(event)) {
+        logger.warn(
+          {
+            eventId: event.eventId,
+            eventType: event.eventType,
+            priceId: event.priceId,
+            tenantId,
+            correlationId,
+          },
+          'paddle price id is not mapped to a plan; status applied, plan kept',
         );
-        await audit('billing.webhook.unknown_price', {});
-        return { status: 'unknown_price', tenantId };
+      } else {
+        throw new UnknownPriceError();
       }
-      plan = mapped;
     }
+
+    const ordersEvents = isSubscriptionEvent(event);
+    // Transactions do not move the watermark, so two of them can arrive out of
+    // order: they may only move the billing period forward.
+    const appliesPeriod =
+      ordersEvents ||
+      sub.currentPeriodEnd === null ||
+      (event.periodEnd !== null && event.periodEnd >= sub.currentPeriodEnd);
+    const periodStart = appliesPeriod ? event.periodStart : null;
+    const periodEnd = appliesPeriod ? event.periodEnd : null;
 
     const status = event.status ?? sub.status;
     const updated = await tx.subscription.update({
@@ -216,14 +304,14 @@ export function createPaddleWebhookIngestor(deps: PaddleWebhookDeps): PaddleWebh
         plan,
         status,
         ...(status !== 'TRIALING' && { trialEndsAt: null }),
-        ...(status === 'TRIALING' && event.periodEnd !== null && { trialEndsAt: event.periodEnd }),
+        ...(status === 'TRIALING' && periodEnd !== null && { trialEndsAt: periodEnd }),
         ...(event.subscriptionId !== null && { paddleSubscriptionId: event.subscriptionId }),
         ...(event.customerId !== null && { paddleCustomerId: event.customerId }),
         ...(event.priceId !== null && { paddlePriceId: event.priceId }),
-        ...(event.periodStart !== null && { currentPeriodStart: event.periodStart }),
-        ...(event.periodEnd !== null && { currentPeriodEnd: event.periodEnd }),
+        ...(periodStart !== null && { currentPeriodStart: periodStart }),
+        ...(periodEnd !== null && { currentPeriodEnd: periodEnd }),
         ...(event.cancelAtPeriodEnd !== null && { cancelAtPeriodEnd: event.cancelAtPeriodEnd }),
-        lastPaddleEventAt: event.occurredAt,
+        ...(ordersEvents && { lastPaddleEventAt: event.occurredAt }),
       },
       select: { plan: true, status: true, cancelAtPeriodEnd: true },
     });
@@ -274,18 +362,37 @@ export function createPaddleWebhookIngestor(deps: PaddleWebhookDeps): PaddleWebh
         return { status: 'invalid' };
       }
 
-      const tenantId = await resolveTenant(event);
-      if (tenantId === null) {
-        const fresh = await recordGlobal(eventId, eventType);
-        if (fresh) {
-          logger.warn({ eventType, correlationId }, 'paddle event could not be linked to a tenant');
-        }
-        return { status: fresh ? 'unlinked' : 'duplicate' };
+      const resolution = await resolveTenant(event);
+      const { priceId } = event;
+      if (resolution.status === 'link_rejected') {
+        logger.error(
+          { eventId, eventType, priceId, tenantId: null, correlationId, security: true },
+          'paddle custom_data tenant claim has no valid signature; event not linked',
+        );
+        return resolution;
       }
+      if (resolution.status === 'unlinked') {
+        logger.error(
+          { eventId, eventType, priceId, tenantId: null, correlationId },
+          'paddle event could not be linked to a tenant (no match, or the customer id is shared by several); awaiting redelivery',
+        );
+        return resolution;
+      }
+      const { tenantId } = resolution;
 
-      const result = await withTenantContext(tenantId, (tx) =>
-        apply(tx, tenantId, event, correlationId),
-      );
+      let result: PaddleIngestResult;
+      try {
+        result = await withTenantContext(tenantId, (tx) =>
+          apply(tx, tenantId, event, correlationId),
+        );
+      } catch (err: unknown) {
+        if (!(err instanceof UnknownPriceError)) throw err;
+        logger.error(
+          { eventId, eventType, priceId, tenantId, correlationId },
+          'paddle price id is not mapped to a plan (check PADDLE_PRICE_*); awaiting redelivery',
+        );
+        return { status: 'unknown_price', tenantId };
+      }
       logger.info({ eventType, tenantId, status: result.status, correlationId }, 'paddle event');
       return result;
     },

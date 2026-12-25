@@ -1,6 +1,6 @@
 import express, { type Router } from 'express';
 import type { Logger } from '../../lib/logger';
-import type { PaddleWebhookIngestor } from './paddle-webhook';
+import { needsRedelivery, type PaddleWebhookIngestor } from './paddle-webhook';
 
 /**
  * Mounted at `/api/v1/webhooks/paddle` BEFORE `express.json()`: the raw bytes
@@ -27,6 +27,10 @@ export function createPaddleWebhookRouter(deps: {
       );
       if (result.status === 'unauthorized') {
         res.status(401).type('text/plain').send('Unauthorized');
+        return;
+      }
+      if (needsRedelivery(result)) {
+        res.status(500).type('text/plain').send('Temporarily unavailable');
         return;
       }
       res.status(200).json({ received: true });

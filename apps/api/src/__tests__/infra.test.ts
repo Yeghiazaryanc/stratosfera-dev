@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EnvValidationError } from '@stratosfera/shared';
 import { Redis } from 'ioredis';
 import { afterAll, describe, expect, it } from 'vitest';
-import { loadApiEnv, resolveBillingMode } from '../config/env';
+import { loadApiEnv, loadWorkerEnv, resolveBillingMode } from '../config/env';
 import { createRedisRateLimiter } from '../lib/rate-limiter';
 import { signAccessToken, verifyAccessToken } from '../modules/auth/tokens';
 import { TEST_ACCESS_SECRET } from './helpers/test-app';
@@ -76,6 +76,45 @@ describe('loadApiEnv', () => {
       EnvValidationError,
     );
   });
+});
+
+describe('production billing mode', () => {
+  const base = { ...BASE_ENV, JWT_ACCESS_SECRET: 'y'.repeat(32) };
+  const prod = { ...base, NODE_ENV: 'production', OAUTH_TOKEN_ENCRYPTION_KEY: 'k'.repeat(64) };
+  const paddle = {
+    PADDLE_API_KEY: 'pdl_key',
+    PADDLE_WEBHOOK_SECRET: 'pdl_whsec',
+    PADDLE_CLIENT_TOKEN: 'pdl_client',
+    PADDLE_PRICE_STARTER: 'pri_1',
+    PADDLE_PRICE_PRO: 'pri_2',
+    PADDLE_PRICE_BUSINESS_VIP: 'pri_3',
+  };
+
+  for (const [name, load] of [
+    ['api', loadApiEnv],
+    ['worker', loadWorkerEnv],
+  ] as const) {
+    it(`${name}: refuses mock or incomplete Paddle billing in production`, () => {
+      const partial = { ...paddle, PADDLE_WEBHOOK_SECRET: '' };
+      for (const billing of [
+        {},
+        { BILLING_PROVIDER: '' },
+        { BILLING_PROVIDER: 'mock' },
+        { BILLING_PROVIDER: 'mock', ...paddle },
+        partial,
+        { BILLING_PROVIDER: 'paddle', ...partial },
+      ]) {
+        expect(() => load({ ...prod, ...billing })).toThrow(EnvValidationError);
+      }
+    });
+
+    it(`${name}: accepts full Paddle config in production and mock elsewhere`, () => {
+      expect(resolveBillingMode(load({ ...prod, ...paddle }))).toBe('paddle');
+      for (const NODE_ENV of ['development', 'test']) {
+        expect(resolveBillingMode(load({ ...base, NODE_ENV }))).toBe('mock');
+      }
+    });
+  }
 });
 
 describe('access tokens', () => {

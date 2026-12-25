@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { disconnectPrisma, prisma, withTenantContext } from '@stratosfera/db';
 import { AUTH_COOKIE, type MemberRole, MeResponseSchema } from '@stratosfera/shared';
 import { hashPassword } from '@stratosfera/shared/server';
 import type { Express } from 'express';
 import request from 'supertest';
 import { type AppDeps, createApp } from '../../app';
-import { createLogger } from '../../lib/logger';
+import { type Logger, createLogger } from '../../lib/logger';
 import type { RateLimiter } from '../../lib/rate-limiter';
 import { LocalFsObjectStorage, deriveUploadSigningKey } from '../../lib/storage/local-fs-storage';
 import { createMediaPreprocessor } from '../../modules/ai/media-preprocessor';
@@ -50,6 +51,18 @@ import { MockMetaProvider } from '../../modules/meta/mock-meta-provider';
 import type { MetaWebhookSecrets } from '../../modules/meta/meta-signature';
 import { MOCK_PRICE_IDS } from '../../modules/billing/billing-provider';
 import type { BillingRuntime } from '../../modules/billing/factory';
+
+/** Production logger config writing to memory; `output()` is everything logged so far. */
+export function createCapturingLogger(): { logger: Logger; output: () => string } {
+  const lines: string[] = [];
+  const destination = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      lines.push(chunk.toString('utf8'));
+      callback();
+    },
+  });
+  return { logger: createLogger({ level: 'debug', destination }), output: () => lines.join('') };
+}
 
 export const TEST_META_SECRETS: MetaWebhookSecrets = {
   appSecret: 'test-meta-app-secret-0123456789abcdef',
