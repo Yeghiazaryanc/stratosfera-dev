@@ -3,6 +3,8 @@ import { disconnectPrisma, pingDatabase } from '@stratosfera/db';
 import { createApp } from './app';
 import { loadApiEnv } from './config/env';
 import { checkDbRole, mustEnforceDbRole, queryAppDbRole } from './lib/db-role-guard';
+import { API_MAX_PARSE_WAIT_MS, API_MAX_WAITING_PARSES } from './lib/file-parsing/limits';
+import { createFileParser } from './lib/file-parsing/parser-process';
 import { createLogger, type Logger } from './lib/logger';
 import { createRedisRateLimiter } from './lib/rate-limiter';
 import {
@@ -118,8 +120,15 @@ const sseBroker = createSseBroker({
   logger,
 });
 
+const fileParser = createFileParser({
+  logger,
+  maxWaiting: API_MAX_WAITING_PARSES,
+  maxWaitMs: API_MAX_PARSE_WAIT_MS,
+});
+
 const app = createApp({
   logger,
+  fileParser,
   checks: {
     postgres: pingDatabase,
     redis: () => pingRedis(redis),
@@ -193,6 +202,7 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   log.info({ signal }, 'shutdown started');
+  fileParser.shutdown();
 
   const forceExit = setTimeout(() => {
     log.error({ timeoutMs: SHUTDOWN_TIMEOUT_MS }, 'graceful shutdown timed out; forcing exit');

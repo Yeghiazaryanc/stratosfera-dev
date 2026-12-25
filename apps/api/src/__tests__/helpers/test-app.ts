@@ -8,6 +8,7 @@ import { hashPassword } from '@stratosfera/shared/server';
 import type { Express } from 'express';
 import request from 'supertest';
 import { type AppDeps, createApp } from '../../app';
+import { createFileParser } from '../../lib/file-parsing/parser-process';
 import { type Logger, createLogger } from '../../lib/logger';
 import type { RateLimiter } from '../../lib/rate-limiter';
 import { LocalFsObjectStorage, deriveUploadSigningKey } from '../../lib/storage/local-fs-storage';
@@ -346,6 +347,9 @@ export function createFakeWebFetcher(
   return createUrlFetcher({ resolve, fetchFn });
 }
 
+/** Real parser child processes, shared by the suites of one test file. */
+export const testFileParser = createFileParser({ logger: createLogger({ level: 'silent' }) });
+
 export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
   return createApp({
     logger: createLogger({ level: 'silent' }),
@@ -378,6 +382,7 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     objectStorage: createTestStorage(),
     indexingQueue: createRecordingQueue(),
     urlFetcher: createFakeWebFetcher({}),
+    fileParser: testFileParser,
     calendarProvider: new MockCalendarProvider(),
     tokenCipher: TEST_TOKEN_CIPHER,
     oauthStateStore: createMemoryOAuthStateStore(),

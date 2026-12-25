@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express, Router } from 'express';
 import { createBookingDomain } from './composition';
+import type { FileParser } from './lib/file-parsing/parser-process';
 import type { Logger } from './lib/logger';
 import { DEFAULT_RATE_LIMITS, type RateLimitConfig, type RateLimiter } from './lib/rate-limiter';
 import { requireAuth } from './middleware/auth';
@@ -95,6 +96,8 @@ export interface AppDeps {
   indexingQueue: IndexingQueue;
   /** SSRF-hardened fetcher for the website import. */
   urlFetcher: UrlFetcher;
+  /** Parses uploaded files and fetched pages in a separate, limited process. */
+  fileParser: FileParser;
   calendarProvider: CalendarProvider;
   /** AES-256-GCM cipher for OAuth tokens at rest. */
   tokenCipher: TokenCipher;
@@ -206,6 +209,7 @@ export function createApp(deps: AppDeps): Express {
     embeddingProvider: deps.embeddingProvider,
     indexingQueue: deps.indexingQueue,
     urlFetcher: deps.urlFetcher,
+    fileParser: deps.fileParser,
     logger,
   });
 
@@ -323,6 +327,7 @@ export function createApp(deps: AppDeps): Express {
       authenticate,
       rateLimiter: deps.rateLimiter,
       importRateLimit: rateLimits.servicesImport,
+      fileParser: deps.fileParser,
     }),
   );
   v1.use(

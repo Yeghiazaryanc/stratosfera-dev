@@ -22,6 +22,7 @@ import {
   type PresignUploadRequest,
   type PresignUploadResponse,
   UPLOAD_CONTENT_TYPES,
+  URL_IMPORT_MAX_BYTES,
   type UpdateKbDocumentRequest,
   UploadContentTypeSchema,
   maxUploadBytesFor,
@@ -29,6 +30,8 @@ import {
   setKbLineEnabled,
 } from '@stratosfera/shared';
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
+import { PARSE_DEADLINE_MS } from '../../lib/file-parsing/limits';
+import { FileParseError, type FileParser } from '../../lib/file-parsing/parser-process';
 import type { Logger } from '../../lib/logger';
 import {
   type ObjectStorage,
@@ -39,7 +42,7 @@ import type { AuthContext } from '../auth/auth-context';
 import { EMBEDDING_TIMEOUT_MS, type EmbeddingProvider } from '../ai/embedding-provider';
 import { LlmProviderError } from '../ai/llm-provider';
 import { writeAudit } from '../shared/audit';
-import { extractPageText } from './html-extractor';
+import { toParseAppError } from '../shared/file-parse-errors';
 import type { IndexingQueue } from './indexing-queue';
 import { type UrlFetcher, UrlImportError } from './url-fetcher';
 import { retrieveKnowledge } from './rag-retriever';
@@ -53,8 +56,11 @@ export interface KnowledgeServiceDeps {
   embeddingProvider: EmbeddingProvider;
   indexingQueue: IndexingQueue;
   urlFetcher: UrlFetcher;
+  fileParser: FileParser;
   logger: Logger;
 }
+
+type FetchedPage = Awaited<ReturnType<UrlFetcher['fetchPage']>>;
 
 const TITLE_MAX_CHARS = 200;
 
@@ -114,7 +120,27 @@ async function findSource(tx: Tx, id: string): Promise<SourceRow> {
 }
 
 export function createKnowledgeService(deps: KnowledgeServiceDeps) {
-  const { storage, indexingQueue, urlFetcher, logger } = deps;
+  const { storage, indexingQueue, urlFetcher, fileParser, logger } = deps;
+
+  async function parsePage(
+    page: FetchedPage,
+    options: { correlationId: string; signal: AbortSignal },
+  ) {
+    try {
+      // The fetcher caps bytes; decoding yields at most one character per byte.
+      if (page.text.length > URL_IMPORT_MAX_BYTES) throw new FileParseError('TOO_COMPLEX');
+      return await fileParser.parse(
+        { task: 'html', contentType: page.contentType, body: page.text },
+        { deadlineMs: PARSE_DEADLINE_MS.html, ...options },
+      );
+    } catch (err: unknown) {
+      throw toParseAppError(
+        err,
+        'url',
+        () => 'This page is too large or complex to import. Try another page.',
+      );
+    }
+  }
 
   /**
    * Enqueues indexing after the DB commit. If Redis is down the source is
@@ -316,16 +342,17 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
     },
 
     /**
-     * 1-click website import: SSRF-safe fetch + HTML extraction strictly
-     * outside any TX, text snapshot stored like a text source, then the same
+     * 1-click website import: SSRF-safe fetch + isolated HTML extraction
+     * strictly outside any TX, text snapshot stored like a text source, then the same
      * BullMQ indexing pipeline (chunking, embeddings, dedupe).
      */
     async importUrl(
       auth: AuthContext,
       input: ImportUrlRequest,
       correlationId: string,
+      signal: AbortSignal,
     ): Promise<KnowledgeSourceDto> {
-      let page: Awaited<ReturnType<UrlFetcher['fetchPage']>>;
+      let page: FetchedPage;
       try {
         page = await urlFetcher.fetchPage(input.url);
       } catch (err: unknown) {
@@ -338,7 +365,7 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
         }
         throw err;
       }
-      const extracted = extractPageText(page.text, page.contentType);
+      const extracted = await parsePage(page, { correlationId, signal });
       if (extracted.text.length === 0) {
         const message = 'No readable text was found on this page.';
         throw new AppError('VALIDATION_ERROR', message, { fieldErrors: { url: [message] } });

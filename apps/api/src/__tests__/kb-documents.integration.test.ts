@@ -23,6 +23,7 @@ import {
   buildTestApp,
   createRecordingQueue,
   createTestStorage,
+  testFileParser,
 } from './helpers/test-app';
 
 const logger = createLogger({ level: 'silent' });
@@ -51,7 +52,10 @@ function takeJobs(): IndexingJobPayload[] {
 }
 
 function runJob(job: IndexingJobPayload) {
-  return processIndexingJob({ storage, embeddingProvider, logger }, job);
+  return processIndexingJob(
+    { storage, fileParser: testFileParser, embeddingProvider, logger },
+    job,
+  );
 }
 
 async function source(id = sourceId) {

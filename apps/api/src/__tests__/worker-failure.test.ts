@@ -41,6 +41,7 @@ import {
   createRecordingReminderScheduler,
   createRecordingWebhookScheduler,
   createTestStorage,
+  testFileParser,
 } from './helpers/test-app';
 
 const REDIS_URL = process.env.REDIS_URL;
@@ -211,6 +212,7 @@ describe('every production worker', () => {
       createKnowledgeIndexingWorker({
         ...base,
         storage: createTestStorage(),
+        fileParser: testFileParser,
         embeddingProvider: new MockEmbeddingProvider(),
       }),
       createBookingReminderWorker({

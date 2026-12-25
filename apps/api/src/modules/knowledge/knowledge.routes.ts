@@ -19,6 +19,7 @@ import { type ObjectStorage, ObjectTooLargeError } from '../../lib/storage/objec
 import { requireRole } from '../../middleware/auth';
 import { rateLimit } from '../../middleware/rate-limit';
 import { getAuth } from '../auth/auth-context';
+import { clientGoneSignal } from '../shared/file-parse-errors';
 import { parseIdParams } from '../shared/params';
 import type { KnowledgeService } from './knowledge.service';
 
@@ -116,7 +117,10 @@ export function createKnowledgeRouter(deps: KnowledgeRouterDeps): Router {
 
   router.post('/url', managersOnly, urlImportLimiter, async (req, res) => {
     const input = ImportUrlRequestSchema.parse(req.body);
-    res.status(202).json(await knowledgeService.importUrl(getAuth(req), input, req.correlationId));
+    const signal = clientGoneSignal(res);
+    res
+      .status(202)
+      .json(await knowledgeService.importUrl(getAuth(req), input, req.correlationId, signal));
   });
 
   router.post('/sources/presign', managersOnly, async (req, res) => {

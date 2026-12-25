@@ -1,6 +1,6 @@
 import { URL_IMPORT_MAX_TEXT_CHARS } from '@stratosfera/shared';
 import { load } from 'cheerio';
-import { normalizeExtractedText } from './extractors';
+import { capChars, normalizeExtractedText } from './extractors';
 
 export interface ExtractedPage {
   title: string | null;
@@ -16,21 +16,19 @@ const BLOCKS =
   'p, div, section, article, main, aside, li, dt, dd, tr, table, ul, ol, dl, blockquote, pre, address, figure, figcaption, h1, h2, h3, h4, h5, h6';
 /** Prefer a semantic main region when it carries real content. */
 const MAIN_MIN_CHARS = 200;
+/** Page title and description. */
+const MAX_META_CHARS = 1_000;
 
 function clean(value: string | undefined): string | null {
   if (value === undefined) return null;
   const text = normalizeExtractedText(value).replace(/\s+/gu, ' ').trim();
-  return text === '' ? null : text;
+  return text === '' ? null : capChars(text, MAX_META_CHARS);
 }
 
-function capChars(text: string, max: number): string {
-  if (text.length <= max) return text;
-  // Do not split a surrogate pair at the boundary.
-  const cut = text.slice(0, max);
-  return /[\uD800-\uDBFF]$/u.test(cut) ? cut.slice(0, -1) : cut;
-}
-
-/** Pure HTML → clean text (no network). Plain-text pages pass through normalisation. */
+/**
+ * Pure HTML → clean text (no network). Plain-text pages pass through normalisation.
+ * Untrusted pages must go through `createFileParser`, which runs this in a child process.
+ */
 export function extractPageText(
   body: string,
   contentType: string,

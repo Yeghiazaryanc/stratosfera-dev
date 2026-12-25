@@ -12,16 +12,17 @@ import {
   parseMajorToMinor,
   serviceImportErrorKey,
 } from '@stratosfera/shared';
+import { PARSE_DEADLINE_MS } from '../../lib/file-parsing/limits';
+import type { FileParseErrorCode, FileParser } from '../../lib/file-parsing/parser-process';
 import {
+  SPREADSHEET_ERROR_MESSAGES,
   type SheetTable,
-  SpreadsheetError,
   neutralizeFormula,
-  parseCsv,
-  parseXlsx,
 } from '../../lib/spreadsheet-parser';
 import type { AuthContext } from '../auth/auth-context';
 import { validateFileSignature } from '../knowledge/file-validator';
 import { writeAudit } from '../shared/audit';
+import { toParseAppError } from '../shared/file-parse-errors';
 import { serviceNameKey } from '../templates/templates.service';
 
 type Tx = Prisma.TransactionClient;
@@ -194,29 +195,43 @@ export function parseServiceRows(
   return { rows };
 }
 
-/** Content-sniffed parse: ZIP workbook → xlsx, valid UTF-8 → csv. */
-export async function parseServicesFile(bytes: Buffer): Promise<SheetTable> {
-  const options = { maxRows: SERVICES_IMPORT_MAX_ROWS };
-  try {
-    if (validateFileSignature(bytes, 'xlsx').ok) return await parseXlsx(bytes, options);
-    if (validateFileSignature(bytes, 'csv').ok) {
-      return parseCsv(new TextDecoder('utf-8').decode(bytes), options);
-    }
-  } catch (err: unknown) {
-    if (err instanceof SpreadsheetError) {
-      const message =
-        err.code === 'TOO_MANY_ROWS'
-          ? `The file has more than ${String(SERVICES_IMPORT_MAX_ROWS)} rows`
-          : err.message;
-      throw new AppError('VALIDATION_ERROR', message, {
-        fieldErrors: { file: [message] },
-        cause: err,
-      });
-    }
-    throw err;
+const UNSUPPORTED_FILE_MESSAGE = 'Upload a .csv (UTF-8) or .xlsx file';
+
+function parseErrorMessage(code: FileParseErrorCode): string {
+  switch (code) {
+    case 'TOO_MANY_ROWS':
+      return `The file has more than ${String(SERVICES_IMPORT_MAX_ROWS)} rows`;
+    case 'INVALID_FILE':
+    case 'EMPTY':
+      return SPREADSHEET_ERROR_MESSAGES[code];
+    case 'TYPE_MISMATCH':
+      return UNSUPPORTED_FILE_MESSAGE;
+    default:
+      return SPREADSHEET_ERROR_MESSAGES.TOO_COMPLEX;
   }
-  const message = 'Upload a .csv (UTF-8) or .xlsx file';
-  throw new AppError('VALIDATION_ERROR', message, { fieldErrors: { file: [message] } });
+}
+
+/** Content-sniffed, isolated parse: ZIP workbook → xlsx, valid UTF-8 → csv. */
+export async function parseServicesFile(
+  fileParser: FileParser,
+  bytes: Buffer,
+  options: { correlationId: string; signal?: AbortSignal },
+): Promise<SheetTable> {
+  const kind = (['xlsx', 'csv'] as const).find((k) => validateFileSignature(bytes, k).ok);
+  if (kind === undefined) {
+    throw new AppError('VALIDATION_ERROR', UNSUPPORTED_FILE_MESSAGE, {
+      fieldErrors: { file: [UNSUPPORTED_FILE_MESSAGE] },
+    });
+  }
+  try {
+    const { headers, rows } = await fileParser.parse(
+      { task: 'table', kind, maxRows: SERVICES_IMPORT_MAX_ROWS, bytes },
+      { deadlineMs: PARSE_DEADLINE_MS.servicesImport, ...options },
+    );
+    return { headers, rows };
+  } catch (err: unknown) {
+    throw toParseAppError(err, 'file', parseErrorMessage);
+  }
 }
 
 /**

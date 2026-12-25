@@ -1,7 +1,12 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/worker.ts'],
+  entry: {
+    index: 'src/index.ts',
+    worker: 'src/worker.ts',
+    // Started with fork() by both; must sit next to them in dist/.
+    'parser-child': 'src/lib/file-parsing/parser-child.ts',
+  },
   format: ['esm'],
   platform: 'node',
   target: 'node22',

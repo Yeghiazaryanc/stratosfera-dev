@@ -1,17 +1,23 @@
 import { type SheetData, readSheet } from 'read-excel-file/node';
+import { MAX_EXTRACTED_CHARS } from './file-parsing/limits';
+import { ZipGuardError, cleanOfficeFile } from './file-parsing/zip-guard';
 
 /**
- * Safe `.csv` / `.xlsx` parsing shared by the knowledge-base extractor and the
- * services bulk import. Pure apart from the xlsx unzip; no SheetJS.
+ * `.csv` / `.xlsx` parsing shared by the knowledge-base extractor and the
+ * services bulk import. Pure apart from the xlsx unzip; no SheetJS. Untrusted
+ * files must go through `createFileParser`, which runs this in a child process.
  */
 
-export type SpreadsheetErrorCode = 'INVALID_FILE' | 'INVALID_ENCODING' | 'EMPTY' | 'TOO_MANY_ROWS';
+export type SpreadsheetErrorCode =
+  'INVALID_FILE' | 'INVALID_ENCODING' | 'EMPTY' | 'TOO_MANY_ROWS' | 'TOO_COMPLEX';
 
 export const SPREADSHEET_ERROR_MESSAGES: Readonly<Record<SpreadsheetErrorCode, string>> = {
   INVALID_FILE: 'The spreadsheet could not be read. Save it as .csv or .xlsx and try again.',
   INVALID_ENCODING: 'The CSV file must be UTF-8 encoded.',
   EMPTY: 'The spreadsheet has no data rows.',
   TOO_MANY_ROWS: 'The spreadsheet has too many rows.',
+  TOO_COMPLEX:
+    'This file is too large or complex to process. Simplify it or split it into smaller files.',
 };
 
 export class SpreadsheetError extends Error {
@@ -51,7 +57,11 @@ function toTable(matrix: readonly (readonly string[])[], options: ParseOptions):
   const width = Math.min(MAX_COLUMNS, Math.max(headerRow.length, ...dataRows.map((r) => r.length)));
   const pad = (row: readonly string[]) =>
     Array.from({ length: width }, (_, i) => cleanCell(row[i] ?? ''));
-  return { headers: pad(headerRow), rows: dataRows.map(pad) };
+  const table = { headers: pad(headerRow), rows: dataRows.map(pad) };
+  const chars = [table.headers, ...table.rows].flat().reduce((sum, cell) => sum + cell.length, 0);
+  // An error, not a cut: a partial import would silently drop services.
+  if (chars > MAX_EXTRACTED_CHARS) throw new SpreadsheetError('TOO_COMPLEX');
+  return table;
 }
 
 /** Picks the delimiter that occurs most often (outside quotes) in the first line. */
@@ -130,8 +140,11 @@ function formatDate(date: Date): string {
 export async function parseXlsx(bytes: Buffer, options: ParseOptions): Promise<SheetTable> {
   let data: SheetData;
   try {
-    data = await readSheet(bytes, 1);
+    data = await readSheet(await cleanOfficeFile(bytes, 'xlsx'), 1);
   } catch (err: unknown) {
+    if (err instanceof ZipGuardError && err.code === 'TOO_COMPLEX') {
+      throw new SpreadsheetError('TOO_COMPLEX', { cause: err });
+    }
     throw new SpreadsheetError('INVALID_FILE', { cause: err });
   }
   // +1 header, +slack for blank rows; bail out early on huge sheets.
@@ -174,5 +187,8 @@ export function renderTableAsText(table: SheetTable, title = 'Price list'): stri
       .filter((line): line is string => line !== null);
     return [`## ${title} — row ${String(index + 1)}`, ...lines].join('\n');
   });
-  return blocks.join('\n\n');
+  const text = blocks.join('\n\n');
+  // Headers repeat in every block, so the text can far exceed the table itself.
+  if (text.length > MAX_EXTRACTED_CHARS) throw new SpreadsheetError('TOO_COMPLEX');
+  return text;
 }

@@ -11,12 +11,14 @@ import {
   UpdateServiceRequestSchema,
 } from '@stratosfera/shared';
 import { type RequestHandler, Router } from 'express';
+import type { FileParser } from '../../lib/file-parsing/parser-process';
 import type { RateLimitRule, RateLimiter } from '../../lib/rate-limiter';
 import { requireRole } from '../../middleware/auth';
 import { requireUploadedFile, singleFileUpload } from '../../middleware/multipart';
 import { rateLimit } from '../../middleware/rate-limit';
 import { getAuth } from '../auth/auth-context';
 import { toServiceDto } from '../shared/dto';
+import { clientGoneSignal } from '../shared/file-parse-errors';
 import { parseIdParams } from '../shared/params';
 import { importServices, parseServiceRows, parseServicesFile } from './services-import';
 import { createService, deactivateService, listServices, updateService } from './services.service';
@@ -25,6 +27,7 @@ export interface ServicesRouterDeps {
   authenticate: RequestHandler;
   rateLimiter: RateLimiter;
   importRateLimit: RateLimitRule;
+  fileParser: FileParser;
 }
 
 export function createServicesRouter(deps: ServicesRouterDeps): Router {
@@ -55,7 +58,10 @@ export function createServicesRouter(deps: ServicesRouterDeps): Router {
       const auth = getAuth(req);
       const fields = ServiceImportFieldsSchema.parse({ ...req.query, ...req.body });
       const file = requireUploadedFile(req.file);
-      const table = await parseServicesFile(file.buffer);
+      const table = await parseServicesFile(deps.fileParser, file.buffer, {
+        correlationId: req.correlationId,
+        signal: clientGoneSignal(res),
+      });
       const tenant = await withTenantContext(auth.tenantId, (tx) =>
         tx.tenant.findUniqueOrThrow({ where: { id: auth.tenantId }, select: { currency: true } }),
       );

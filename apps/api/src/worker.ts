@@ -10,6 +10,7 @@ import { disconnectPrisma } from '@stratosfera/db';
 import { createBookingDomain } from './composition';
 import { loadWorkerEnv } from './config/env';
 import { checkDbRole, mustEnforceDbRole, queryAppDbRole } from './lib/db-role-guard';
+import { createFileParser } from './lib/file-parsing/parser-process';
 import { createLogger } from './lib/logger';
 import { DEFAULT_RATE_LIMITS, createRedisRateLimiter } from './lib/rate-limiter';
 import { closeRedis, createBullConnection, createQueuedRedisClient } from './lib/redis';
@@ -166,10 +167,13 @@ const metaOutbound = createMetaOutbound({
   logger,
 });
 
+const fileParser = createFileParser({ logger });
+
 const indexing = createKnowledgeIndexingWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
   storage,
+  fileParser,
   embeddingProvider,
   logger,
 });
@@ -314,6 +318,8 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, 'worker shutdown started');
+  // The interrupted indexing job is retried after the restart.
+  fileParser.shutdown();
 
   const forceExit = setTimeout(() => {
     logger.error({ timeoutMs: SHUTDOWN_TIMEOUT_MS }, 'worker shutdown timed out; forcing exit');

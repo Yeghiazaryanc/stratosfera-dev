@@ -10,12 +10,12 @@ import {
   type KbDocument,
   KbDocumentSchema,
   type KnowledgeFileKind,
-  hiddenTotal,
   sanitizeKnowledgeDocument,
-  sanitizeKnowledgeText,
 } from '@stratosfera/shared';
 import { type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
+import { PARSE_DEADLINE_MS } from '../../lib/file-parsing/limits';
+import { FileParseError, type FileParser } from '../../lib/file-parsing/parser-process';
 import type { Logger } from '../../lib/logger';
 import { FAIL_FAST_REDIS_OPTIONS, closeRedis } from '../../lib/redis';
 import {
@@ -29,7 +29,6 @@ import { EMBEDDING_TIMEOUT_MS, type EmbeddingProvider } from '../ai/embedding-pr
 import { LlmProviderError } from '../ai/llm-provider';
 import { type ChunkOptions, chunkText } from './chunker';
 import { insertChunkRows } from './chunk-writer';
-import { extractDocumentText } from './extractors';
 import { assertFileSignature } from './file-validator';
 import {
   createDeadLetterQueue,
@@ -42,6 +41,7 @@ export { CHUNK_INSERT_BATCH_SIZE } from './chunk-writer';
 
 export interface IndexingProcessorDeps {
   storage: ObjectStorage;
+  fileParser: FileParser;
   embeddingProvider: EmbeddingProvider;
   logger: Logger;
   embeddingTimeoutMs?: number;
@@ -186,10 +186,29 @@ async function writeChunks(
   });
 }
 
+function fromParseError(err: FileParseError): KnowledgeIndexingError {
+  // Shutdown or no free process: nothing wrong with the file.
+  if (err.transient) return new KnowledgeIndexingError('INTERNAL', { retryable: true, cause: err });
+  switch (err.code) {
+    case 'TYPE_MISMATCH':
+      return new KnowledgeIndexingError('FILE_TYPE_MISMATCH', { cause: err });
+    case 'EMPTY':
+      return new KnowledgeIndexingError('NO_TEXT', { cause: err });
+    case 'TOO_MANY_ROWS':
+      return new KnowledgeIndexingError('TOO_MANY_ROWS', { cause: err });
+    case 'INVALID_FILE':
+      return new KnowledgeIndexingError('EXTRACTION_FAILED', { cause: err });
+    default:
+      // Permanent: a file that hung or crashed the parser would do it again.
+      return new KnowledgeIndexingError('FILE_TOO_COMPLEX', { cause: err });
+  }
+}
+
 /** Source → the exact sanitized text the AI may read (+ hidden line count). */
 async function sanitizedText(
   deps: IndexingProcessorDeps,
   prepared: PreparedSource,
+  correlationId: string,
 ): Promise<{ text: string; hiddenLines: number }> {
   if (prepared.kind === 'document') {
     const rendered = sanitizeKnowledgeDocument(prepared.document);
@@ -197,10 +216,20 @@ async function sanitizedText(
   }
   const bytes = await download(deps.storage, prepared.storageKey);
   assertFileSignature(bytes, prepared.fileKind);
-  const extracted = await extractDocumentText(bytes, prepared.fileKind);
-  if (extracted.trim() === '') throw new KnowledgeIndexingError('NO_TEXT');
-  const { text, counts } = sanitizeKnowledgeText(extracted);
-  return { text, hiddenLines: hiddenTotal(counts) };
+  try {
+    // Extraction and sanitizing both run in the parser process.
+    const { text, hiddenLines } = await deps.fileParser.parse(
+      { task: 'knowledge', kind: prepared.fileKind, bytes },
+      {
+        deadlineMs:
+          prepared.fileKind === 'pdf' ? PARSE_DEADLINE_MS.pdf : PARSE_DEADLINE_MS.document,
+        correlationId,
+      },
+    );
+    return { text, hiddenLines };
+  } catch (err: unknown) {
+    throw err instanceof FileParseError ? fromParseError(err) : err;
+  }
 }
 
 /**
@@ -216,7 +245,7 @@ export async function processIndexingJob(
   const prepared = await claimSource(payload);
   if (prepared.kind === 'skip') return { status: 'skipped', reason: prepared.reason };
 
-  const { text, hiddenLines } = await sanitizedText(deps, prepared);
+  const { text, hiddenLines } = await sanitizedText(deps, prepared, payload.correlationId);
   const chunks = text === '' ? [] : chunkText(text, deps.chunkOptions);
   const embeddings = await embedChunks(
     deps.embeddingProvider,

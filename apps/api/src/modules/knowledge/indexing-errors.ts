@@ -6,6 +6,7 @@ export type IndexingErrorCode =
   | 'EXTRACTION_FAILED'
   | 'NO_TEXT'
   | 'TOO_MANY_ROWS'
+  | 'FILE_TOO_COMPLEX'
   | 'EMBEDDING_FAILED'
   | 'INTERNAL';
 
@@ -20,6 +21,8 @@ export const INDEXING_ERROR_MESSAGES: Readonly<Record<IndexingErrorCode, string>
     'We could not read text from this file. It may be corrupted, password-protected, or contain only scanned images.',
   NO_TEXT: 'No readable text was found in this document.',
   TOO_MANY_ROWS: 'The spreadsheet has more than 500 rows. Split it into smaller files.',
+  FILE_TOO_COMPLEX:
+    'This file is too large or complex to process. Simplify it or split it into smaller files.',
   EMBEDDING_FAILED: 'The AI embedding service is temporarily unavailable. Please re-index later.',
   INTERNAL: 'Indexing failed due to an internal error. Please try re-indexing.',
 };

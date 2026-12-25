@@ -11,7 +11,7 @@ import {
   SandboxConversationSchema,
   SendSandboxMessageResponseSchema,
 } from '@stratosfera/shared';
-import { Queue } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -25,8 +25,8 @@ import {
   type IndexingOutcome,
   createKnowledgeIndexingWorker,
 } from '../modules/knowledge/indexing-worker';
-import { buildPdf } from './helpers/pdf-fixture';
-import { TestFixtures, buildTestApp, createTestStorage } from './helpers/test-app';
+import { buildPaddedPdf, buildPdf } from './helpers/pdf-fixture';
+import { TestFixtures, buildTestApp, createTestStorage, testFileParser } from './helpers/test-app';
 
 const REDIS_URL = z.string().parse(process.env.REDIS_URL);
 const PREFIX = `test-kb-${randomUUID()}`;
@@ -107,6 +107,7 @@ const indexing = createKnowledgeIndexingWorker({
   connection: workerConnection,
   prefix: PREFIX,
   storage,
+  fileParser: testFileParser,
   embeddingProvider: workerEmbeddings,
   logger,
 });
@@ -284,6 +285,56 @@ describe('Knowledge upload flow (presign → PUT → confirm → BullMQ worker)'
     expect(failed.errorMessage).not.toMatch(/\bat\s|Error:|stack|SELECT|\.ts\b/);
   });
 
+  it('survives a hostile PDF: API, other tenants and other queues keep working', async () => {
+    // Endless to read, so the real parser process runs until its deadline or memory cap.
+    const bomb = await buildPaddedPdf({ lines: ['SENTINEL'], paddingMb: 4, pages: 2_000 });
+    const { source, upload } = await presign(tenantA, 'application/pdf', bomb.length);
+    await tenantA.agent.put(upload.url).set(upload.headers).send(bomb).expect(200);
+
+    const otherName = `other-${randomUUID()}`;
+    const other = new Queue(otherName, { connection: producerConnection, prefix: PREFIX });
+    const otherWorker = new Worker(otherName, () => Promise.resolve('done'), {
+      connection: workerConnection,
+      prefix: PREFIX,
+    });
+    let longestPause = 0;
+    let last = performance.now();
+    const probe = setInterval(() => {
+      longestPause = Math.max(longestPause, performance.now() - last);
+      last = performance.now();
+    }, 10);
+    try {
+      const done = new Promise((resolve) => otherWorker.once('completed', resolve));
+      await tenantA.agent.post(`/api/v1/knowledge/sources/${source.id}/confirm-upload`).expect(202);
+      while ((await getSource(tenantA, source.id)).status === 'PENDING');
+
+      await tenantB.agent.get('/health/live').expect(200);
+      expect(await search(tenantB, 'anything')).toEqual([]);
+      await other.add('job', {});
+      await done;
+      // All of that happened while the file was still being read.
+      expect((await getSource(tenantA, source.id)).status).toBe('INDEXING');
+
+      expect(await waitForIndexing(source.id)).toEqual({ kind: 'failed' });
+      expect(longestPause).toBeLessThan(1_000);
+    } finally {
+      clearInterval(probe);
+      await otherWorker.close();
+      await other.obliterate({ force: true });
+      await other.close();
+    }
+    expect(await getSource(tenantA, source.id)).toMatchObject({
+      status: 'FAILED',
+      chunkCount: 0,
+      errorMessage: INDEXING_ERROR_MESSAGES.FILE_TOO_COMPLEX,
+    });
+    // The worker is still usable.
+    const id = await createFaq(tenantA, 'After the bomb', 'Q: Still here?\nA: Yes.');
+    expect(await waitForIndexing(id)).toMatchObject({ kind: 'completed' });
+    // Later tests rank tenant A's sources.
+    await tenantA.agent.delete(`/api/v1/knowledge/sources/${id}`).expect(204);
+  }, 60_000);
+
   it('rejects uploads above the signed size', async () => {
     const { upload } = await presign(tenantA, 'text/plain', 10);
     await tenantA.agent
@@ -339,6 +390,7 @@ describe('Indexing failure paths under Redis outages', () => {
       dlqConnection: deadRedis,
       prefix,
       storage,
+      fileParser: testFileParser,
       embeddingProvider: new MockEmbeddingProvider(),
       logger,
     });

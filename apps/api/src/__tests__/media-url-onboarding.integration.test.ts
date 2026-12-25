@@ -31,8 +31,10 @@ import {
   createRecordingEngagementScheduler,
   createRecordingQueue,
   createTestStorage,
+  testFileParser,
 } from './helpers/test-app';
-import { buildXlsx } from './helpers/xlsx-fixture';
+import { buildXlsx, sheetXml, xlsxEntries } from './helpers/xlsx-fixture';
+import { buildZip } from './helpers/zip-fixture';
 
 const logger = createLogger({ level: 'silent' });
 const storage = createTestStorage();
@@ -53,6 +55,7 @@ const app = buildTestApp({
   urlFetcher: createFakeWebFetcher(
     {
       'https://aura-beauty.example/prices': { body: PRICE_PAGE },
+      'https://aura-beauty.example/nested': { body: '<div>'.repeat(300_000) },
       'https://aura-beauty.example/redirect': {
         status: 302,
         location: 'http://169.254.169.254/latest/meta-data/',
@@ -88,7 +91,10 @@ async function drainIndexing(): Promise<void> {
   const embeddingProvider = new MockEmbeddingProvider();
   while (indexingQueue.payloads.length > 0) {
     const payload = IndexingJobPayloadSchema.parse(indexingQueue.payloads.shift());
-    await processIndexingJob({ storage, embeddingProvider, logger }, payload);
+    await processIndexingJob(
+      { storage, fileParser: testFileParser, embeddingProvider, logger },
+      payload,
+    );
   }
 }
 
@@ -133,6 +139,23 @@ describe('POST /api/v1/knowledge/url (SSRF-safe 1-click import)', () => {
       .send({ url: 'https://aura-beauty.example/prices' });
     expect(res.status).toBe(403);
   });
+
+  it('refuses a page that chokes the parser while the API keeps answering', async () => {
+    const pending = ownerA.agent
+      .post('/api/v1/knowledge/url')
+      .send({ url: 'https://aura-beauty.example/nested' })
+      .then((res) => res);
+    const started = performance.now();
+    await ownerB.agent.get('/health/live').expect(200);
+    await ownerB.agent.get('/api/v1/services').expect(200);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    const res = await pending;
+    expect(res.status).toBe(400);
+    expect(ErrorResponseSchema.parse(res.body).error.fieldErrors?.url?.[0]).toContain(
+      'too large or complex',
+    );
+    expect(indexingQueue.payloads).toHaveLength(0);
+  }, 15_000);
 
   it('imports a safe page into READY chunks searchable via /knowledge/search', async () => {
     const res = await ownerA.agent
@@ -279,6 +302,17 @@ describe('POST /api/v1/services/import', () => {
       (await ownerA.agent.get('/api/v1/services').expect(200)).body,
     );
     expect(page.items.some((s) => s.name === 'Good')).toBe(false);
+  });
+
+  it('refuses a workbook with a far-away row, with a clear message', async () => {
+    const res = await ownerA.agent
+      .post('/api/v1/services/import')
+      .attach('file', buildZip(xlsxEntries(sheetXml('<row r="900000000"/>'))), {
+        filename: 'bomb.xlsx',
+      });
+    expect(res.status).toBe(400);
+    const { error } = ErrorResponseSchema.parse(res.body);
+    expect(error.fieldErrors?.file?.[0]).toContain('too large or complex');
   });
 
   it('enforces RBAC, a file, the 2 MB limit and rejects non-spreadsheets', async () => {
