@@ -5,6 +5,7 @@ import { createBookingDomain } from './composition';
 import type { Logger } from './lib/logger';
 import { DEFAULT_RATE_LIMITS, type RateLimitConfig, type RateLimiter } from './lib/rate-limiter';
 import { requireAuth } from './middleware/auth';
+import { clientIpMiddleware } from './middleware/client-ip';
 import { correlationIdMiddleware } from './middleware/correlation-id';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestLoggerMiddleware } from './middleware/request-logger';
@@ -127,6 +128,8 @@ export interface AppDeps {
   feedbackToEmail: string | null;
   /** Express `trust proxy` (default `loopback`: the local Next.js rewrite proxy). */
   trustProxy?: TrustProxySetting;
+  /** `EDGE_PROXY_SECRET`: verifies the client IP signed by the web tier. */
+  edgeProxySecret?: string;
   now?: () => Date;
 }
 
@@ -287,8 +290,9 @@ export function createApp(deps: AppDeps): Express {
       accessSecret: deps.accessSecret,
       secureCookies: deps.secureCookies,
       now,
+      clientIp: clientIpMiddleware({ secret: deps.edgeProxySecret ?? null, now, logger }),
       rateLimiter: deps.rateLimiter,
-      authRateLimit: rateLimits.auth,
+      rateLimits,
       passwordReset: {
         service: createPasswordResetService({
           emailProvider: deps.emailProvider,
@@ -297,11 +301,6 @@ export function createApp(deps: AppDeps): Express {
           now,
         }),
         queue: deps.passwordResetQueue,
-        rateLimits: {
-          forgotIp: rateLimits.forgotPasswordIp,
-          forgotEmail: rateLimits.forgotPasswordEmail,
-          reset: rateLimits.resetPassword,
-        },
       },
     }),
   );
@@ -372,6 +371,7 @@ export function createApp(deps: AppDeps): Express {
       connectionService: calendarService,
       stateSigner: createOAuthStateSigner(deriveOAuthStateKey(deps.accessSecret)),
       stateStore: deps.oauthStateStore,
+      secureCookies: deps.secureCookies,
       webOrigin: deps.webOrigin,
       logger,
       ...(deps.calendarSyncScheduler !== undefined && {

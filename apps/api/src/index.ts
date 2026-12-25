@@ -8,6 +8,7 @@ import { createRedisRateLimiter } from './lib/rate-limiter';
 import {
   closeRedis,
   createBullConnection,
+  createRateLimitRedisClient,
   createRedisClient,
   createRedisSubscriber,
   pingRedis,
@@ -53,6 +54,7 @@ const dbRoleAllowed = await checkDbRole({
 if (!dbRoleAllowed) process.exit(1);
 
 const redis = createRedisClient(env.REDIS_URL, logger);
+const rateLimitRedis = createRateLimitRedisClient(env.REDIS_URL, logger);
 const queueConnection = createBullConnection(env.REDIS_URL, 'producer', logger);
 const accessSecret = new TextEncoder().encode(env.JWT_ACCESS_SECRET);
 const indexingQueue = createIndexingQueue({
@@ -125,7 +127,7 @@ const app = createApp({
   webOrigin: env.WEB_ORIGIN,
   accessSecret,
   secureCookies: env.NODE_ENV === 'production',
-  rateLimiter: createRedisRateLimiter(redis),
+  rateLimiter: createRedisRateLimiter(rateLimitRedis),
   llmProvider: createLlmProvider(env, logger),
   mediaPreprocessor: createMediaPreprocessor(),
   mediaProvider: createMediaProvider(env, logger),
@@ -162,6 +164,7 @@ const app = createApp({
   billing: createBillingRuntime(env, logger),
   feedbackToEmail: env.FEEDBACK_TO_EMAIL ?? null,
   trustProxy: env.TRUST_PROXY,
+  ...(env.EDGE_PROXY_SECRET !== undefined && { edgeProxySecret: env.EDGE_PROXY_SECRET }),
 });
 
 const server: Server = app.listen(env.PORT, () => {
@@ -224,6 +227,7 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
       passwordResetQueue.close(),
     ]).then(() => closeRedis(queueConnection)),
     closeRedis(redis),
+    closeRedis(rateLimitRedis),
     closeRedis(sseSubscriber),
   ]);
   for (const result of cleanup) {

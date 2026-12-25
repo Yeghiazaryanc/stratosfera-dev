@@ -2,6 +2,7 @@ import { prisma } from '@stratosfera/db';
 import { ErrorResponseSchema, MeResponseSchema } from '@stratosfera/shared';
 import request from 'supertest';
 import { afterAll, describe, expect, it } from 'vitest';
+import { REFRESH_GRACE_SECONDS } from '../modules/auth/auth.service';
 import { hashRefreshToken } from '../modules/auth/tokens';
 import {
   AUTH_COOKIE,
@@ -20,8 +21,10 @@ afterAll(async () => {
   await fixtures.cleanup();
 });
 
-function refreshWith(token: string) {
-  return request(app).post('/api/v1/auth/refresh').set('Cookie', `${AUTH_COOKIE.REFRESH}=${token}`);
+function refreshWith(token: string, target = app) {
+  return request(target)
+    .post('/api/v1/auth/refresh')
+    .set('Cookie', `${AUTH_COOKIE.REFRESH}=${token}`);
 }
 
 describe('POST /auth/register → /auth/me', () => {
@@ -73,12 +76,14 @@ describe('POST /auth/register → /auth/me', () => {
 
 describe('POST /auth/refresh rotation & reuse detection', () => {
   it('rotates once, then reusing the old token revokes the whole family (401 AUTH_TOKEN_REUSE_DETECTED)', async () => {
-    const { res } = await fixtures.registerOwner(app, 'rot');
+    let clock = new Date();
+    const timedApp = buildTestApp({ now: () => clock });
+    const { res } = await fixtures.registerOwner(timedApp, 'rot');
     const original = getSetCookie(res, AUTH_COOKIE.REFRESH);
     expect(original).toBeDefined();
     if (original === undefined) return;
 
-    const rotated = await refreshWith(original);
+    const rotated = await refreshWith(original, timedApp);
     expect(rotated.status).toBe(204);
     const next = getSetCookie(rotated, AUTH_COOKIE.REFRESH);
     expect(next).toBeDefined();
@@ -91,8 +96,9 @@ describe('POST /auth/refresh rotation & reuse detection', () => {
     expect(oldRow.revokedAt).not.toBeNull();
     expect(oldRow.replacedByTokenId).not.toBeNull();
 
-    // Attacker replays the stolen (already rotated) token.
-    const replay = await refreshWith(original);
+    // Attacker replays the stolen (already rotated) token after the grace window.
+    clock = new Date(clock.getTime() + (REFRESH_GRACE_SECONDS + 1) * 1000);
+    const replay = await refreshWith(original, timedApp);
     expect(replay.status).toBe(401);
     expect(ErrorResponseSchema.parse(replay.body).error.code).toBe('AUTH_TOKEN_REUSE_DETECTED');
     expect(getSetCookieHeader(replay, AUTH_COOKIE.ACCESS)).toMatch(/Expires=Thu, 01 Jan 1970/);
@@ -103,18 +109,22 @@ describe('POST /auth/refresh rotation & reuse detection', () => {
 
     // The legitimate holder's newer token is dead too.
     if (next === undefined) return;
-    const legit = await refreshWith(next);
+    const legit = await refreshWith(next, timedApp);
     expect(legit.status).toBe(401);
   });
 
-  it('serializes concurrent refreshes of the same token (exactly one succeeds)', async () => {
+  it('keeps the session through parallel refreshes and leaves exactly one live token', async () => {
     const { res } = await fixtures.registerOwner(app, 'race');
     const token = getSetCookie(res, AUTH_COOKIE.REFRESH);
     if (token === undefined) throw new Error('missing refresh cookie');
 
     const results = await Promise.all([refreshWith(token), refreshWith(token), refreshWith(token)]);
     const statuses = results.map((r) => r.status).sort();
-    expect(statuses).toEqual([204, 401, 401]);
+    expect(statuses).toEqual([204, 204, 204]);
+    const { familyId } = await prisma.refreshToken.findUniqueOrThrow({
+      where: { tokenHash: hashRefreshToken(token) },
+    });
+    expect(await prisma.refreshToken.count({ where: { familyId, revokedAt: null } })).toBe(1);
   });
 
   it('rejects an unknown refresh token with 401 UNAUTHENTICATED', async () => {
@@ -159,7 +169,7 @@ describe('POST /auth/login', () => {
   it('rate limits login attempts per IP (429 RATE_LIMITED)', async () => {
     const limited = buildTestApp({
       rateLimiter: createMemoryRateLimiter(),
-      rateLimits: { auth: { limit: 2, windowSec: 900 } },
+      rateLimits: { loginIp: { limit: 2, windowSec: 900 } },
     });
     const attempt = () =>
       request(limited)

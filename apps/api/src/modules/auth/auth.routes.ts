@@ -11,13 +11,13 @@ import {
   ResetPasswordInputSchema,
   UI_LOCALE_COOKIE,
 } from '@stratosfera/shared';
-import { type Request, Router } from 'express';
+import { type Request, type RequestHandler, Router } from 'express';
 import { readCookie } from '../../lib/cookies';
-import type { RateLimitRule, RateLimiter } from '../../lib/rate-limiter';
+import type { RateLimitConfig, RateLimitRule, RateLimiter } from '../../lib/rate-limiter';
 import { requireAuth } from '../../middleware/auth';
-import { clientIp, rateLimit } from '../../middleware/rate-limit';
+import { clientIpKey, enforceRateLimit, rateLimit } from '../../middleware/rate-limit';
 import { getAuth } from './auth-context';
-import type { AuthService, RequestMeta } from './auth.service';
+import { type AuthService, REFRESH_GRACE_SECONDS, type RequestMeta } from './auth.service';
 import { clearSessionCookies, setSessionCookies } from './cookies';
 import type { PasswordResetQueue } from './password-reset-queue';
 import type { PasswordResetService } from './password-reset.service';
@@ -34,16 +34,28 @@ export const RESET_PASSWORD_RESPONSE: PasswordResetResponse = {
 export interface PasswordResetRouteDeps {
   service: PasswordResetService;
   queue: PasswordResetQueue;
-  rateLimits: { forgotIp: RateLimitRule; forgotEmail: RateLimitRule; reset: RateLimitRule };
 }
+
+type AuthRateLimits = Pick<
+  RateLimitConfig,
+  | 'loginIp'
+  | 'loginIpEmail'
+  | 'register'
+  | 'forgotPasswordIp'
+  | 'forgotPasswordIpEmail'
+  | 'forgotPasswordEmail'
+  | 'resetPassword'
+>;
 
 export interface AuthRouterDeps {
   authService: AuthService;
   accessSecret: Uint8Array;
   secureCookies: boolean;
   now: () => Date;
+  /** Sets `req.clientIp` (address signed by the web tier, else the direct peer). */
+  clientIp: RequestHandler;
   rateLimiter: RateLimiter;
-  authRateLimit: RateLimitRule;
+  rateLimits: AuthRateLimits;
   passwordReset: PasswordResetRouteDeps;
 }
 
@@ -58,48 +70,44 @@ function requestLocale(req: Request): LanguageCode | null {
 function requestMeta(req: Request): RequestMeta {
   return {
     correlationId: req.correlationId,
-    ipAddress: req.ip ?? null,
+    ipAddress: req.clientIp ?? null,
     userAgent: req.get('user-agent')?.slice(0, 512) ?? null,
   };
 }
 
 export function createAuthRouter(deps: AuthRouterDeps): Router {
-  const { authService, secureCookies } = deps;
+  const { authService, secureCookies, rateLimiter, rateLimits } = deps;
   const router = Router();
-  const authLimiter = rateLimit({
-    limiter: deps.rateLimiter,
-    name: 'auth',
-    rule: deps.authRateLimit,
-    key: clientIp,
-  });
+  router.use(deps.clientIp);
 
-  router.post('/register', authLimiter, async (req, res) => {
+  const ipLimiter = (name: string, rule: RateLimitRule) =>
+    rateLimit({ limiter: rateLimiter, name, rule, key: clientIpKey });
+
+  router.post('/register', ipLimiter('register-ip', rateLimits.register), async (req, res) => {
     const input = RegisterRequestSchema.parse(req.body);
     const { session, me } = await authService.register(input, requestMeta(req));
     setSessionCookies(res, session, secureCookies);
     res.status(201).json(me);
   });
 
-  router.post('/login', authLimiter, async (req, res) => {
+  // Order matters: a rejected IP never creates per-email keys (bounds Redis memory).
+  router.post('/login', ipLimiter('login-ip', rateLimits.loginIp), async (req, res) => {
+    // The schema trims and lowercases the email, so every spelling shares one bucket.
     const input = LoginRequestSchema.parse(req.body);
+    await enforceRateLimit(
+      res,
+      rateLimiter,
+      `login-ip-email:${clientIpKey(req)}:${sha256Hex(input.email)}`,
+      rateLimits.loginIpEmail,
+    );
     const { session, me } = await authService.login(input, requestMeta(req));
     setSessionCookies(res, session, secureCookies);
     res.status(200).json(me);
   });
 
   const { passwordReset } = deps;
-  const forgotIpLimiter = rateLimit({
-    limiter: deps.rateLimiter,
-    name: 'forgot-ip',
-    rule: passwordReset.rateLimits.forgotIp,
-    key: clientIp,
-  });
-  const resetLimiter = rateLimit({
-    limiter: deps.rateLimiter,
-    name: 'reset-ip',
-    rule: passwordReset.rateLimits.reset,
-    key: clientIp,
-  });
+  const forgotIpLimiter = ipLimiter('forgot-ip', rateLimits.forgotPasswordIp);
+  const resetLimiter = ipLimiter('reset-ip', rateLimits.resetPassword);
 
   /**
    * Anti-enumeration: every accepted request does the same work (one indexed
@@ -108,17 +116,22 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
    */
   router.post('/forgot-password', forgotIpLimiter, async (req, res) => {
     const input = ForgotPasswordInputSchema.parse(req.body);
-    const rule = passwordReset.rateLimits.forgotEmail;
-    // Keyed by the digest so no plaintext email ever lands in Redis.
-    const emailHit = await deps.rateLimiter.hit(
-      `forgot-email:${sha256Hex(input.email)}`,
-      rule.limit,
-      rule.windowSec,
+    // Keyed by the digest so no plaintext email ever lands in Redis. The bucket
+    // shared by all IPs comes last: one caller cannot use it up for the owner.
+    const emailKey = sha256Hex(input.email);
+    await enforceRateLimit(
+      res,
+      rateLimiter,
+      `forgot-ip-email:${clientIpKey(req)}:${emailKey}`,
+      rateLimits.forgotPasswordIpEmail,
     );
-    if (!emailHit.allowed) {
-      res.setHeader('Retry-After', String(emailHit.retryAfterSec));
-      throw new AppError('RATE_LIMITED', 'Too many requests, please try again later');
-    }
+    await enforceRateLimit(
+      res,
+      rateLimiter,
+      `forgot-email:${emailKey}`,
+      rateLimits.forgotPasswordEmail,
+      { reportCount: false },
+    );
     const user = await prisma.user.findUnique({
       where: { email: input.email },
       select: { id: true, isActive: true },
@@ -151,6 +164,10 @@ export function createAuthRouter(deps: AuthRouterDeps): Router {
         setSessionCookies(res, outcome.session, secureCookies);
         res.status(204).end();
         return;
+      case 'throttled':
+        // The session stays valid, so the cookies are kept.
+        res.setHeader('Retry-After', String(REFRESH_GRACE_SECONDS));
+        throw new AppError('RATE_LIMITED', 'Too many requests, please try again later');
       case 'reuse_detected':
         clearSessionCookies(res, secureCookies);
         throw new AppError(

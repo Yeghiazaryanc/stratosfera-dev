@@ -74,6 +74,8 @@ export const ConnectInstagramRequestSchema = z.discriminatedUnion('method', [
     method: z.literal('manual'),
     accessToken: AccessTokenSchema,
     igAccountId: MetaIdSchema,
+    /** Optional extra check: the token must belong to this Facebook Page. */
+    pageId: MetaIdSchema.optional(),
     displayName: DisplayNameSchema.optional(),
   }),
   z.object({ method: z.literal('mock') }),

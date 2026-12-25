@@ -6,6 +6,22 @@
 	servers {
 		protocols h1 h2 h3
 	}
+	# Proxy errors (API unreachable) are logged here, not in the site's access
+	# log, with the full request. Keep these fields in step with the ones below.
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>uri regexp "\?.*$" ""
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>headers>Paddle-Signature delete
+				request>headers>X-Hub-Signature-256 delete
+				request>headers>X-Stratosfera-Client-Ip delete
+			}
+		}
+	}
 }
 
 {$API_DOMAIN:api.stratosfera.io} {
@@ -41,6 +57,7 @@
 				request>headers>Cookie delete
 				request>headers>Paddle-Signature delete
 				request>headers>X-Hub-Signature-256 delete
+				request>headers>X-Stratosfera-Client-Ip delete
 				resp_headers>Set-Cookie delete
 			}
 		}

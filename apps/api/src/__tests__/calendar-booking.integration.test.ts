@@ -29,13 +29,18 @@ import {
 } from '../modules/bookings/reminder-worker';
 import { createCalendarConnectionService } from '../modules/calendar/calendar-connection.service';
 import { CalendarProviderError } from '../modules/calendar/calendar-provider';
+import { OAUTH_BROWSER_COOKIE } from '../modules/calendar/calendar.routes';
 import { MockCalendarProvider } from '../modules/calendar/mock-provider';
 import { createRedisOAuthStateStore, oauthStateRedisKey } from '../modules/calendar/oauth-state';
 import {
+  AUTH_COOKIE,
+  TEST_PASSWORD,
   TEST_TOKEN_CIPHER,
   TestFixtures,
   buildTestApp,
   createRecordingReminderScheduler,
+  getSetCookie,
+  getSetCookieHeader,
 } from './helpers/test-app';
 
 const TZ = 'Asia/Yerevan';
@@ -128,6 +133,87 @@ afterAll(async () => {
   await closeRedis(redis);
 });
 
+/** Starts the flow; `cookie` is the `name=value` pair the browser would send back. */
+async function startOAuth(agent: Agent) {
+  const res = await agent.post('/api/v1/integrations/google/connect-url').expect(200);
+  const setCookie = getSetCookieHeader(res, OAUTH_BROWSER_COOKIE) ?? '';
+  const { url } = ConnectUrlResponseSchema.parse(res.body);
+  return { url, setCookie, cookie: setCookie.split(';')[0] ?? '' };
+}
+
+describe('Google Calendar OAuth is bound to the browser that started it', () => {
+  const FAILED = 'http://localhost:3000/bookings?calendar=error';
+  const CONNECTED = 'http://localhost:3000/bookings?calendar=connected';
+  const callback = async (url: string, cookie?: string) => {
+    const req = request(app).get(url);
+    const res = await (cookie === undefined ? req : req.set('Cookie', cookie));
+    expect(res.status).toBe(302);
+    // Never cleared: another tab may still be finishing its own flow.
+    expect(getSetCookieHeader(res, OAUTH_BROWSER_COOKIE)).toBeUndefined();
+    return z.string().parse(res.headers.location);
+  };
+  const connections = (tenantId: string) =>
+    withTenantContext(tenantId, (tx) =>
+      tx.channelConnection.count({ where: { type: 'GOOGLE_CALENDAR' } }),
+    );
+
+  it('sets a scoped HttpOnly cookie, Secure in production', async () => {
+    const owner = await fixtures.registerOwner(app, 'oauth-cookie');
+    const { setCookie } = await startOAuth(owner.agent);
+    expect(setCookie).toMatch(/HttpOnly/i);
+    expect(setCookie).toMatch(/SameSite=Lax/i);
+    expect(setCookie).toContain('Path=/api/v1/integrations/google;');
+    expect(setCookie).toContain('Max-Age=600;');
+    expect(setCookie).not.toMatch(/Secure/i);
+
+    const secureApp = buildTestApp({ secureCookies: true });
+    const login = await request(secureApp)
+      .post('/api/v1/auth/login')
+      .send({ email: owner.email, password: TEST_PASSWORD })
+      .expect(200);
+    const res = await request(secureApp)
+      .post('/api/v1/integrations/google/connect-url')
+      .set('Cookie', `${AUTH_COOKIE.ACCESS}=${getSetCookie(login, AUTH_COOKIE.ACCESS) ?? ''}`)
+      .expect(200);
+    expect(getSetCookieHeader(res, OAUTH_BROWSER_COOKIE)).toMatch(/; Secure/i);
+  });
+
+  it('rejects a victim without the cookie or with the cookie of another browser', async () => {
+    const attacker = await fixtures.registerOwner(app, 'oauth-attacker');
+    const victim = await fixtures.registerOwner(app, 'oauth-victim');
+    const victimFlow = await startOAuth(victim.agent);
+    const candidates = [undefined, victimFlow.cookie, `${OAUTH_BROWSER_COOKIE}=not-a-token`];
+    for (const cookie of candidates) {
+      const { url, cookie: own } = await startOAuth(attacker.agent);
+      expect(await callback(url, cookie)).toBe(FAILED);
+      // The state is spent, so the link cannot be tried again.
+      expect(await callback(url, own)).toBe(FAILED);
+    }
+    expect(await connections(attacker.me.tenant.id)).toBe(0);
+  });
+
+  it('lets two tabs of one browser finish, renewing the shared cookie', async () => {
+    const owner = await fixtures.registerOwner(app, 'oauth-tabs');
+    const first = await startOAuth(owner.agent);
+    const second = await startOAuth(owner.agent);
+    expect(second.cookie).toBe(first.cookie);
+    expect(second.setCookie).toContain('Max-Age=600;');
+    expect(await callback(first.url, first.cookie)).toBe(CONNECTED);
+    expect(await callback(second.url, second.cookie)).toBe(CONNECTED);
+  });
+
+  it('rejects a state saved by a release without browser binding', async () => {
+    const owner = await fixtures.registerOwner(app, 'oauth-old-state');
+    const { url, cookie } = await startOAuth(owner.agent);
+    const state = new URL(url, 'http://x').searchParams.get('state') ?? '';
+    const key = oauthStateRedisKey(state.split('.')[0] ?? '');
+    const payload = { tenantId: owner.me.tenant.id, userId: owner.me.user.id };
+    await redis.set(key, JSON.stringify(payload), 'EX', 60);
+    expect(await callback(url, cookie)).toBe(FAILED);
+    expect(await connections(owner.me.tenant.id)).toBe(0);
+  });
+});
+
 describe('Google Calendar OAuth (mock provider, real Redis state)', () => {
   it('forbids AGENTs from starting the OAuth flow', async () => {
     const res = await salonAgent.post('/api/v1/integrations/google/connect-url');
@@ -140,9 +226,7 @@ describe('Google Calendar OAuth (mock provider, real Redis state)', () => {
     );
     expect(before).toMatchObject({ connected: false, mode: 'mock', status: 'DISCONNECTED' });
 
-    const { url } = ConnectUrlResponseSchema.parse(
-      (await salon.agent.post('/api/v1/integrations/google/connect-url').expect(200)).body,
-    );
+    const { url, cookie } = await startOAuth(salon.agent);
     expect(url.startsWith('/api/v1/integrations/google/callback?')).toBe(true);
     const state = new URL(url, 'http://x').searchParams.get('state') ?? '';
     const nonce = state.split('.')[0] ?? '';
@@ -150,17 +234,17 @@ describe('Google Calendar OAuth (mock provider, real Redis state)', () => {
 
     // Tampered signature: rejected and the stored nonce is NOT consumed.
     const tampered = url.replace(state, `${state.slice(0, -1)}${state.endsWith('A') ? 'B' : 'A'}`);
-    const bad = await request(app).get(tampered);
+    const bad = await request(app).get(tampered).set('Cookie', cookie);
     expect(bad.status).toBe(302);
     expect(bad.headers.location).toBe('http://localhost:3000/bookings?calendar=error');
 
-    // Browser redirect carries no session cookie: the state alone binds the tenant.
-    const ok = await request(app).get(url);
+    // No session cookie needed: the state binds the tenant, the OAuth cookie the browser.
+    const ok = await request(app).get(url).set('Cookie', cookie);
     expect(ok.status).toBe(302);
     expect(ok.headers.location).toBe('http://localhost:3000/bookings?calendar=connected');
     expect(await redis.exists(oauthStateRedisKey(nonce))).toBe(0);
 
-    const replay = await request(app).get(url);
+    const replay = await request(app).get(url).set('Cookie', cookie);
     expect(replay.headers.location).toBe('http://localhost:3000/bookings?calendar=error');
 
     const row = await withTenantContext(salon.me.tenant.id, (tx) =>

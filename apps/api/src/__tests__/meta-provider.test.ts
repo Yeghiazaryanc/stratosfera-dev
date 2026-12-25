@@ -303,6 +303,70 @@ describe('GraphMetaProvider sends', () => {
   });
 });
 
+describe('GraphMetaProvider ownership checks', () => {
+  const whatsapp = { wabaId: '100', phoneNumberId: '555', accessToken: TOKEN };
+
+  it('accepts a phone number listed by the WABA, with the token only in the header', async () => {
+    const { graph, calls } = provider(() =>
+      jsonResponse(200, { data: [{ id: '1' }, { id: '555' }] }),
+    );
+    await graph.verifyWhatsAppNumber(whatsapp, signal());
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(
+      'https://graph.facebook.com/v22.0/100/phone_numbers?fields=id&limit=100',
+    );
+    expect(calls[0]?.init.headers.authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it('follows pages by cursor and stops after five', async () => {
+    const found = provider((url) =>
+      url.includes('after=c1')
+        ? jsonResponse(200, { data: [{ id: '555' }] })
+        : jsonResponse(200, {
+            data: [{ id: '1' }],
+            paging: { cursors: { after: 'c1' }, next: 'https://attacker.example/next' },
+          }),
+    );
+    await found.graph.verifyWhatsAppNumber(whatsapp, signal());
+    expect(found.calls).toHaveLength(2);
+    // The cursor is used, never the URL from the response.
+    expect(found.calls[1]?.url.startsWith('https://graph.facebook.com/')).toBe(true);
+
+    const endless = provider(() =>
+      jsonResponse(200, { data: [], paging: { cursors: { after: 'x' }, next: 'https://n' } }),
+    );
+    const err = await expectMetaError(endless.graph.verifyWhatsAppNumber(whatsapp, signal()));
+    expect(err.kind).toBe('invalid_request');
+    expect(endless.calls).toHaveLength(5);
+  });
+
+  it('rejects a phone number of another WABA', async () => {
+    const { graph } = provider(() => jsonResponse(200, { data: [{ id: '556' }] }));
+    const err = await expectMetaError(graph.verifyWhatsAppNumber(whatsapp, signal()));
+    expect(err.kind).toBe('invalid_request');
+    expect(err.message).not.toContain('555');
+  });
+
+  it.each([
+    ['same account', { id: 'p1', instagram_business_account: { id: 'ig1' } }, undefined, true],
+    ['same account and page', { id: 'p1', instagram_business_account: { id: 'ig1' } }, 'p1', true],
+    ['other page', { id: 'p1', instagram_business_account: { id: 'ig1' } }, 'p2', false],
+    ['other account', { id: 'p1', instagram_business_account: { id: 'ig2' } }, 'p1', false],
+    ['no linked account', { id: 'p1' }, 'p1', false],
+  ])('checks the Page behind an Instagram token: %s', async (_name, page, pageId, accepted) => {
+    const { graph, calls } = provider(() => jsonResponse(200, page));
+    const check = graph.verifyInstagramAccount(
+      { igAccountId: 'ig1', accessToken: TOKEN, ...(pageId !== undefined && { pageId }) },
+      signal(),
+    );
+    if (accepted) await check;
+    else expect((await expectMetaError(check)).kind).toBe('invalid_request');
+    expect(calls[0]?.url).toBe(
+      'https://graph.facebook.com/v22.0/me?fields=id,instagram_business_account',
+    );
+  });
+});
+
 describe('GraphMetaProvider media download (SSRF-guarded)', () => {
   const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
   const CDN = 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=1';

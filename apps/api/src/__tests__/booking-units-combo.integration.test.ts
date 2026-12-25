@@ -13,7 +13,6 @@ import {
   toLocalDate,
   zonedDateTimeToUtc,
 } from '@stratosfera/shared';
-import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { createLogger } from '../lib/logger';
@@ -785,7 +784,7 @@ describe('Google Calendar: category blocks, closures, partial sync failure + ret
     const { url } = ConnectUrlResponseSchema.parse(
       (await spa.agent.post('/api/v1/integrations/google/connect-url').expect(200)).body,
     );
-    const callback = await request(app).get(url);
+    const callback = await spa.agent.get(url);
     expect(callback.headers.location).toBe('http://localhost:3000/bookings?calendar=connected');
     conv = await sandboxConversation(spa);
   });

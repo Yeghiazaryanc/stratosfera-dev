@@ -105,6 +105,20 @@ export interface InstagramAccount {
   displayName: string | null;
 }
 
+export interface VerifyWhatsAppNumberInput {
+  wabaId: string;
+  phoneNumberId: string;
+  accessToken: string;
+}
+
+export interface VerifyInstagramAccountInput {
+  igAccountId: string;
+  /** Page access token. */
+  accessToken: string;
+  /** When given, the token must also belong to this Facebook Page. */
+  pageId?: string;
+}
+
 export interface SendTextInput {
   channelType: MetaChannelType;
   /** WhatsApp phone number id or Instagram business account id. */
@@ -154,6 +168,10 @@ export interface MetaProvider {
     signal: AbortSignal,
   ): Promise<ExchangeCodeResult>;
   resolveInstagramAccount(userAccessToken: string, signal: AbortSignal): Promise<InstagramAccount>;
+  /** Rejects with `invalid_request` unless the token can manage a WABA that lists the number. */
+  verifyWhatsAppNumber(input: VerifyWhatsAppNumberInput, signal: AbortSignal): Promise<void>;
+  /** Rejects with `invalid_request` unless the token's own Page is linked to the account. */
+  verifyInstagramAccount(input: VerifyInstagramAccountInput, signal: AbortSignal): Promise<void>;
   subscribeWabaWebhooks(
     input: { wabaId: string; accessToken: string },
     signal: AbortSignal,

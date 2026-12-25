@@ -13,6 +13,8 @@ import {
   type SendTemplateInput,
   type SendTextInput,
   type SentMessage,
+  type VerifyInstagramAccountInput,
+  type VerifyWhatsAppNumberInput,
 } from './meta-provider';
 
 export interface MockSentMessage {
@@ -52,6 +54,10 @@ export class MockMetaProvider implements MetaProvider {
   private readonly instance: string;
   /** Next send fails with this error (tests: retry paths). */
   failNextSendWith: MetaProviderError | null = null;
+  /** Next WABA subscription fails with this error (tests: reservation cleanup). */
+  failNextSubscribeWith: Error | null = null;
+  /** Account ids whose ownership check fails (tests: foreign accounts). */
+  readonly foreignAccountIds = new Set<string>();
 
   constructor(options: { instance?: string; logger?: Logger } = {}) {
     this.instance = options.instance ?? randomUUID().slice(0, 8);
@@ -101,7 +107,26 @@ export class MockMetaProvider implements MetaProvider {
     });
   }
 
+  private verifyOwned(accountId: string): Promise<void> {
+    return this.foreignAccountIds.has(accountId)
+      ? Promise.reject(new MetaProviderError('invalid_request', 'Not the account of this token'))
+      : Promise.resolve();
+  }
+
+  verifyWhatsAppNumber(input: VerifyWhatsAppNumberInput): Promise<void> {
+    return this.verifyOwned(input.phoneNumberId);
+  }
+
+  verifyInstagramAccount(input: VerifyInstagramAccountInput): Promise<void> {
+    return this.verifyOwned(input.igAccountId);
+  }
+
   subscribeWabaWebhooks(input: { wabaId: string }): Promise<void> {
+    const failure = this.failNextSubscribeWith;
+    if (failure !== null) {
+      this.failNextSubscribeWith = null;
+      return Promise.reject(failure);
+    }
     this.subscribedWabas.push(input.wabaId);
     return Promise.resolve();
   }

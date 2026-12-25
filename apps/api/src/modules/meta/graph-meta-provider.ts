@@ -23,6 +23,8 @@ import {
   type SendTemplateInput,
   type SendTextInput,
   type SentMessage,
+  type VerifyInstagramAccountInput,
+  type VerifyWhatsAppNumberInput,
 } from './meta-provider';
 
 /** Request init the Graph provider uses (undici `fetch` or a test fake). */
@@ -80,6 +82,21 @@ const TokenResponseSchema = z.object({
 const PhoneNumberSchema = z.object({
   display_phone_number: z.string().optional(),
   verified_name: z.string().optional(),
+});
+const WabaPhoneNumbersSchema = z.object({
+  data: z.array(z.object({ id: z.string().min(1) })),
+  paging: z
+    .object({
+      cursors: z.object({ after: z.string().min(1).optional() }).optional(),
+      next: z.string().optional(),
+    })
+    .optional(),
+});
+/** 100 numbers per page: far beyond what one business account can hold. */
+const WABA_PHONE_NUMBERS_MAX_PAGES = 5;
+const TokenPageSchema = z.object({
+  id: z.string().min(1),
+  instagram_business_account: z.object({ id: z.string().min(1) }).optional(),
 });
 const SuccessSchema = z.object({ success: z.boolean() });
 const WhatsAppSendSchema = z.object({
@@ -326,6 +343,54 @@ export class GraphMetaProvider implements MetaProvider {
       accessToken: page.access_token,
       displayName: page.instagram_business_account.username ?? page.name ?? null,
     };
+  }
+
+  async verifyWhatsAppNumber(input: VerifyWhatsAppNumberInput, signal: AbortSignal): Promise<void> {
+    let after: string | undefined;
+    for (let page = 0; page < WABA_PHONE_NUMBERS_MAX_PAGES; page += 1) {
+      const query = new URLSearchParams({
+        fields: 'id',
+        limit: '100',
+        ...(after !== undefined && { after }),
+      });
+      const numbers = await this.graph(
+        'phone number ownership check',
+        `/${encodeURIComponent(input.wabaId)}/phone_numbers?${query.toString()}`,
+        WabaPhoneNumbersSchema,
+        { method: 'GET', accessToken: input.accessToken },
+        signal,
+      );
+      if (numbers.data.some((n) => n.id === input.phoneNumberId)) return;
+      after = numbers.paging?.next === undefined ? undefined : numbers.paging.cursors?.after;
+      if (after === undefined) break;
+    }
+    throw new MetaProviderError(
+      'invalid_request',
+      'The phone number does not belong to this WhatsApp Business Account',
+    );
+  }
+
+  async verifyInstagramAccount(
+    input: VerifyInstagramAccountInput,
+    signal: AbortSignal,
+  ): Promise<void> {
+    // `/me` is the Page the token was issued for, so it cannot name someone else's.
+    const page = await this.graph(
+      'instagram ownership check',
+      '/me?fields=id,instagram_business_account',
+      TokenPageSchema,
+      { method: 'GET', accessToken: input.accessToken },
+      signal,
+    );
+    if (
+      page.instagram_business_account?.id !== input.igAccountId ||
+      (input.pageId !== undefined && page.id !== input.pageId)
+    ) {
+      throw new MetaProviderError(
+        'invalid_request',
+        'The access token does not belong to this Instagram account',
+      );
+    }
   }
 
   async subscribeWabaWebhooks(

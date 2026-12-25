@@ -18,11 +18,20 @@ export interface RateLimitRule {
 }
 
 export interface RateLimitConfig {
-  /** POST /auth/login + /auth/register, per client IP. */
-  auth: RateLimitRule;
+  /** POST /auth/login, per client IP (bounds password spraying and scrypt load). */
+  loginIp: RateLimitRule;
+  /**
+   * POST /auth/login, per client IP + normalized email (SHA-256). There is no
+   * per-email bucket: anyone could use it to lock a known address out.
+   */
+  loginIpEmail: RateLimitRule;
+  /** POST /auth/register, per client IP. */
+  register: RateLimitRule;
   /** POST /auth/forgot-password, per client IP. */
   forgotPasswordIp: RateLimitRule;
-  /** POST /auth/forgot-password, per normalized email (keyed by its SHA-256). */
+  /** POST /auth/forgot-password, per client IP + normalized email (SHA-256). */
+  forgotPasswordIpEmail: RateLimitRule;
+  /** POST /auth/forgot-password, per normalized email across all IPs (mail bombing). */
   forgotPasswordEmail: RateLimitRule;
   /** POST /auth/reset-password, per client IP. */
   resetPassword: RateLimitRule;
@@ -47,10 +56,13 @@ export interface RateLimitConfig {
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
-  auth: { limit: 10, windowSec: 15 * 60 },
-  forgotPasswordIp: { limit: 5, windowSec: 15 * 60 },
-  forgotPasswordEmail: { limit: 3, windowSec: 60 * 60 },
-  resetPassword: { limit: 10, windowSec: 15 * 60 },
+  loginIp: { limit: 50, windowSec: 15 * 60 },
+  loginIpEmail: { limit: 10, windowSec: 15 * 60 },
+  register: { limit: 20, windowSec: 15 * 60 },
+  forgotPasswordIp: { limit: 20, windowSec: 15 * 60 },
+  forgotPasswordIpEmail: { limit: 3, windowSec: 60 * 60 },
+  forgotPasswordEmail: { limit: 10, windowSec: 60 * 60 },
+  resetPassword: { limit: 30, windowSec: 15 * 60 },
   sandboxMessages: { limit: 30, windowSec: 5 * 60 },
   knowledgeSearch: { limit: 60, windowSec: 5 * 60 },
   knowledgeUrlImport: { limit: 10, windowSec: 10 * 60 },

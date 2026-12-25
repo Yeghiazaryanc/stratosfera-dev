@@ -1,5 +1,11 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { isUniqueViolation, prisma, withTenantContext, withUserContext } from '@stratosfera/db';
+import { createHmac, hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import {
+  type Prisma,
+  isUniqueViolation,
+  prisma,
+  withTenantContext,
+  withUserContext,
+} from '@stratosfera/db';
 import {
   AppError,
   TRIAL_PLAN_TIER,
@@ -9,7 +15,6 @@ import {
   type RegisterRequest,
 } from '@stratosfera/shared';
 import { DUMMY_PASSWORD_HASH, hashPassword, verifyPassword } from '@stratosfera/shared/server';
-import { z } from 'zod';
 import type { Logger } from '../../lib/logger';
 import { writeAudit } from '../shared/audit';
 import { defaultAiConfigData, toWorkspaceDto } from '../shared/dto';
@@ -20,6 +25,7 @@ import {
   refreshTokenExpiry,
   signAccessToken,
 } from './tokens';
+import { lockUserSessions } from './user-lock';
 import { ensureDefaultResource } from '../bookings/resources.service';
 
 export interface RequestMeta {
@@ -34,7 +40,15 @@ export interface IssuedSession {
 }
 
 export type RefreshOutcome =
-  { kind: 'rotated'; session: IssuedSession } | { kind: 'invalid' } | { kind: 'reuse_detected' };
+  | { kind: 'rotated'; session: IssuedSession }
+  | { kind: 'invalid' }
+  | { kind: 'reuse_detected' }
+  | { kind: 'throttled' };
+
+/** How long a just-rotated refresh token is still accepted. */
+export const REFRESH_GRACE_SECONDS = 10;
+/** Extra rotations per family inside that window (each one adds a row). */
+export const REFRESH_GRACE_MAX_ROTATIONS = 5;
 
 export interface AuthServiceDeps {
   accessSecret: Uint8Array;
@@ -65,77 +79,67 @@ function slugSuffix(): string {
     .slice(-6);
 }
 
-const LockedRefreshRowSchema = z.object({
-  id: z.string(),
-  userId: z.string(),
-  familyId: z.string(),
-  expiresAt: z.date(),
-  revokedAt: z.date().nullable(),
-});
-
-/** Thrown inside the rotation transaction to roll it back when a race is lost. */
-class RotationRaceError extends Error {
-  readonly familyId: string;
-  readonly userId: string;
-
-  constructor(familyId: string, userId: string) {
-    super('Refresh token was rotated concurrently');
-    this.name = 'RotationRaceError';
-    this.familyId = familyId;
-    this.userId = userId;
-  }
-}
-
 export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps) {
+  const accountRefKey = Buffer.from(
+    hkdfSync('sha256', accessSecret, Buffer.alloc(0), 'stratosfera-login-account-ref-v1', 32),
+  );
+
+  function accountRef(email: string): string {
+    return createHmac('sha256', accountRefKey).update(email).digest('hex').slice(0, 16);
+  }
+
+  /**
+   * Starts a new token family. `verifiedPasswordHash` is the hash the caller has
+   * just checked: if a password reset committed since then, no session is issued.
+   */
   async function issueSession(
     ctx: AuthContext,
-    familyId: string,
+    verifiedPasswordHash: string,
     meta: RequestMeta,
   ): Promise<IssuedSession> {
-    const issuedAt = now();
     const refreshToken = generateRefreshToken();
     // refresh_tokens is a global (non-tenant) table: no RLS context needed.
-    await prisma.refreshToken.create({
-      data: {
-        userId: ctx.userId,
-        tokenHash: hashRefreshToken(refreshToken),
-        familyId,
-        expiresAt: refreshTokenExpiry(issuedAt),
-        userAgent: meta.userAgent,
-        ipAddress: meta.ipAddress,
-      },
+    const issuedAt = await prisma.$transaction(async (tx) => {
+      const user = await lockUserSessions(tx, ctx.userId);
+      if (user?.isActive !== true || user.passwordHash !== verifiedPasswordHash) {
+        throw new AppError('AUTH_INVALID_CREDENTIALS', INVALID_CREDENTIALS);
+      }
+      const current = now();
+      await tx.refreshToken.create({
+        data: {
+          userId: ctx.userId,
+          tokenHash: hashRefreshToken(refreshToken),
+          familyId: randomUUID(),
+          expiresAt: refreshTokenExpiry(current),
+          userAgent: meta.userAgent,
+          ipAddress: meta.ipAddress,
+        },
+      });
+      return current;
     });
     const accessToken = await signAccessToken(ctx, accessSecret, issuedAt);
     return { accessToken, refreshToken };
   }
 
-  async function revokeFamily(familyId: string): Promise<number> {
-    const result = await prisma.refreshToken.updateMany({
-      where: { familyId, revokedAt: null },
+  /** The caller holds the user lock (`lockUserSessions`). */
+  async function revokeFamily(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    familyId: string,
+  ): Promise<number> {
+    const result = await tx.refreshToken.updateMany({
+      // `userId` lets every family query use the (user_id, family_id) index.
+      where: { userId, familyId, revokedAt: null },
       data: { revokedAt: now() },
     });
     return result.count;
   }
 
-  /** Reuse (or a lost rotation race): kill the whole family and log a security event. */
-  async function handleReuse(
-    userId: string,
-    familyId: string,
-    meta: RequestMeta,
-  ): Promise<RefreshOutcome> {
-    const revokedCount = await revokeFamily(familyId);
-    logger.warn(
-      {
-        event: 'security.refresh_token_reuse',
-        userId,
-        familyId,
-        revokedCount,
-        correlationId: meta.correlationId,
-        ipAddress: meta.ipAddress,
-      },
-      'refresh token reuse detected; token family revoked',
-    );
-    return { kind: 'reuse_detected' };
+  async function revokeFamilyLocked(userId: string, familyId: string): Promise<void> {
+    await prisma.$transaction(async (tx) => {
+      await lockUserSessions(tx, userId);
+      await revokeFamily(tx, userId, familyId);
+    });
   }
 
   /** Oldest membership wins until workspace switching exists. */
@@ -238,7 +242,7 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
           }
           throw err;
         }
-        const session = await issueSession(ctx, randomUUID(), meta);
+        const session = await issueSession(ctx, passwordHash, meta);
         return { session, me: await loadMe(ctx) };
       }
       throw new AppError('CONFLICT', 'Could not allocate a workspace address, please retry');
@@ -257,92 +261,169 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
         input.password,
         user?.passwordHash ?? DUMMY_PASSWORD_HASH,
       );
-      if (user === null || !passwordOk || !user.isActive) {
+      const ctx =
+        user !== null && passwordOk && user.isActive ? await resolveMembership(user.id) : null;
+      if (user === null || ctx === null) {
+        logger.warn(
+          {
+            event: 'security.login_failed',
+            // Keyed hash: groups attempts on one account without revealing the address.
+            accountRef: accountRef(input.email),
+            correlationId: meta.correlationId,
+            ipAddress: meta.ipAddress,
+          },
+          'login failed',
+        );
         throw new AppError('AUTH_INVALID_CREDENTIALS', INVALID_CREDENTIALS);
       }
-      const ctx = await resolveMembership(user.id);
-      if (ctx === null) {
-        throw new AppError('AUTH_INVALID_CREDENTIALS', INVALID_CREDENTIALS);
-      }
-      const session = await issueSession(ctx, randomUUID(), meta);
+      const session = await issueSession(ctx, user.passwordHash, meta);
       return { session, me: await loadMe(ctx) };
     },
 
     /**
-     * Rotation with reuse detection. The presented token's row is locked with
-     * SELECT ... FOR UPDATE, so concurrent refreshes of the same token are
-     * serialized: exactly one rotates, every other one observes `revoked_at`
-     * and is treated as reuse (which revokes the whole family).
+     * Rotation with reuse detection. All refreshes of one user are serialized,
+     * and a family never has more than one live token.
+     *
+     * Replaying a token revokes the family, except shortly after it was rotated
+     * (two tabs, or a response lost on the way): then the family's live token is
+     * rotated instead. If a thief does that, the victim's own token is replaced,
+     * so the victim's next refresh still exposes the theft.
      */
     async refresh(rawToken: string, meta: RequestMeta): Promise<RefreshOutcome> {
       const tokenHash = hashRefreshToken(rawToken);
-      const current = now();
+      const owner = await prisma.refreshToken.findUnique({
+        where: { tokenHash },
+        select: { userId: true },
+      });
+      if (owner === null) return { kind: 'invalid' };
+      const { userId } = owner;
 
       type TxResult =
         | { kind: 'invalid' }
-        | { kind: 'reuse'; userId: string; familyId: string }
-        | { kind: 'rotated'; userId: string; familyId: string; nextToken: string };
+        | { kind: 'throttled'; familyId: string }
+        | { kind: 'reuse'; familyId: string; revokedCount: number }
+        | {
+            kind: 'rotated';
+            familyId: string;
+            nextToken: string;
+            rotatedAt: Date;
+            grace: boolean;
+          };
 
-      let txResult: TxResult;
-      try {
-        txResult = await prisma.$transaction(async (tx): Promise<TxResult> => {
-          const rows = await tx.$queryRaw<unknown[]>`
-            SELECT id, user_id AS "userId", family_id AS "familyId",
-                   expires_at AS "expiresAt", revoked_at AS "revokedAt"
-            FROM refresh_tokens
-            WHERE token_hash = ${tokenHash}
-            FOR UPDATE`;
-          const row = LockedRefreshRowSchema.array().max(1).parse(rows)[0];
-          if (row === undefined) return { kind: 'invalid' };
-          if (row.revokedAt !== null) {
-            return { kind: 'reuse', userId: row.userId, familyId: row.familyId };
+      const txResult = await prisma.$transaction(async (tx): Promise<TxResult> => {
+        const user = await lockUserSessions(tx, userId);
+        // Read after the lock: a concurrent request may just have changed the token.
+        const presented = await tx.refreshToken.findUnique({
+          where: { tokenHash },
+          select: {
+            id: true,
+            familyId: true,
+            expiresAt: true,
+            revokedAt: true,
+            replacedByTokenId: true,
+          },
+        });
+        if (user === null || presented === null) return { kind: 'invalid' };
+        const { familyId } = presented;
+        // Taken after the lock too, so queued requests see times in lock order.
+        const current = now();
+        if (!user.isActive) {
+          await revokeFamily(tx, userId, familyId);
+          return { kind: 'invalid' };
+        }
+
+        let liveTokenId = presented.id;
+        const grace = presented.revokedAt !== null;
+        if (presented.revokedAt !== null) {
+          const graceStart = new Date(current.getTime() - REFRESH_GRACE_SECONDS * 1000);
+          // Only a ROTATED token gets grace; logout and password reset set no successor.
+          if (presented.replacedByTokenId === null || presented.revokedAt < graceStart) {
+            const revokedCount = await revokeFamily(tx, userId, familyId);
+            return { kind: 'reuse', familyId, revokedCount };
           }
-          if (row.expiresAt.getTime() <= current.getTime()) return { kind: 'invalid' };
-
-          const nextToken = generateRefreshToken();
-          const replacement = await tx.refreshToken.create({
-            data: {
-              userId: row.userId,
-              tokenHash: hashRefreshToken(nextToken),
-              familyId: row.familyId,
-              expiresAt: refreshTokenExpiry(current),
-              userAgent: meta.userAgent,
-              ipAddress: meta.ipAddress,
-            },
+          const live = await tx.refreshToken.findFirst({
+            where: { userId, familyId, revokedAt: null, expiresAt: { gt: current } },
             select: { id: true },
           });
-          // Defence in depth: conditional update must hit exactly the locked row.
-          const revoked = await tx.refreshToken.updateMany({
-            where: { id: row.id, revokedAt: null },
-            data: { revokedAt: current, replacedByTokenId: replacement.id },
+          if (live === null) return { kind: 'invalid' };
+          const recentRotations = await tx.refreshToken.count({
+            where: {
+              userId,
+              familyId,
+              replacedByTokenId: { not: null },
+              revokedAt: { gte: graceStart },
+            },
           });
-          if (revoked.count !== 1) throw new RotationRaceError(row.familyId, row.userId);
+          // The first rotation in the window is the regular one.
+          if (recentRotations > REFRESH_GRACE_MAX_ROTATIONS) return { kind: 'throttled', familyId };
+          liveTokenId = live.id;
+        } else if (presented.expiresAt <= current) {
+          return { kind: 'invalid' };
+        }
 
-          return { kind: 'rotated', userId: row.userId, familyId: row.familyId, nextToken };
+        const nextToken = generateRefreshToken();
+        const replacement = await tx.refreshToken.create({
+          data: {
+            userId,
+            tokenHash: hashRefreshToken(nextToken),
+            familyId,
+            expiresAt: refreshTokenExpiry(current),
+            userAgent: meta.userAgent,
+            ipAddress: meta.ipAddress,
+          },
+          select: { id: true },
         });
-      } catch (err: unknown) {
-        if (!(err instanceof RotationRaceError)) throw err;
-        // The transaction rolled back; revoke outside it so the revocation sticks.
-        return handleReuse(err.userId, err.familyId, meta);
-      }
-
-      if (txResult.kind === 'reuse') {
-        return handleReuse(txResult.userId, txResult.familyId, meta);
-      }
-      if (txResult.kind === 'invalid') return { kind: 'invalid' };
-
-      const user = await prisma.user.findUnique({
-        where: { id: txResult.userId },
-        select: { isActive: true },
+        const rotated = await tx.refreshToken.updateMany({
+          where: { id: liveTokenId, revokedAt: null },
+          data: { revokedAt: current, replacedByTokenId: replacement.id },
+        });
+        // Unreachable while every writer holds the user lock; rolls back if one does not.
+        if (rotated.count !== 1) throw new Error('Refresh token changed under the user lock');
+        return { kind: 'rotated', familyId, nextToken, rotatedAt: current, grace };
       });
-      // Role/tenant are re-read from the DB on every rotation (never trusted from the old JWT).
-      const ctx = user?.isActive === true ? await resolveMembership(txResult.userId) : null;
-      if (ctx === null) {
-        await revokeFamily(txResult.familyId);
-        return { kind: 'invalid' };
+
+      const logContext = { userId, correlationId: meta.correlationId, ipAddress: meta.ipAddress };
+      switch (txResult.kind) {
+        case 'invalid':
+          return { kind: 'invalid' };
+        case 'throttled':
+          logger.warn(
+            {
+              event: 'security.refresh_grace_exhausted',
+              familyId: txResult.familyId,
+              ...logContext,
+            },
+            'too many refreshes with rotated tokens; session kept',
+          );
+          return { kind: 'throttled' };
+        case 'reuse':
+          logger.warn(
+            {
+              event: 'security.refresh_token_reuse',
+              familyId: txResult.familyId,
+              revokedCount: txResult.revokedCount,
+              ...logContext,
+            },
+            'refresh token reuse detected; token family revoked',
+          );
+          return { kind: 'reuse_detected' };
+        case 'rotated': {
+          if (txResult.grace) {
+            logger.info(
+              { event: 'auth.refresh_grace_used', familyId: txResult.familyId, ...logContext },
+              'just-rotated refresh token accepted within the grace window',
+            );
+          }
+          // Role/tenant are re-read from the DB on every rotation (never trusted from the old JWT).
+          const ctx = await resolveMembership(userId);
+          if (ctx === null) {
+            await revokeFamilyLocked(userId, txResult.familyId);
+            return { kind: 'invalid' };
+          }
+          const accessToken = await signAccessToken(ctx, accessSecret, txResult.rotatedAt);
+          return { kind: 'rotated', session: { accessToken, refreshToken: txResult.nextToken } };
+        }
       }
-      const accessToken = await signAccessToken(ctx, accessSecret, current);
-      return { kind: 'rotated', session: { accessToken, refreshToken: txResult.nextToken } };
     },
 
     /** Revokes the presented token's whole family. Idempotent. */
@@ -350,9 +431,9 @@ export function createAuthService({ accessSecret, now, logger }: AuthServiceDeps
       if (rawToken === undefined) return;
       const row = await prisma.refreshToken.findUnique({
         where: { tokenHash: hashRefreshToken(rawToken) },
-        select: { familyId: true },
+        select: { userId: true, familyId: true },
       });
-      if (row !== null) await revokeFamily(row.familyId);
+      if (row !== null) await revokeFamilyLocked(row.userId, row.familyId);
     },
 
     me: loadMe,

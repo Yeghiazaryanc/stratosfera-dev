@@ -111,7 +111,11 @@ What the stack provides:
   - the password is kept in a private config file, never in argv; the healthcheck authenticates via `REDISCLI_AUTH`
   - attached only to the `internal: true` backend network
 - **Graceful shutdown:** `stop_grace_period: 30s` matches the 30 s drain in the API (SSE `closeAll` → `server.close`) and the worker (BullMQ `close`).
-- **`TRUST_PROXY=1`:** exactly one proxy hop (Caddy), so `req.ip` and the per-IP rate limits see the real client. Raise it only if you add another trusted hop (e.g. Cloudflare proxy → `2`).
+- **`TRUST_PROXY=1`:** exactly one proxy hop (Caddy), so `req.ip` is whoever connected to Caddy. Caddy discards an `X-Forwarded-For` sent by the client. Raise the value only if you add another trusted hop (e.g. Cloudflare proxy → `2`).
+- **Client IP for the login limits:** browser requests reach Caddy from Vercel, so `req.ip` is a Vercel address there. The web app therefore sends the visitor's IP in `x-stratosfera-client-ip`, signed with `EDGE_PROXY_SECRET`. Without a valid signature the API falls back to `req.ip`, so a direct caller is limited by its own address and cannot claim another.
+  - `EDGE_PROXY_SECRET` is required in production (32+ characters, `openssl rand -hex 32`) and must be **the same value on the VPS and in Vercel**. If the values differ, all visitors share a few Vercel addresses and hit the login limit together; the API logs `security.client_ip_signature_invalid`.
+  - The two clocks may differ by at most 2 minutes. Keep NTP on (Ubuntu's default).
+  - Direct IPv6 connections may appear as the Docker bridge address, depending on the Docker network setup. This affects only direct callers, not visitors of the web app.
 
 Logs: `$COMPOSE logs -f api worker` (Pino JSON with `correlationId`, PII redacted). Docker rotates them (`10m × 5`).
 
@@ -121,7 +125,10 @@ Logs: `$COMPOSE logs -f api worker` (Pino JSON with `correlationId`, PII redacte
 2. **Settings → Functions → Region: `iad1` (Washington, D.C., USA East)**.
 3. Environment (Production):
    - `API_INTERNAL_URL=https://api.stratosfera.io`, the target of the `/api/v1/*` rewrite. Cookies stay first-party on `stratosfera.io`.
+   - `EDGE_PROXY_SECRET`, the same value as on the VPS (§4). Mark it **Sensitive**. Production builds fail without it.
+   - Keep **Automatically expose System Environment Variables** on. The app signs visitor IPs only when `VERCEL=1`, and the build check needs `VERCEL_ENV`. If they are missing, nothing is signed and there is no error.
 4. Domains: `stratosfera.io` (+ `www` → redirect). The API's `WEB_ORIGIN` must equal this exact origin.
+5. **Google Calendar:** set `GOOGLE_REDIRECT_URI=https://stratosfera.io/api/v1/integrations/google/callback` on the VPS and add the same URI in Google Cloud → Credentials → OAuth client. It must be on the **web** origin, not `api.stratosfera.io`: the callback checks a cookie that the browser only sends there. In production the API refuses to start if its origin differs from `WEB_ORIGIN`.
 
 ## 6. Resend (transactional email)
 
@@ -138,6 +145,7 @@ Logs: `$COMPOSE logs -f api worker` (Pino JSON with `correlationId`, PII redacte
 - **Verify token:** the value of `META_WEBHOOK_VERIFY_TOKEN`.
 - **Fields:** WhatsApp `messages`, `smb_message_echoes` (Coexistence); Instagram `messages`, `messaging_postbacks`.
 - Signatures (`X-Hub-Signature-256`) are verified with `META_APP_SECRET` over the raw bytes. A wrong secret means every delivery gets `401`, which is visible in Meta's webhook log.
+- **One account, one workspace.** Connecting a number or Instagram account first asks Meta whether the supplied token really manages it. Only then does the workspace claim it. Disconnecting, or switching to another account, releases the claim so that another workspace can connect it. In the database a released row has `external_account_id = 'released:<row id>'`.
 - Create and approve the Utility templates `META_REMINDER_TEMPLATE_NAME` and `META_REVIEW_TEMPLATE_NAME` (en_US, ru, hy) before you enable reminders.
 
 ## 8. Paddle Billing v2
@@ -206,6 +214,33 @@ During `up -d api` Caddy keeps the connection open and retries for a few seconds
          ai_lease_token = NULL, ai_lease_expires_at = NULL
    WHERE ai_pending_generation IS NOT NULL OR ai_lease_token IS NOT NULL;
   ```
+
+**First release with the signed client IP** (no migration):
+
+1. Set `EDGE_PROXY_SECRET` on the VPS and in Vercel, and check `GOOGLE_REDIRECT_URI` (§5).
+2. If the database already has workspaces, release the claims that earlier disconnects left behind. Run once as `stratosfera_migrator`:
+
+   ```sql
+   UPDATE channel_connections
+      SET external_account_id = 'released:' || id, encrypted_credentials = NULL, updated_at = now()
+    WHERE type IN ('WHATSAPP', 'INSTAGRAM') AND status = 'DISCONNECTED'
+      AND external_account_id NOT LIKE 'released:%';
+   ```
+
+   Accounts connected manually before this release were never checked for ownership. Review them, and disconnect any that do not belong to the workspace.
+3. Deploy the API, then the web app. In between, all visitors share the per-IP login limit of the Vercel addresses, so keep the gap short.
+4. Check that it works: fail one login at `https://stratosfera.io/login`, then find `security.login_failed` in the API log. `ipAddress` must be your own public IP, not a Vercel address. Repeat with `curl -X POST https://stratosfera.io/api/v1/AUTH/login -H 'content-type: application/json' -d '{"email":"probe@example.com","password":"wrong-pass-1"}'`: the uppercase path must log the same IP.
+5. Calendar connections started before the API deploy fail once with an error. Pressing Connect again works.
+6. Rolling back either side is safe. Released channel claims stay released.
+
+**Security log events** (`event` field, no email addresses or tokens):
+
+| `event` | Meaning |
+|---|---|
+| `security.login_failed` | Failed login. `accountRef` is a keyed hash: many IPs with one `accountRef` point to distributed password guessing |
+| `security.refresh_token_reuse` | An old refresh token was replayed; that session was revoked. Possible token theft |
+| `security.refresh_grace_exhausted` | More than 5 extra refreshes of one session within 10 s; the session was kept |
+| `security.client_ip_signature_invalid` | Rejected client IP header. Occasional: someone probing. Constant: the two `EDGE_PROXY_SECRET` values or clocks differ |
 
 **Log alerts for AI replies** (IDs only, no customer data):
 

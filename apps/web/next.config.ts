@@ -8,16 +8,26 @@ const optionalNonEmpty = z
   .optional()
   .transform((v) => (v === undefined || v.trim() === '' ? undefined : v));
 
-const WebEnvSchema = z.object({
-  API_INTERNAL_URL: z.url().default('http://localhost:4000'),
-  NEXT_PUBLIC_API_URL: optionalNonEmpty.pipe(z.url().optional()),
-  NEXT_PUBLIC_SENTRY_DSN: optionalNonEmpty.pipe(z.url().optional()),
-});
+const WebEnvSchema = z
+  .object({
+    API_INTERNAL_URL: z.url().default('http://localhost:4000'),
+    NEXT_PUBLIC_API_URL: optionalNonEmpty.pipe(z.url().optional()),
+    NEXT_PUBLIC_SENTRY_DSN: optionalNonEmpty.pipe(z.url().optional()),
+    VERCEL_ENV: optionalNonEmpty,
+    /** Signs the client IP for the API (`src/proxy.ts`); same value on both sides. */
+    EDGE_PROXY_SECRET: optionalNonEmpty.pipe(z.string().min(32).optional()),
+  })
+  .refine((e) => e.VERCEL_ENV !== 'production' || e.EDGE_PROXY_SECRET !== undefined, {
+    path: ['EDGE_PROXY_SECRET'],
+    error: 'Required for production deployments (same value as in the API)',
+  });
 
 const env = WebEnvSchema.parse({
   API_INTERNAL_URL: process.env.API_INTERNAL_URL,
   NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL,
   NEXT_PUBLIC_SENTRY_DSN: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  EDGE_PROXY_SECRET: process.env.EDGE_PROXY_SECRET,
 });
 const apiInternalUrl = env.API_INTERNAL_URL.replace(/\/+$/, '');
 const isDev = process.env.NODE_ENV !== 'production';

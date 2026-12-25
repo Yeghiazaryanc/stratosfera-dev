@@ -14,6 +14,7 @@ import { passwordResetEmail } from '../notifications/email-messages';
 import { EmailDeliveryError, type EmailProvider } from '../notifications/email-provider';
 import type { RequestMeta } from './auth.service';
 import { generateOpaqueToken, sha256Hex } from './tokens';
+import { lockUserSessions } from './user-lock';
 
 export interface PasswordResetServiceDeps {
   emailProvider: EmailProvider;
@@ -140,6 +141,8 @@ export function createPasswordResetService(deps: PasswordResetServiceDeps) {
         if (row === undefined) {
           throw new AppError('INVALID_OR_EXPIRED_TOKEN', INVALID_OR_EXPIRED_TOKEN_MESSAGE);
         }
+        // Waits for logins and refreshes in flight, so the revocation sees their tokens.
+        await lockUserSessions(tx, row.userId);
         await tx.user.update({ where: { id: row.userId }, data: { passwordHash } });
         const revoked = await tx.refreshToken.updateMany({
           where: { userId: row.userId, revokedAt: null },

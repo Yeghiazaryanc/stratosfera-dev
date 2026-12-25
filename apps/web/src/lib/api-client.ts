@@ -61,10 +61,13 @@ function networkError(): ApiError {
   });
 }
 
+const REFRESH_LOCK = 'stratosfera-session-refresh';
+export const REFRESH_TIMEOUT_MS = 15_000;
+
 /**
- * Resolves `true` when the session was rotated, `false` when the server
- * rejected the refresh (session truly expired). A network failure rejects with
- * NETWORK_ERROR instead, so callers never mistake "offline" for "logged out".
+ * Resolves `true` when the session was rotated, `false` only when the server
+ * answered 401 (session truly expired). Anything else (offline, timeout, 429,
+ * 5xx) rejects, so callers never mistake an outage for "logged out".
  */
 async function performRefresh(): Promise<boolean> {
   let res: Response;
@@ -73,16 +76,29 @@ async function performRefresh(): Promise<boolean> {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'x-correlation-id': crypto.randomUUID() },
+      // Created here, inside the cross-tab lock: a hung request must end and
+      // release the lock, or no tab could refresh again.
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
-  } catch (err: unknown) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+  } catch {
     throw networkError();
   }
-  return res.ok;
+  if (res.ok) return true;
+  if (res.status === 401) return false;
+  throw await toApiError(res);
+}
+
+/**
+ * One refresh at a time across all tabs, which share the refresh cookie. Where
+ * Web Locks are missing, the server's grace window covers parallel refreshes.
+ */
+async function performExclusiveRefresh(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('locks' in navigator)) return performRefresh();
+  return navigator.locks.request(REFRESH_LOCK, performRefresh);
 }
 
 function refreshSession(): Promise<boolean> {
-  refreshPromise ??= performRefresh().finally(() => {
+  refreshPromise ??= performExclusiveRefresh().finally(() => {
     refreshPromise = null;
   });
   return refreshPromise;

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isUniqueViolationOnModel, withTenantContext } from '@stratosfera/db';
+import { type Prisma, isUniqueViolationOnModel, withTenantContext } from '@stratosfera/db';
 import {
   AppError,
   type ChannelStatusItem,
@@ -85,6 +85,45 @@ function isConnectionConflict(err: unknown): boolean {
   return isUniqueViolationOnModel(err, 'ChannelConnection');
 }
 
+function claimedElsewhere(cause: unknown): AppError {
+  return new AppError('CONFLICT', 'This account is already connected to another workspace.', {
+    cause,
+  });
+}
+
+/** Prefix of `external_account_id` once a row gave up its account. Real Meta ids are numeric. */
+const RELEASED_PREFIX = 'released:';
+
+/**
+ * This tenant's rows of one channel type that still hold an account. Locks the
+ * tenant row first, so parallel connects and disconnects take turns, and reads
+ * the claims only afterwards: locking the claims themselves would miss a row
+ * inserted while waiting. `NO KEY UPDATE` does not block foreign-key checks.
+ */
+async function lockClaims(tx: Prisma.TransactionClient, tenantId: string, type: MetaChannelType) {
+  await tx.$queryRaw`SELECT id FROM tenants WHERE id = ${tenantId}::uuid FOR NO KEY UPDATE`;
+  return tx.channelConnection.findMany({
+    where: { tenantId, type, NOT: { externalAccountId: { startsWith: RELEASED_PREFIX } } },
+    select: { id: true, externalAccountId: true },
+  });
+}
+
+/**
+ * Disconnects a row and gives up its claim on the Meta account, so the account's
+ * owner can connect it to another workspace. The row stays, because
+ * conversations reference it.
+ */
+async function retireConnection(tx: Prisma.TransactionClient, id: string): Promise<void> {
+  await tx.channelConnection.update({
+    where: { id },
+    data: {
+      status: 'DISCONNECTED',
+      encryptedCredentials: null,
+      externalAccountId: `${RELEASED_PREFIX}${id}`,
+    },
+  });
+}
+
 export function createChannelsService(deps: ChannelsServiceDeps) {
   const { metaProvider, cipher, logger, now } = deps;
 
@@ -131,18 +170,132 @@ export function createChannelsService(deps: ChannelsServiceDeps) {
     return toStatusItem(type, rows.find((r) => r.status === 'CONNECTED') ?? rows[0] ?? null);
   }
 
+  async function ownsClaim(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    type: MetaChannelType,
+    accountId: string,
+  ): Promise<boolean> {
+    const row = await tx.channelConnection.findFirst({
+      where: { tenantId, type, externalAccountId: accountId },
+      select: { id: true },
+    });
+    return row !== null;
+  }
+
   /**
-   * Upsert keyed on the globally unique `(type, external_account_id)` inside
-   * the tenant's RLS context: a row this tenant owns (even DISCONNECTED) is
-   * reactivated; a row owned by another tenant is invisible, so the insert hits
-   * the unique constraint → 409.
+   * Claims the globally unique `(type, external_account_id)` before anything is
+   * subscribed at Meta. Returns the id of the placeholder row it created, or
+   * `null` when this tenant already holds the claim. Another tenant's row is
+   * invisible under RLS, so the insert hits the unique constraint → 409.
    */
-  async function saveConnection(
+  async function reserveAccount(
+    actor: Actor,
+    type: MetaChannelType,
+    accountId: string,
+  ): Promise<string | null> {
+    try {
+      return await withTenantContext(actor.tenantId, async (tx) => {
+        if (await ownsClaim(tx, actor.tenantId, type, accountId)) return null;
+        const row = await tx.channelConnection.create({
+          data: {
+            tenantId: actor.tenantId,
+            type,
+            externalAccountId: accountId,
+            status: 'DISCONNECTED',
+          },
+          select: { id: true },
+        });
+        return row.id;
+      });
+    } catch (err: unknown) {
+      if (!isConnectionConflict(err)) throw err;
+      // A parallel request of the SAME tenant (double click) is not a conflict.
+      const own = await withTenantContext(actor.tenantId, (tx) =>
+        ownsClaim(tx, actor.tenantId, type, accountId),
+      );
+      if (own) return null;
+      throw claimedElsewhere(err);
+    }
+  }
+
+  /** Drops an unused placeholder; a row a parallel request has connected is kept. */
+  async function releaseReservation(
+    actor: Actor,
+    type: MetaChannelType,
+    reservationId: string,
+    correlationId: string,
+  ): Promise<void> {
+    try {
+      await withTenantContext(actor.tenantId, async (tx) => {
+        // Same lock as connect and disconnect: never delete a row they are about to
+        // update. A row they already released is no longer a claim and stays.
+        const claims = await lockClaims(tx, actor.tenantId, type);
+        if (!claims.some((claim) => claim.id === reservationId)) return;
+        await tx.channelConnection.deleteMany({
+          where: {
+            id: reservationId,
+            tenantId: actor.tenantId,
+            status: 'DISCONNECTED',
+            encryptedCredentials: null,
+          },
+        });
+      });
+    } catch (err: unknown) {
+      // The connect error matters more to the caller; the tenant can simply retry.
+      logger.error(
+        { err, tenantId: actor.tenantId, reservationId, correlationId },
+        'channel reservation was not released',
+      );
+    }
+  }
+
+  /** Reserve → subscribe webhooks → connect. The caller has verified ownership. */
+  async function connectAccount(
     actor: Actor,
     type: MetaChannelType,
     account: ResolvedMetaAccount,
     correlationId: string,
   ): Promise<ChannelStatusItem> {
+    const reservationId = await reserveAccount(actor, type, account.accountId);
+    try {
+      if (account.wabaId !== null) {
+        const { wabaId, accessToken } = account;
+        await callMeta(
+          () =>
+            metaProvider.subscribeWabaWebhooks(
+              { wabaId, accessToken },
+              AbortSignal.timeout(META_HTTP_TIMEOUT_MS),
+            ),
+          'webhook subscription',
+        );
+      }
+      await saveConnection(actor, type, account, reservationId === null, correlationId);
+    } catch (err: unknown) {
+      if (reservationId !== null) {
+        await releaseReservation(actor, type, reservationId, correlationId);
+      }
+      throw err;
+    }
+    logger.info(
+      { tenantId: actor.tenantId, channel: type, method: account.method, correlationId },
+      'channel connected',
+    );
+    await deps.publisher.publish(actor.tenantId, 'channels.updated', null);
+    return statusOf(actor.tenantId, type);
+  }
+
+  /**
+   * Turns the reserved row into the live connection and retires the tenant's
+   * previous account of this type, releasing its claim, in one transaction.
+   */
+  async function saveConnection(
+    actor: Actor,
+    type: MetaChannelType,
+    account: ResolvedMetaAccount,
+    reconnected: boolean,
+    correlationId: string,
+  ): Promise<void> {
     const encrypted = encryptMetaCredentials(cipher, {
       accessToken: account.accessToken,
       expiresAt: account.expiresAt?.toISOString() ?? null,
@@ -154,15 +307,13 @@ export function createChannelsService(deps: ChannelsServiceDeps) {
     };
     try {
       await withTenantContext(actor.tenantId, async (tx) => {
-        // One active account per channel type: retire the previous one.
-        await tx.channelConnection.updateMany({
-          where: { type, status: 'CONNECTED', externalAccountId: { not: account.accountId } },
-          data: { status: 'DISCONNECTED', encryptedCredentials: null },
-        });
-        const existing = await tx.channelConnection.findFirst({
-          where: { type, externalAccountId: account.accountId },
-          select: { id: true },
-        });
+        // One account per channel type: retire every other one, whatever its
+        // status, but never the target row (the fresh reservation or a reconnect).
+        const claims = await lockClaims(tx, actor.tenantId, type);
+        const targetId = claims.find((c) => c.externalAccountId === account.accountId)?.id;
+        for (const { id } of claims) {
+          if (id !== targetId) await retireConnection(tx, id);
+        }
         const data = {
           status: 'CONNECTED' as const,
           displayName: account.displayName,
@@ -170,22 +321,22 @@ export function createChannelsService(deps: ChannelsServiceDeps) {
           metadata,
           lastSyncedAt: now(),
         };
-        const row =
-          existing === null
-            ? await tx.channelConnection.create({
-                data: {
-                  tenantId: actor.tenantId,
-                  type,
-                  externalAccountId: account.accountId,
-                  ...data,
-                },
-                select: { id: true },
-              })
-            : await tx.channelConnection.update({
-                where: { id: existing.id },
-                data,
-                select: { id: true },
-              });
+        // Normally an update of the reserved row. It is created here only if a
+        // parallel request of this tenant removed the row in the meantime.
+        const row = await tx.channelConnection.upsert({
+          where: {
+            type_externalAccountId: { type, externalAccountId: account.accountId },
+            tenantId: actor.tenantId,
+          },
+          create: {
+            tenantId: actor.tenantId,
+            type,
+            externalAccountId: account.accountId,
+            ...data,
+          },
+          update: data,
+          select: { id: true },
+        });
         await writeAudit(tx, {
           tenantId: actor.tenantId,
           actorUserId: actor.userId,
@@ -196,25 +347,15 @@ export function createChannelsService(deps: ChannelsServiceDeps) {
             channel: type,
             method: account.method,
             coexistence: account.coexistence,
-            reconnected: existing !== null,
+            reconnected,
           },
           correlationId,
         });
       });
     } catch (err: unknown) {
-      if (isConnectionConflict(err)) {
-        throw new AppError('CONFLICT', 'This account is already connected to another workspace.', {
-          cause: err,
-        });
-      }
+      if (isConnectionConflict(err)) throw claimedElsewhere(err);
       throw err;
     }
-    logger.info(
-      { tenantId: actor.tenantId, channel: type, method: account.method, correlationId },
-      'channel connected',
-    );
-    await deps.publisher.publish(actor.tenantId, 'channels.updated', null);
-    return statusOf(actor.tenantId, type);
   }
 
   function requireMock(method: string): void {
@@ -318,18 +459,19 @@ export function createChannelsService(deps: ChannelsServiceDeps) {
           method: 'embedded_signup',
         };
       }
-      if (account.wabaId !== null) {
-        const { wabaId } = account;
+      const { wabaId, accountId: phoneNumberId, accessToken } = account;
+      if (body.method !== 'mock' && wabaId !== null) {
+        // The ids come from the browser in both real methods: prove them first.
         await callMeta(
           () =>
-            metaProvider.subscribeWabaWebhooks(
-              { wabaId, accessToken: account.accessToken },
+            metaProvider.verifyWhatsAppNumber(
+              { wabaId, phoneNumberId, accessToken },
               AbortSignal.timeout(META_HTTP_TIMEOUT_MS),
             ),
-          'webhook subscription',
+          'WhatsApp number',
         );
       }
-      return saveConnection(actor, 'WHATSAPP', account, correlationId);
+      return connectAccount(actor, 'WHATSAPP', account, correlationId);
     },
 
     async connectInstagram(
@@ -350,6 +492,18 @@ export function createChannelsService(deps: ChannelsServiceDeps) {
           method: 'mock',
         };
       } else if (body.method === 'manual') {
+        await callMeta(
+          () =>
+            metaProvider.verifyInstagramAccount(
+              {
+                igAccountId: body.igAccountId,
+                accessToken: body.accessToken,
+                ...(body.pageId !== undefined && { pageId: body.pageId }),
+              },
+              AbortSignal.timeout(META_HTTP_TIMEOUT_MS),
+            ),
+          'Instagram account',
+        );
         account = {
           accountId: body.igAccountId,
           accessToken: body.accessToken,
@@ -389,21 +543,17 @@ export function createChannelsService(deps: ChannelsServiceDeps) {
           method: 'oauth',
         };
       }
-      return saveConnection(actor, 'INSTAGRAM', account, correlationId);
+      return connectAccount(actor, 'INSTAGRAM', account, correlationId);
     },
 
     async disconnect(actor: Actor, type: MetaChannelType, correlationId: string): Promise<void> {
       await withTenantContext(actor.tenantId, async (tx) => {
-        const rows = await tx.channelConnection.findMany({
-          where: { type, status: { not: 'DISCONNECTED' } },
-          select: { id: true },
-        });
+        // Any row that still holds a claim, including ones disconnected before
+        // claims were released.
+        const rows = await lockClaims(tx, actor.tenantId, type);
         if (rows.length === 0) throw new AppError('NOT_FOUND', 'Channel is not connected');
-        await tx.channelConnection.updateMany({
-          where: { id: { in: rows.map((r) => r.id) } },
-          data: { status: 'DISCONNECTED', encryptedCredentials: null },
-        });
         for (const row of rows) {
+          await retireConnection(tx, row.id);
           await writeAudit(tx, {
             tenantId: actor.tenantId,
             actorUserId: actor.userId,

@@ -5,6 +5,7 @@ import {
   RedisUrlSchema,
   parseEnv,
 } from '@stratosfera/shared';
+import { EDGE_PROXY_SECRET_MIN_LENGTH } from '@stratosfera/shared/server';
 import { z } from 'zod';
 import { OAUTH_TOKEN_KEY_MIN_LENGTH } from '../lib/token-crypto';
 
@@ -284,12 +285,54 @@ function requireGoogleWhenSelected(
   }
 }
 
+/**
+ * The calendar OAuth callback checks a host-only cookie set on the web origin,
+ * so in production Google must redirect to exactly that origin.
+ */
+function requireGoogleRedirectOnWebOrigin(
+  env: { NODE_ENV: string; WEB_ORIGIN: string } & Parameters<typeof requireGoogleWhenSelected>[0],
+  ctx: z.RefinementCtx,
+): void {
+  if (env.NODE_ENV !== 'production' || env.GOOGLE_REDIRECT_URI === undefined) return;
+  if (env.CALENDAR_PROVIDER === 'mock') return;
+  if (new URL(env.GOOGLE_REDIRECT_URI).origin === new URL(env.WEB_ORIGIN).origin) return;
+  ctx.addIssue({
+    code: 'custom',
+    path: ['GOOGLE_REDIRECT_URI'],
+    message: 'Must have the same origin (scheme, host, port) as WEB_ORIGIN in production',
+  });
+}
+
+/** Without it every user behind the web tier would share one login rate limit. */
+function requireEdgeProxySecretInProduction(
+  env: { NODE_ENV: string; EDGE_PROXY_SECRET?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (env.NODE_ENV !== 'production' || env.EDGE_PROXY_SECRET !== undefined) return;
+  ctx.addIssue({
+    code: 'custom',
+    path: ['EDGE_PROXY_SECRET'],
+    message: 'Required in production (same value as in the web deployment)',
+  });
+}
+
 export const ApiEnvSchema = z
   .object({
     ...CommonEnvShape,
     PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
     TRUST_PROXY: TrustProxySchema,
+    /** Verifies the client IP signed by the web tier (`apps/web/src/proxy.ts`). */
+    EDGE_PROXY_SECRET: optionalNonEmpty.pipe(
+      z
+        .string()
+        .min(EDGE_PROXY_SECRET_MIN_LENGTH, {
+          error: `Must be at least ${String(EDGE_PROXY_SECRET_MIN_LENGTH)} characters`,
+        })
+        .optional(),
+    ),
   })
+  .superRefine(requireEdgeProxySecretInProduction)
+  .superRefine(requireGoogleRedirectOnWebOrigin)
   .superRefine(requireS3WhenBucketSet)
   .superRefine(requireProductionSecrets)
   .superRefine(requireMetaGraphSecrets)

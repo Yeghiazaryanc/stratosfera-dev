@@ -80,7 +80,12 @@ describe('loadApiEnv', () => {
 
 describe('production billing mode', () => {
   const base = { ...BASE_ENV, JWT_ACCESS_SECRET: 'y'.repeat(32) };
-  const prod = { ...base, NODE_ENV: 'production', OAUTH_TOKEN_ENCRYPTION_KEY: 'k'.repeat(64) };
+  const prod = {
+    ...base,
+    NODE_ENV: 'production',
+    OAUTH_TOKEN_ENCRYPTION_KEY: 'k'.repeat(64),
+    EDGE_PROXY_SECRET: 'e'.repeat(32),
+  };
   const paddle = {
     PADDLE_API_KEY: 'pdl_key',
     PADDLE_WEBHOOK_SECRET: 'pdl_whsec',
@@ -115,6 +120,49 @@ describe('production billing mode', () => {
       }
     });
   }
+
+  function invalidKeys(source: Record<string, string>): readonly string[] {
+    try {
+      loadApiEnv(source);
+    } catch (err: unknown) {
+      if (err instanceof EnvValidationError) return err.invalidKeys;
+      throw err;
+    }
+    return [];
+  }
+
+  it('api: requires EDGE_PROXY_SECRET (32+ characters) in production only', () => {
+    const live = { ...prod, ...paddle };
+    expect(invalidKeys(live)).toEqual([]);
+    expect(invalidKeys({ ...live, EDGE_PROXY_SECRET: '' })).toEqual(['EDGE_PROXY_SECRET']);
+    expect(invalidKeys({ ...live, EDGE_PROXY_SECRET: 'e'.repeat(31) })).toEqual([
+      'EDGE_PROXY_SECRET',
+    ]);
+    expect(invalidKeys(base)).toEqual([]);
+    // The worker never sees client addresses, so it does not need the secret.
+    expect(() => loadWorkerEnv({ ...live, EDGE_PROXY_SECRET: '' })).not.toThrow();
+  });
+
+  it('api: requires GOOGLE_REDIRECT_URI on the exact WEB_ORIGIN in production', () => {
+    const callback = '/api/v1/integrations/google/callback';
+    const google = {
+      ...paddle,
+      GOOGLE_CLIENT_ID: 'client-id',
+      GOOGLE_CLIENT_SECRET: 'client-secret',
+      WEB_ORIGIN: 'https://stratosfera.io',
+    };
+    const load = (env: Record<string, string>, redirectOrigin: string) =>
+      invalidKeys({ ...env, ...google, GOOGLE_REDIRECT_URI: `${redirectOrigin}${callback}` });
+    expect(load(prod, 'https://stratosfera.io')).toEqual([]);
+    for (const origin of [
+      'https://api.stratosfera.io',
+      'http://stratosfera.io',
+      'https://stratosfera.io:8443',
+    ]) {
+      expect(load(prod, origin)).toEqual(['GOOGLE_REDIRECT_URI']);
+    }
+    expect(load(base, 'http://localhost:4000')).toEqual([]);
+  });
 });
 
 describe('access tokens', () => {

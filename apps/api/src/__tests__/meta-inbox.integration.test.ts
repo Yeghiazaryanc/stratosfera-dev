@@ -255,8 +255,8 @@ describe('Channels', () => {
       .expect(403);
   });
 
-  it('reactivates the same tenant’s disconnected account and returns 409 for another tenant’s account', async () => {
-    // Tenant B connects a manual account, disconnects, reconnects → same row reactivated.
+  it('reconnects the same tenant’s disconnected account and returns 409 for another tenant’s account', async () => {
+    // Tenant B connects a manual account, disconnects (claim released), reconnects.
     const numericId = () =>
       String(Date.now()) + String(Math.floor(Math.random() * 1e6)).padStart(6, '0');
     const accountId = numericId();

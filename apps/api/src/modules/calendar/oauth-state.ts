@@ -45,6 +45,14 @@ export function createOAuthStateSigner(key: Buffer): OAuthStateSigner {
 export const OAuthStatePayloadSchema = z.object({
   tenantId: z.uuid(),
   userId: z.uuid(),
+  /**
+   * SHA-256 of the cookie of the browser that started the flow. Absent only in
+   * states saved by an older release, which the callback rejects.
+   */
+  browserHash: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 export type OAuthStatePayload = z.infer<typeof OAuthStatePayloadSchema>;
 

@@ -355,8 +355,11 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     secureCookies: false,
     rateLimiter: createMemoryRateLimiter(),
     rateLimits: {
-      auth: { limit: 1_000, windowSec: 900 },
+      loginIp: { limit: 1_000, windowSec: 900 },
+      loginIpEmail: { limit: 1_000, windowSec: 900 },
+      register: { limit: 1_000, windowSec: 900 },
       forgotPasswordIp: { limit: 1_000, windowSec: 900 },
+      forgotPasswordIpEmail: { limit: 1_000, windowSec: 3600 },
       forgotPasswordEmail: { limit: 1_000, windowSec: 3600 },
       resetPassword: { limit: 1_000, windowSec: 900 },
       sandboxMessages: { limit: 1_000, windowSec: 300 },

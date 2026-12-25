@@ -5,6 +5,7 @@ import { serializeError } from './error-serializer';
 export const REDACT_PATHS = [
   'req.headers.authorization',
   'req.headers.cookie',
+  'req.headers["x-stratosfera-client-ip"]',
   'res.headers["set-cookie"]',
   'req.body.password',
   '*.password',

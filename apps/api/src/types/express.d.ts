@@ -7,6 +7,8 @@ declare global {
       correlationId: string;
       /** Set by requireAuth after the access token is verified. */
       auth?: AuthContext;
+      /** Set by clientIpMiddleware (auth routes); `null` when unknown. */
+      clientIp?: string | null;
     }
   }
 }
