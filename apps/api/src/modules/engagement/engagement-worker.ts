@@ -27,10 +27,12 @@ type Tx = Prisma.TransactionClient;
 // ---------------------------------------------------------------------------
 
 export type FollowUpSkipReason =
-  'not_found' | 'disabled' | 'booked' | 'replied' | 'window_closed' | 'already_sent';
+  'not_found' | 'disabled' | 'human_mode' | 'booked' | 'replied' | 'window_closed' | 'already_sent';
 
 export interface FollowUpState {
   found: boolean;
+  /** A human handles the conversation (its cancelled job may still have fired). */
+  humanMode: boolean;
   enabled: boolean;
   /** A booking for this conversation / contact was created after the inquiry. */
   bookedSinceTrigger: boolean;
@@ -47,6 +49,7 @@ export function decideFollowUp(state: FollowUpState, nowMs: number): FollowUpDec
   if (!state.found) return { send: false, reason: 'not_found' };
   if (!state.enabled) return { send: false, reason: 'disabled' };
   if (state.alreadyClaimed) return { send: false, reason: 'already_sent' };
+  if (state.humanMode) return { send: false, reason: 'human_mode' };
   if (state.bookedSinceTrigger) return { send: false, reason: 'booked' };
   if (state.repliedSinceTrigger) return { send: false, reason: 'replied' };
   if (
@@ -164,6 +167,7 @@ async function claimFollowUp(
       where: { id: payload.conversationId },
       select: {
         contactId: true,
+        mode: true,
         isSandbox: true,
         contact: { select: { channelType: true, email: true } },
         tenant: { select: { name: true, defaultLanguage: true } },
@@ -204,6 +208,7 @@ async function claimFollowUp(
     const decision = decideFollowUp(
       {
         found: conversation !== null,
+        humanMode: conversation?.mode === 'HUMAN',
         enabled: config?.smartFollowUpEnabled ?? true,
         bookedSinceTrigger: booking !== null,
         repliedSinceTrigger: laterCustomer !== null,

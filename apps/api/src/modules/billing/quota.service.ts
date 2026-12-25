@@ -9,6 +9,7 @@ import {
   computeTrialEndsAt,
   usagePeriodKey,
 } from '@stratosfera/shared';
+import { z } from 'zod';
 import { startOfUtcMonth } from '../shared/usage';
 
 /**
@@ -22,10 +23,12 @@ import { startOfUtcMonth } from '../shared/usage';
 
 export type QuotaAlertLevel = '80' | '100';
 
-export interface MonthlyUsage {
-  aiReplies: number;
-  voiceReplies: number;
-}
+const MonthlyUsageRowSchema = z.object({
+  aiReplies: z.number().int().nonnegative(),
+  voiceReplies: z.number().int().nonnegative(),
+});
+
+export type MonthlyUsage = z.infer<typeof MonthlyUsageRowSchema>;
 
 export interface AiReplyAllowance {
   allowed: boolean;
@@ -130,15 +133,19 @@ export async function getMonthlyUsage(
   tenantId: string,
   now: Date,
 ): Promise<MonthlyUsage> {
-  const where = {
-    tenantId,
-    senderType: 'AI',
-    createdAt: { gte: startOfUtcMonth(now) },
-    conversation: { isSandbox: false },
-  } as const;
-  const aiReplies = await tx.message.count({ where });
-  const voiceReplies = await tx.message.count({ where: { ...where, isVoiceReply: true } });
-  return { aiReplies, voiceReplies };
+  // `sender_type = 'AI'` has to be a literal: Prisma binds enums as a runtime
+  // cast, which keeps Postgres from using messages_tenant_id_created_at_ai_idx.
+  // `created_at` is a UTC timestamp without time zone.
+  const rows = await tx.$queryRaw<unknown[]>`
+    SELECT COUNT(*)::int AS "aiReplies",
+           (COUNT(*) FILTER (WHERE m.is_voice_reply))::int AS "voiceReplies"
+      FROM messages m
+      JOIN conversations c ON c.id = m.conversation_id
+     WHERE m.tenant_id = ${tenantId}::uuid
+       AND m.sender_type = 'AI'
+       AND m.created_at >= (${startOfUtcMonth(now).toISOString()}::timestamptz AT TIME ZONE 'UTC')
+       AND NOT c.is_sandbox`;
+  return MonthlyUsageRowSchema.parse(rows[0]);
 }
 
 export async function checkAiReplyAllowance(

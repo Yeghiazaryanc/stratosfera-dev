@@ -92,3 +92,29 @@ export const DebounceJobPayloadSchema = z.object({
   correlationId: CorrelationIdSchema,
 });
 export type DebounceJobPayload = z.infer<typeof DebounceJobPayloadSchema>;
+
+/** BullMQ queue of the repeatable sweep that re-enqueues lost AI turns. */
+export const AI_TURN_SWEEP_QUEUE = 'ai-turn-sweep';
+export const AI_TURN_SWEEP_JOB = 'ai-turn-sweep-tick';
+export const AI_TURN_SWEEP_INTERVAL_MS = 30_000;
+
+export const AiTurnSweepPayloadSchema = z.object({ correlationId: CorrelationIdSchema });
+export type AiTurnSweepPayload = z.infer<typeof AiTurnSweepPayloadSchema>;
+
+/** What an AI turn did; `booking` and `escalation` replies survive a newer message. */
+export const AiTurnKindSchema = z.enum(['reply', 'booking', 'escalation']);
+export type AiTurnKind = z.infer<typeof AiTurnKindSchema>;
+
+/**
+ * Send intent of one AI turn. `SEND_ATTEMPTED` is stored before the Graph call;
+ * a retry that finds it cannot know the outcome and must not resend.
+ */
+export const AiTurnStatusSchema = z.enum([
+  'READY',
+  'SEND_ATTEMPTED',
+  'SENT',
+  'AMBIGUOUS',
+  'FAILED',
+  'CANCELLED',
+]);
+export type AiTurnStatus = z.infer<typeof AiTurnStatusSchema>;

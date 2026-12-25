@@ -57,7 +57,6 @@ import { createInboxRouter } from './modules/inbox/inbox.routes';
 import type { AiResumeScheduler } from './modules/inbox/ai-resume-queue';
 import { createInboxService } from './modules/inbox/inbox.service';
 import type { SseBroker } from './modules/inbox/sse-broker';
-import type { DebounceStore } from './modules/meta/debounce-store';
 import type { MetaInboundQueue } from './modules/meta/meta-inbound-queue';
 import type { MetaProvider } from './modules/meta/meta-provider';
 import type { MetaWebhookSecrets } from './modules/meta/meta-signature';
@@ -121,7 +120,6 @@ export interface AppDeps {
   /** Embedded Signup popup config (`null` → manual / mock connect only). */
   metaEmbeddedSignup: { appId: string; configId: string; graphApiVersion: string } | null;
   inboxPublisher: InboxEventPublisher;
-  debounceStore: DebounceStore;
   sseBroker: SseBroker;
   /** Paddle Billing v2 (or the signed mock) — see `createBillingRuntime`. */
   billing: BillingRuntime;
@@ -253,7 +251,6 @@ export function createApp(deps: AppDeps): Express {
     metaProvider: deps.metaProvider,
     cipher: deps.tokenCipher,
     storage: deps.objectStorage,
-    debounce: deps.debounceStore,
     engagement: deps.engagementScheduler,
     publisher: deps.inboxPublisher,
     ...(deps.aiResumeScheduler !== undefined && { aiResume: deps.aiResumeScheduler }),

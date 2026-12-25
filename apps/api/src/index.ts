@@ -33,7 +33,6 @@ import { createOutboundWebhookScheduler } from './modules/webhooks/outbound-webh
 import { createAiResumeScheduler } from './modules/inbox/ai-resume-queue';
 import { createRedisInboxPublisher } from './modules/inbox/inbox-events';
 import { createRedisPubSubSubscriber, createSseBroker } from './modules/inbox/sse-broker';
-import { createRedisDebounceStore } from './modules/meta/debounce-store';
 import { createMetaInboundQueue } from './modules/meta/meta-inbound-queue';
 import { createPasswordResetQueue } from './modules/auth/password-reset-queue';
 import { resolveMetaWebhookSecrets } from './modules/meta/meta-signature';
@@ -159,7 +158,6 @@ const app = createApp({
         }
       : null,
   inboxPublisher: createRedisInboxPublisher(redis, logger),
-  debounceStore: createRedisDebounceStore(redis),
   sseBroker,
   billing: createBillingRuntime(env, logger),
   feedbackToEmail: env.FEEDBACK_TO_EMAIL ?? null,

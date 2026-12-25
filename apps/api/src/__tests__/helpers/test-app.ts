@@ -45,7 +45,6 @@ import {
 import type { MetaInboundJobPayload, PasswordResetJobPayload } from '@stratosfera/shared';
 import { createRecordingInboxPublisher } from '../../modules/inbox/inbox-events';
 import { type PubSubSubscriber, createSseBroker } from '../../modules/inbox/sse-broker';
-import { createMemoryDebounceStore } from '../../modules/meta/debounce-store';
 import type { MetaInboundQueue } from '../../modules/meta/meta-inbound-queue';
 import { MockMetaProvider } from '../../modules/meta/mock-meta-provider';
 import type { MetaWebhookSecrets } from '../../modules/meta/meta-signature';
@@ -390,7 +389,6 @@ export function buildTestApp(overrides: Partial<AppDeps> = {}): Express {
     metaInboundQueue: createRecordingMetaInboundQueue(),
     metaEmbeddedSignup: null,
     inboxPublisher: createRecordingInboxPublisher(),
-    debounceStore: createMemoryDebounceStore(),
     sseBroker: createSseBroker({
       subscriber: createFakePubSub(),
       logger: createLogger({ level: 'silent' }),

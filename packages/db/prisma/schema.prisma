@@ -178,6 +178,7 @@ model Tenant {
   webhookEvents      WebhookEvent[]
   auditLogs          AuditLog[]
   weeklyWinEmails    WeeklyWinEmail[]
+  aiReplyTurns       AiReplyTurn[]
   subscription       Subscription?
 
   @@map("tenants")
@@ -433,6 +434,16 @@ model Conversation {
   // Meta 24h customer-service window
   lastCustomerMessageAt DateTime?          @map("last_customer_message_at") @db.Timestamptz(3)
   lastMessageAt         DateTime           @default(now()) @map("last_message_at")
+  // AI turns (migration 0012; written only through `modules/meta/ai-turn-store.ts`).
+  // Counter starts at 1000: lower numbers belong to the former Redis-based turns.
+  aiGeneration          Int                @default(1000) @map("ai_generation")
+  aiAnsweredGeneration  Int                @default(1000) @map("ai_answered_generation")
+  // Partial index (ai_pending_due_at) WHERE ai_pending_generation IS NOT NULL in migration 0012
+  aiPendingGeneration   Int?               @map("ai_pending_generation")
+  aiPendingDueAt        DateTime?          @map("ai_pending_due_at") @db.Timestamptz(3)
+  aiPendingSweeps       Int                @default(0) @map("ai_pending_sweeps")
+  aiLeaseToken          String?            @map("ai_lease_token") @db.Uuid
+  aiLeaseExpiresAt      DateTime?          @map("ai_lease_expires_at") @db.Timestamptz(3)
   createdAt             DateTime           @default(now()) @map("created_at")
   updatedAt             DateTime           @updatedAt @map("updated_at")
 
@@ -443,6 +454,7 @@ model Conversation {
   messages          Message[]
   bookings          Booking[]
   aiUsageLogs       AiUsageLog[]
+  aiReplyTurns      AiReplyTurn[]
 
   // Cursor pagination for Inbox (excluding sandbox)
   @@index([tenantId, isSandbox, status, lastMessageAt(sort: Desc), id(sort: Desc)])
@@ -472,11 +484,17 @@ model Message {
   deliveryStatus    DeliveryStatus     @default(RECEIVED) @map("delivery_status")
   isAfterHours      Boolean            @default(false) @map("is_after_hours")
   correlationId     String?            @map("correlation_id")
+  // AI turn this customer message belongs to (NULL: human-handled or rate limited)
+  aiGeneration      Int?               @map("ai_generation")
   createdAt         DateTime           @default(now()) @map("created_at")
 
-  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  senderUser   User?        @relation("MessageSenderUser", fields: [senderUserId], references: [id], onDelete: SetNull)
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  senderUser   User?         @relation("MessageSenderUser", fields: [senderUserId], references: [id], onDelete: SetNull)
+  aiReplyTurns AiReplyTurn[]
+
+  // Partial indexes in migration 0013: (tenant_id, created_at) WHERE sender_type = 'AI',
+  // (conversation_id, ai_generation) WHERE ai_generation IS NOT NULL
 
   // Atomic webhook deduplication (NULL externalMessageId allowed multiple times in Postgres)
   @@unique([tenantId, externalMessageId])
@@ -485,6 +503,31 @@ model Message {
   // After-hours analytics aggregation
   @@index([tenantId, isAfterHours, createdAt])
   @@map("messages")
+}
+
+/// One generated AI reply and its send intent (forced RLS, CHECKs in migration 0012).
+model AiReplyTurn {
+  conversationId     String    @map("conversation_id") @db.Uuid
+  generation         Int
+  tenantId           String    @map("tenant_id") @db.Uuid
+  messageId          String?   @map("message_id") @db.Uuid
+  // 'reply' | 'booking' | 'escalation'
+  kind               String    @default("reply")
+  // 'READY' | 'SEND_ATTEMPTED' | 'SENT' | 'AMBIGUOUS' | 'FAILED' | 'CANCELLED'
+  status             String    @default("READY")
+  sendAttemptedAt    DateTime? @map("send_attempted_at") @db.Timestamptz(3)
+  managerAlertSentAt DateTime? @map("manager_alert_sent_at") @db.Timestamptz(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  message      Message?     @relation(fields: [messageId], references: [id], onDelete: SetNull)
+
+  @@id([conversationId, generation])
+  @@index([tenantId])
+  @@index([messageId])
+  @@map("ai_reply_turns")
 }
 
 // ==========================================
@@ -607,6 +650,8 @@ model Booking {
   @@index([tenantId, status, startAt])
   @@index([tenantId, resourceId])
   @@index([tenantId, comboGroupId])
+  // Upcoming bookings of a chat contact
+  @@index([tenantId, contactId, endAt])
   @@map("bookings")
 }
 

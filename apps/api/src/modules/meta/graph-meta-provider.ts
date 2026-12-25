@@ -113,7 +113,24 @@ function mapGraphError(status: number, payload: unknown, op: string): MetaProvid
   if (metaCode === 131047) return new MetaProviderError('outside_window', message, options);
   if (status >= 400 && status < 500)
     return new MetaProviderError('invalid_request', message, options);
-  return new MetaProviderError('http', message, options);
+  // A bare 5xx may come from a gateway that had already forwarded the request.
+  return new MetaProviderError('http', message, { ...options, notAccepted: parsed.success });
+}
+
+/** Failures that happen before a connection exists, so nothing was sent. */
+const PRE_CONNECT_CODES: readonly unknown[] = [
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+];
+
+function isPreConnectFailure(err: unknown): boolean {
+  // undici wraps the socket error: `TypeError: fetch failed` with a `cause`.
+  const cause: unknown = err instanceof Error ? err.cause : undefined;
+  if (typeof cause !== 'object' || cause === null) return false;
+  if ('code' in cause && PRE_CONNECT_CODES.includes(cause.code)) return true;
+  return 'syscall' in cause && cause.syscall === 'connect';
 }
 
 function isTimeout(err: unknown, signal: AbortSignal): boolean {
@@ -194,7 +211,9 @@ export class GraphMetaProvider implements MetaProvider {
       // The cause is dropped on purpose: undici errors may embed the request URL.
       if (isTimeout(err, signal))
         throw new MetaProviderError('timeout', `Meta Graph ${op} timed out`);
-      throw new MetaProviderError('network', `Meta Graph ${op} network error`);
+      throw new MetaProviderError('network', `Meta Graph ${op} network error`, {
+        notAccepted: isPreConnectFailure(err),
+      });
     }
     let payload: unknown = null;
     if (res.body !== null) {

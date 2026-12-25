@@ -25,6 +25,7 @@ import { createEngagementWorker } from '../modules/engagement/engagement-worker'
 import { createAiResumeWorker } from '../modules/inbox/ai-resume-worker';
 import { createRecordingInboxPublisher } from '../modules/inbox/inbox-events';
 import { createKnowledgeIndexingWorker } from '../modules/knowledge/indexing-worker';
+import { createAiTurnSweepWorker } from '../modules/meta/ai-turn-sweeper';
 import { createDebouncedReplyWorker } from '../modules/meta/debounce-worker';
 import { createMetaInboundWorker } from '../modules/meta/meta-inbound-worker';
 import { createMetaOutbound } from '../modules/meta/meta-outbound';
@@ -228,6 +229,10 @@ describe('every production worker', () => {
       }),
       createMetaInboundWorker({ ...base, processor: { process: unused } }),
       createDebouncedReplyWorker({ ...base, processor: { process: unused } }),
+      createAiTurnSweepWorker({
+        ...base,
+        sweep: { aiReplies: { schedule: unused }, publisher, logger: silent },
+      }),
       createAiResumeWorker({ ...base, publisher }),
       createWeeklyWinWorker({
         ...base,
@@ -240,7 +245,7 @@ describe('every production worker', () => {
       }),
     ];
     try {
-      expect(new Set(consumers.map((c) => c.worker.name)).size).toBe(10);
+      expect(new Set(consumers.map((c) => c.worker.name)).size).toBe(11);
       for (const { worker } of consumers) {
         expect(worker.listenerCount('error')).toBeGreaterThan(0);
         expect(worker.listenerCount('failed')).toBe(0);

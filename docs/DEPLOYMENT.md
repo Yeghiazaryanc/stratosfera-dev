@@ -192,6 +192,29 @@ During `up -d api` Caddy keeps the connection open and retries for a few seconds
 2. **Data or schema damage:** in Neon, **restore** the branch to the point in time before the release (or promote the `pre-<release-tag>` branch), then roll back the code as in step 1. Paddle and Meta events received since then are re-delivered when you replay them from their dashboards.
 3. Never hand-edit `_prisma_migrations`. To revert a schema change, write a new forward migration.
 
+**First release with migration `0012_ai_turn_reliability`** (AI reply state moves from Redis to Postgres):
+
+- **Drain the old reply jobs first.** The new worker treats jobs created by the old one as superseded, so a customer whose message is waiting in the debounce window would get no AI reply (the message stays in the Inbox). Stop `api`, wait until `meta-inbound` and `ai-reply-debounce` have no delayed, waiting or active jobs (normally under a minute), stop `worker`, run the migration, then start the new `worker` and `api`. Meta redelivers the webhooks it could not deliver meanwhile.
+- **Migrating with both processes stopped also avoids lock conflicts.** `0012` locks `conversations` and `messages` and gives up after 5 s. If it does fail, nothing is applied, but Prisma refuses further migrations until you run `prisma migrate resolve --rolled-back 0012_ai_turn_reliability` as the migrator; then run the migration again.
+- **Rolling the code back works** with the new schema, but returning customers can again go unanswered after a quiet period, which is the bug this release fixes.
+- **Before rolling forward again**, clear the turns the old code has already handled, or the sweeper may answer them a second time. Run as `stratosfera_migrator`, with the worker stopped:
+
+  ```sql
+  UPDATE conversations
+     SET ai_answered_generation = ai_generation, ai_pending_generation = NULL,
+         ai_pending_due_at = NULL, ai_pending_sweeps = 0,
+         ai_lease_token = NULL, ai_lease_expires_at = NULL
+   WHERE ai_pending_generation IS NOT NULL OR ai_lease_token IS NOT NULL;
+  ```
+
+**Log alerts for AI replies** (IDs only, no customer data):
+
+| `alert` | Meaning | What to do |
+|---|---|---|
+| `ambiguous_send` | Meta did not confirm a reply (timeout, dropped connection, crash). It is never resent, to avoid duplicates | Open the conversation, check on the phone whether the customer got it, and reply by hand if not |
+| `ai_turn_abandoned` | A turn stayed unfinished after about an hour of retries | Reply by hand; check OpenAI, Meta, email and Redis health. A staff note is in the thread unless the reply was, or may have been, delivered. `alertLost: true` means a handoff email never reached every manager; that always leaves a note |
+| `worker_job_final_failure` | A job used up its retries. For `ai-reply-debounce` the sweeper usually still recovers the turn | Look for one of the two alerts above for the same conversation |
+
 ## 10. Go-live checklist (attach screenshots to the hand-off)
 
 - [ ] Neon: project region **AWS US East 1**; roles `stratosfera_migrator` (BYPASSRLS) and `stratosfera_app` (NOBYPASSRLS). Screenshot of `SELECT rolname, rolbypassrls FROM pg_roles WHERE rolname LIKE 'stratosfera%';`.

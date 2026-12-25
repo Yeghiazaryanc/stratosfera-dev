@@ -23,7 +23,6 @@ import { processAiResumeJob } from '../modules/inbox/ai-resume-worker';
 import { createRecordingInboxPublisher } from '../modules/inbox/inbox-events';
 import type { AiReplyScheduler } from '../modules/meta/ai-reply-queue';
 import { createDebouncedReplyProcessor } from '../modules/meta/debounce-worker';
-import { createMemoryDebounceStore } from '../modules/meta/debounce-store';
 import { createMetaInboundProcessor } from '../modules/meta/meta-inbound-worker';
 import { MockMetaProvider } from '../modules/meta/mock-meta-provider';
 import { MockEmailProvider } from '../modules/notifications/email-provider';
@@ -76,7 +75,6 @@ class RecordingLlm extends MockLlmProvider {
 
 const meta = new MockMetaProvider({ instance: 'pause' });
 const inboundQueue = createRecordingMetaInboundQueue();
-const debounce = createMemoryDebounceStore();
 const publisher = createRecordingInboxPublisher();
 const engagement = createRecordingEngagementScheduler();
 const storage = createTestStorage();
@@ -86,7 +84,6 @@ const aiResume = createRecordingAiResume();
 const app = buildTestApp({
   metaProvider: meta,
   metaInboundQueue: inboundQueue,
-  debounceStore: debounce,
   inboxPublisher: publisher,
   engagementScheduler: engagement,
   objectStorage: storage,
@@ -134,7 +131,6 @@ const inbound = createMetaInboundProcessor({
   metaProvider: meta,
   cipher: TEST_TOKEN_CIPHER,
   storage,
-  debounce,
   aiReplies,
   senderRateLimit: {
     limiter: createMemoryRateLimiter(),
@@ -150,7 +146,6 @@ const inbound = createMetaInboundProcessor({
 const replies = createDebouncedReplyProcessor({
   engine,
   calendarService: domain.calendarService,
-  debounce,
   metaProvider: meta,
   cipher: TEST_TOKEN_CIPHER,
   storage,

@@ -15,6 +15,7 @@ const TWO_HOURS_AGO = new Date(NOW - 2 * 60 * 60 * 1000);
 
 const eligible: FollowUpState = {
   found: true,
+  humanMode: false,
   enabled: true,
   bookedSinceTrigger: false,
   repliedSinceTrigger: false,
@@ -28,6 +29,7 @@ describe('Smart Follow-Up decision', () => {
   });
 
   it.each([
+    [{ humanMode: true }, 'human_mode'],
     [{ bookedSinceTrigger: true }, 'booked'],
     [{ repliedSinceTrigger: true }, 'replied'],
     [{ enabled: false }, 'disabled'],

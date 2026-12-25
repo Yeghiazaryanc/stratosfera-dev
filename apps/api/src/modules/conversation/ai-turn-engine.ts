@@ -219,6 +219,8 @@ export async function loadTurnContext(
     where: {
       conversationId,
       ...(excluded.length > 0 && { id: { notIn: [...excluded] } }),
+      // The customer never got these: the model must not believe it already answered.
+      NOT: { senderType: 'AI', deliveryStatus: { in: ['FAILED', 'QUEUED'] } },
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: TURN_HISTORY_LIMIT,
@@ -585,13 +587,14 @@ export async function persistUsage(
   input: {
     tenantId: string;
     conversationId: string;
-    result: GenerateResult;
+    /** `null`: media usage only. */
+    result: GenerateResult | null;
     mediaUsage: readonly MediaTokenUsage[];
     correlationId: string;
   },
 ): Promise<void> {
   const usageRows = [
-    ...(input.result.kind === 'llm' ? [input.result.output] : []),
+    ...(input.result?.kind === 'llm' ? [input.result.output] : []),
     ...input.mediaUsage.map((u) => ({ ...u, latencyMs: 0 })),
   ];
   for (const usage of usageRows) {

@@ -21,7 +21,7 @@ import type { Logger } from '../../lib/logger';
 import { ObjectNotFoundError, type ObjectStorage } from '../../lib/storage/object-storage';
 import type { TokenCipher } from '../../lib/token-crypto';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
-import type { DebounceStore } from '../meta/debounce-store';
+import { fenceAiTurns } from '../meta/ai-turn-store';
 import { loadActiveMetaConnection } from '../meta/meta-credentials';
 import { META_HTTP_TIMEOUT_MS, type MetaProvider, MetaProviderError } from '../meta/meta-provider';
 import { writeAudit } from '../shared/audit';
@@ -50,7 +50,6 @@ export interface InboxServiceDeps {
   metaProvider: MetaProvider;
   cipher: TokenCipher;
   storage: ObjectStorage;
-  debounce: DebounceStore;
   engagement?: Pick<EngagementScheduler, 'cancelFollowUp'>;
   publisher: InboxEventPublisher;
   /** Timed AI pause auto-resume (absent → only the lazy inbound fallback resumes). */
@@ -72,6 +71,8 @@ const conversationSelect = {
     select: { id: true, displayName: true, phone: true, email: true, channelType: true },
   },
   messages: {
+    // The preview never shows an AI reply the customer has not received.
+    where: { NOT: { senderType: 'AI', deliveryStatus: { in: ['QUEUED', 'FAILED'] } } },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 1,
     select: { body: true, senderType: true, contentType: true },
@@ -163,10 +164,20 @@ export function createInboxService(deps: InboxServiceDeps) {
     });
   }
 
-  /** After a takeover: drop buffered AI work and the pending follow-up. */
-  async function silenceAi(tenantId: string, conversationId: string): Promise<void> {
-    await deps.debounce.cancel(tenantId, conversationId);
-    if (deps.engagement !== undefined) await deps.engagement.cancelFollowUp(conversationId);
+  /**
+   * After a takeover: drops the pending follow-up. Never throws: the takeover is
+   * already committed, and the follow-up itself skips HUMAN conversations.
+   */
+  async function cancelFollowUpSafely(
+    tenantId: string,
+    conversationId: string,
+    correlationId: string,
+  ): Promise<void> {
+    try {
+      await deps.engagement?.cancelFollowUp(conversationId);
+    } catch (err: unknown) {
+      logger.warn({ err, tenantId, conversationId, correlationId }, 'follow-up cancel failed');
+    }
   }
 
   return {
@@ -287,11 +298,14 @@ export function createInboxService(deps: InboxServiceDeps) {
       mode: ConversationMode,
       correlationId: string,
     ): Promise<InboxConversation> {
-      const row = await withTenantContext(actor.tenantId, async (tx) => {
+      const { row, draftRemoved } = await withTenantContext(actor.tenantId, async (tx) => {
         await lockConversation(tx, conversationId);
         const conv = await findInboxConversation(tx, conversationId);
         // A takeover on a timed pause is an upgrade to permanent (same mode, new state).
         const upgrade = mode === 'HUMAN' && conv.mode === 'HUMAN' && conv.aiPausedUntil !== null;
+        // Also when handing back: the AI only answers what arrives from now on.
+        const removed =
+          (mode === 'HUMAN' || conv.mode !== mode) && (await fenceAiTurns(tx, conversationId));
         if (conv.mode !== mode || upgrade) {
           await tx.conversation.update({
             where: { id: conversationId },
@@ -313,9 +327,15 @@ export function createInboxService(deps: InboxServiceDeps) {
             correlationId,
           });
         }
-        return findInboxConversation(tx, conversationId);
+        return { row: await findInboxConversation(tx, conversationId), draftRemoved: removed };
       });
-      if (mode === 'HUMAN') await silenceAi(actor.tenantId, conversationId);
+      // Only this event makes open threads refetch their messages.
+      if (draftRemoved) {
+        await deps.publisher.publish(actor.tenantId, 'message.created', conversationId);
+      }
+      if (mode === 'HUMAN') {
+        await cancelFollowUpSafely(actor.tenantId, conversationId, correlationId);
+      }
       // Both a permanent takeover and a manual resume end any timed pause.
       await cancelAiResumeSafely(deps.aiResume, logger, {
         tenantId: actor.tenantId,
@@ -327,8 +347,10 @@ export function createInboxService(deps: InboxServiceDeps) {
     },
 
     /**
-     * Manual agent reply: guard + token in a short TX, Graph send strictly
-     * outside any TX, then persist (and take over from the AI) in a second TX.
+     * Manual agent reply: guard + token in a short TX, takeover from the AI in a
+     * second one, Graph send strictly outside any TX, then persist the message.
+     * The takeover commits first so the AI cannot answer alongside the agent; it
+     * stays even if the send fails, because a human is clearly at work.
      */
     async sendAgentMessage(
       actor: Actor,
@@ -370,6 +392,60 @@ export function createInboxService(deps: InboxServiceDeps) {
           'The 24-hour messaging window has closed. Meta only allows template messages until the customer writes again.',
         );
       }
+      const takeover = await withTenantContext(actor.tenantId, async (tx) => {
+        // Serializes concurrent replies / takeovers on this conversation.
+        await lockConversation(tx, conversationId);
+        const conv = await findInboxConversation(tx, conversationId);
+        const config = await tx.aiConfig.findUnique({
+          where: { tenantId: actor.tenantId },
+          select: { humanReplyPauseMinutes: true },
+        });
+        const transition = onHumanReply(conv, {
+          now: now(),
+          minutes: config?.humanReplyPauseMinutes ?? HUMAN_REPLY_PAUSE_DEFAULT_MINUTES,
+          source: 'inbox_reply',
+          takeoverAt: conv.humanTakeoverAt,
+        });
+        const draftRemoved = await fenceAiTurns(tx, conversationId);
+        if (transition.kind === 'unchanged') {
+          return { draftRemoved, tookOver: false, pausedUntil: null };
+        }
+        await tx.conversation.update({ where: { id: conversationId }, data: transition.update });
+        await writeAudit(tx, {
+          tenantId: actor.tenantId,
+          actorUserId: actor.userId,
+          action:
+            transition.kind === 'paused'
+              ? 'conversation.paused.human_reply'
+              : 'conversation.pause_extended.human_reply',
+          resourceType: 'conversation',
+          resourceId: conversationId,
+          metadata: {
+            from: conv.mode,
+            to: 'HUMAN',
+            trigger: 'agent_reply',
+            until: transition.until.toISOString(),
+          },
+          correlationId,
+        });
+        return { draftRemoved, tookOver: conv.mode === 'AI', pausedUntil: transition.until };
+      });
+      const { pausedUntil } = takeover;
+      if (takeover.draftRemoved) {
+        await deps.publisher.publish(actor.tenantId, 'message.created', conversationId);
+      }
+      if (takeover.tookOver)
+        await cancelFollowUpSafely(actor.tenantId, conversationId, correlationId);
+      if (pausedUntil !== null) {
+        await scheduleAiResumeSafely(
+          deps.aiResume,
+          logger,
+          { tenantId: actor.tenantId, conversationId, correlationId },
+          pausedUntil,
+        );
+        await deps.publisher.publish(actor.tenantId, 'conversation.updated', conversationId);
+      }
+
       let externalMessageId: string;
       try {
         ({ externalMessageId } = await deps.metaProvider.sendTextMessage(
@@ -404,80 +480,31 @@ export function createInboxService(deps: InboxServiceDeps) {
         throw err;
       }
 
-      const { message, conversation, tookOver, pausedUntil } = await withTenantContext(
-        actor.tenantId,
-        async (tx) => {
-          // Serializes concurrent replies / takeovers on this conversation.
-          await lockConversation(tx, conversationId);
-          const conv = await findInboxConversation(tx, conversationId);
-          const config = await tx.aiConfig.findUnique({
-            where: { tenantId: actor.tenantId },
-            select: { humanReplyPauseMinutes: true },
-          });
-          const created = await tx.message.create({
-            data: {
-              tenantId: actor.tenantId,
-              conversationId,
-              senderType: 'AGENT',
-              senderUserId: actor.userId,
-              contentType: 'TEXT',
-              body,
-              externalMessageId,
-              deliveryStatus: 'SENT',
-              correlationId,
-            },
-            include: { senderUser: { select: { fullName: true } } },
-          });
-          const transition = onHumanReply(conv, {
-            now: now(),
-            minutes: config?.humanReplyPauseMinutes ?? HUMAN_REPLY_PAUSE_DEFAULT_MINUTES,
-            source: 'inbox_reply',
-            takeoverAt: conv.humanTakeoverAt,
-          });
-          await tx.conversation.update({
-            where: { id: conversationId },
-            data: {
-              unreadCount: 0,
-              lastMessageAt: created.createdAt,
-              ...(transition.kind !== 'unchanged' && transition.update),
-            },
-          });
-          if (transition.kind !== 'unchanged') {
-            await writeAudit(tx, {
-              tenantId: actor.tenantId,
-              actorUserId: actor.userId,
-              action:
-                transition.kind === 'paused'
-                  ? 'conversation.paused.human_reply'
-                  : 'conversation.pause_extended.human_reply',
-              resourceType: 'conversation',
-              resourceId: conversationId,
-              metadata: {
-                from: conv.mode,
-                to: 'HUMAN',
-                trigger: 'agent_reply',
-                until: transition.until.toISOString(),
-              },
-              correlationId,
-            });
-          }
-          return {
-            message: created,
-            conversation: await findInboxConversation(tx, conversationId),
-            tookOver: transition.kind === 'paused' && conv.mode === 'AI',
-            pausedUntil: transition.kind === 'unchanged' ? null : transition.until,
-          };
-        },
-      );
-      if (tookOver) await silenceAi(actor.tenantId, conversationId);
-      if (pausedUntil !== null) {
-        await scheduleAiResumeSafely(
-          deps.aiResume,
-          logger,
-          { tenantId: actor.tenantId, conversationId, correlationId },
-          pausedUntil,
-        );
-      }
+      const { message, conversation } = await withTenantContext(actor.tenantId, async (tx) => {
+        await lockConversation(tx, conversationId);
+        const created = await tx.message.create({
+          data: {
+            tenantId: actor.tenantId,
+            conversationId,
+            senderType: 'AGENT',
+            senderUserId: actor.userId,
+            contentType: 'TEXT',
+            body,
+            externalMessageId,
+            deliveryStatus: 'SENT',
+            correlationId,
+          },
+          include: { senderUser: { select: { fullName: true } } },
+        });
+        await tx.conversation.update({
+          where: { id: conversationId },
+          data: { unreadCount: 0, lastMessageAt: created.createdAt },
+        });
+        return {
+          message: created,
+          conversation: await findInboxConversation(tx, conversationId),
+        };
+      });
       await deps.publisher.publish(actor.tenantId, 'message.created', conversationId);
       await deps.publisher.publish(actor.tenantId, 'conversation.updated', conversationId);
       return { message: toInboxMessage(message), conversation: toConversationDto(conversation) };

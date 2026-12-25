@@ -11,7 +11,10 @@ import type { Redis } from 'ioredis';
 import type { Logger } from '../../lib/logger';
 
 export const META_INBOUND_JOB_NAME = 'meta-event';
-export const META_INBOUND_MAX_ATTEMPTS = 5;
+/** 2 s exponential: about 8.5 min. Meta already got its 200, so it will not redeliver. */
+export const META_INBOUND_MAX_ATTEMPTS = 9;
+/** After about 30 s of failed media downloads the message is stored without the media. */
+export const META_INBOUND_MEDIA_ATTEMPTS = 5;
 
 /**
  * Deterministic, `:`-free job id: Meta retries / duplicate deliveries of the

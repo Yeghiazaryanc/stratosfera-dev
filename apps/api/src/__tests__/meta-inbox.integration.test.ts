@@ -35,10 +35,6 @@ import {
   createDebouncedReplyProcessor,
   createDebouncedReplyWorker,
 } from '../modules/meta/debounce-worker';
-import {
-  createMemoryDebounceStore,
-  createRedisDebounceStore,
-} from '../modules/meta/debounce-store';
 import { createMetaInboundQueue } from '../modules/meta/meta-inbound-queue';
 import {
   createMetaInboundProcessor,
@@ -68,7 +64,6 @@ const now = () => new Date();
 // Shared seams: the app and the worker processors see the same mocks.
 const meta = new MockMetaProvider({ instance: 'it' });
 const inboundQueue = createRecordingMetaInboundQueue();
-const debounce = createMemoryDebounceStore();
 const publisher = createRecordingInboxPublisher();
 const engagement = createRecordingEngagementScheduler();
 const storage = createTestStorage();
@@ -77,7 +72,6 @@ const mail = new MockEmailProvider();
 const app = buildTestApp({
   metaProvider: meta,
   metaInboundQueue: inboundQueue,
-  debounceStore: debounce,
   inboxPublisher: publisher,
   engagementScheduler: engagement,
   objectStorage: storage,
@@ -124,7 +118,6 @@ const inbound = createMetaInboundProcessor({
   metaProvider: meta,
   cipher: TEST_TOKEN_CIPHER,
   storage,
-  debounce,
   aiReplies,
   senderRateLimit: {
     limiter: createMemoryRateLimiter(),
@@ -139,7 +132,6 @@ const inbound = createMetaInboundProcessor({
 const replies = createDebouncedReplyProcessor({
   engine,
   calendarService: domain.calendarService,
-  debounce,
   metaProvider: meta,
   cipher: TEST_TOKEN_CIPHER,
   storage,
@@ -428,7 +420,7 @@ describe('Debounced AI replies', () => {
     scheduled.length = 0;
   });
 
-  it('retries a failed send with the same inflight ids, without a second LLM turn', async () => {
+  it('retries a rejected send with the stored reply, without a second LLM turn', async () => {
     await simulate(owner.agent, {
       scenario: 'whatsapp_message',
       customer: 2,
@@ -440,28 +432,23 @@ describe('Debounced AI replies', () => {
 
     meta.failNextSendWith = new MetaProviderError('http', 'Meta Graph whatsapp send failed', {
       httpStatus: 503,
+      notAccepted: true,
     });
     await expect(replies.process(job.payload, { finalAttempt: false })).rejects.toBeInstanceOf(
       MetaProviderError,
     );
-    expect(
-      debounce.inflight(owner.me.tenant.id, job.payload.conversationId, job.payload.generation),
-    ).toHaveLength(1);
     const conv = await conversationFor(owner.me.tenant.id, 2);
     expect(
       (await messagesOf(owner.me.tenant.id, conv.id)).filter((r) => r.senderType === 'AI'),
-    ).toEqual([expect.objectContaining({ deliveryStatus: 'FAILED', externalMessageId: null })]);
+    ).toEqual([expect.objectContaining({ deliveryStatus: 'QUEUED', externalMessageId: null })]);
 
     const retry = await replies.process(job.payload, { finalAttempt: true });
     expect(retry).toMatchObject({ status: 'sent', resumed: true });
     const ai = (await messagesOf(owner.me.tenant.id, conv.id)).filter((r) => r.senderType === 'AI');
     expect(ai).toHaveLength(1);
     expect(ai[0]?.deliveryStatus).toBe('SENT');
-    expect(
-      debounce.inflight(owner.me.tenant.id, job.payload.conversationId, job.payload.generation),
-    ).toEqual([]);
     // A redelivered job after success is a no-op.
-    expect(await replies.process(job.payload)).toEqual({ status: 'empty' });
+    expect(await replies.process(job.payload)).toEqual({ status: 'already_sent' });
   });
 
   it('hands off to a human when the customer asks for a manager (AI escalation + manager email)', async () => {
@@ -497,7 +484,6 @@ describe('Per-sender anti-spam (Meta inbound)', () => {
       metaProvider: meta,
       cipher: TEST_TOKEN_CIPHER,
       storage,
-      debounce,
       aiReplies,
       senderRateLimit: { limiter: createMemoryRateLimiter(), rule: { limit: 2, windowSec: 600 } },
       engagement,
@@ -567,7 +553,13 @@ describe('Safe Lead-Capture Mode (live channel, no connected calendar)', () => {
     const bookingsBefore = await withTenantContext(tenantId, (tx) =>
       tx.booking.count({ where: { tenantId } }),
     );
-    const spy = vi.spyOn(llm, 'generateReply');
+    const generate = llm.generateReply.bind(llm);
+    let refused: unknown;
+    const spy = vi.spyOn(llm, 'generateReply').mockImplementation(async (turn, signal) => {
+      // A hallucinated booking call, while the turn still owns the conversation.
+      refused = await turn.tools?.execute('book_appointment', {});
+      return generate(turn, signal);
+    });
     try {
       await simulate(owner.agent, {
         scenario: 'whatsapp_message',
@@ -591,8 +583,7 @@ describe('Safe Lead-Capture Mode (live channel, no connected calendar)', () => {
       expect(input?.systemPrompt).toContain(
         'or (4) to submit a collected booking lead as described in BOOKING — SAFE LEAD CAPTURE',
       );
-      // A hallucinated booking call is refused by the live toolset itself.
-      const refused = await input?.tools?.execute('book_appointment', {});
+      // Refused by the live toolset itself.
       expect(refused).toMatchObject({ ok: false, code: 'LEAD_CAPTURE_MODE' });
     } finally {
       spy.mockRestore();
@@ -890,13 +881,11 @@ describe('BullMQ end-to-end (real Redis queues)', () => {
     const connection = createBullConnection(redisUrl, 'worker', logger);
     const producer = createBullConnection(redisUrl, 'producer', logger);
     const commands = createQueuedRedisClient(redisUrl, logger, 'test');
-    const realDebounce = createRedisDebounceStore(commands);
     const realScheduler = createAiReplyScheduler({ connection: producer, prefix, logger });
     const realQueue = createMetaInboundQueue({ connection: producer, prefix, logger });
     const e2eApp = buildTestApp({
       metaProvider: meta,
       metaInboundQueue: realQueue,
-      debounceStore: realDebounce,
     });
     const e2eMeta = createMetaInboundWorker({
       connection,
@@ -906,7 +895,6 @@ describe('BullMQ end-to-end (real Redis queues)', () => {
         metaProvider: meta,
         cipher: TEST_TOKEN_CIPHER,
         storage,
-        debounce: realDebounce,
         aiReplies: realScheduler,
         senderRateLimit: {
           limiter: createRedisRateLimiter(commands, `${prefix}:rl`),
@@ -925,7 +913,6 @@ describe('BullMQ end-to-end (real Redis queues)', () => {
       processor: createDebouncedReplyProcessor({
         engine,
         calendarService: domain.calendarService,
-        debounce: realDebounce,
         metaProvider: meta,
         cipher: TEST_TOKEN_CIPHER,
         storage,

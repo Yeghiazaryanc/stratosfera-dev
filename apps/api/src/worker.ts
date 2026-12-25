@@ -1,7 +1,8 @@
 /**
  * Background worker process: consumes the `knowledge-indexing`,
  * `booking-reminders`, `calendar-sync`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`,
- * `ai-reply-debounce`, `ai-resume`, `weekly-win` and `password-reset` BullMQ queues.
+ * `ai-reply-debounce`, `ai-turn-sweep`, `ai-resume`, `weekly-win` and `password-reset`
+ * BullMQ queues.
  *
  *   pnpm --filter @stratosfera/api dev:worker
  */
@@ -38,11 +39,11 @@ import { createAiResumeWorker } from './modules/inbox/ai-resume-worker';
 import { createRedisInboxPublisher } from './modules/inbox/inbox-events';
 import { createKnowledgeIndexingWorker } from './modules/knowledge/indexing-worker';
 import { createAiReplyScheduler } from './modules/meta/ai-reply-queue';
+import { createAiTurnSweepQueue, createAiTurnSweepWorker } from './modules/meta/ai-turn-sweeper';
 import {
   createDebouncedReplyProcessor,
   createDebouncedReplyWorker,
 } from './modules/meta/debounce-worker';
-import { createRedisDebounceStore } from './modules/meta/debounce-store';
 import {
   createMetaInboundProcessor,
   createMetaInboundWorker,
@@ -72,9 +73,10 @@ const dbRoleAllowed = await checkDbRole({
 if (!dbRoleAllowed) process.exit(1);
 
 const connection = createBullConnection(env.REDIS_URL, 'worker', logger);
-// Producers (AI booking → reminders / engagement / webhooks; debounce scheduling).
+// Producers (AI booking → reminders / engagement / webhooks; debounce scheduling)
+// and sender rate limits, which must fail fast to be able to fail open.
 const producerConnection = createBullConnection(env.REDIS_URL, 'producer', logger);
-// Plain commands: debounce Lua scripts, Inbox Pub/Sub publishing, sender rate limits.
+// Plain commands: Inbox Pub/Sub publishing.
 const redis = createQueuedRedisClient(env.REDIS_URL, logger, 'worker-commands');
 
 const now = (): Date => new Date();
@@ -84,7 +86,6 @@ const embeddingProvider = createEmbeddingProvider(env, logger);
 const cipher = createTokenCipher(resolveTokenMasterSecret(env));
 const metaProvider = createMetaProvider(env, logger);
 const publisher = createRedisInboxPublisher(redis, logger);
-const debounce = createRedisDebounceStore(redis);
 
 const producers = {
   reminders: createReminderScheduler({
@@ -118,6 +119,11 @@ const producers = {
     logger,
   }),
   aiReplies: createAiReplyScheduler({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
+  aiTurnSweep: createAiTurnSweepQueue({
     connection: producerConnection,
     prefix: env.BULLMQ_PREFIX,
     logger,
@@ -204,10 +210,9 @@ const metaInbound = createMetaInboundWorker({
     metaProvider,
     cipher,
     storage,
-    debounce,
     aiReplies: producers.aiReplies,
     senderRateLimit: {
-      limiter: createRedisRateLimiter(redis),
+      limiter: createRedisRateLimiter(producerConnection),
       rule: DEFAULT_RATE_LIMITS.metaInboundSender,
     },
     engagement: producers.engagement,
@@ -225,7 +230,6 @@ const aiReplies = createDebouncedReplyWorker({
   processor: createDebouncedReplyProcessor({
     engine,
     calendarService: bookingDomain.calendarService,
-    debounce,
     metaProvider,
     cipher,
     storage,
@@ -237,6 +241,20 @@ const aiReplies = createDebouncedReplyWorker({
     now,
   }),
   logger,
+});
+
+const aiTurnSweep = createAiTurnSweepWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  sweep: { aiReplies: producers.aiReplies, publisher, logger },
+  logger,
+});
+// Idempotent, like the weekly win tick below.
+producers.aiTurnSweep.ensureTickScheduler().catch((err: unknown) => {
+  logger.error(
+    { errName: err instanceof Error ? err.name : 'unknown' },
+    'ai turn sweep tick scheduler registration failed',
+  );
 });
 
 const aiResume = createAiResumeWorker({
@@ -276,6 +294,7 @@ const consumers = [
   webhooks,
   metaInbound,
   aiReplies,
+  aiTurnSweep,
   aiResume,
   weeklyWin,
   passwordResets,

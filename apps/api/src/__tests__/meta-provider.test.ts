@@ -194,6 +194,55 @@ describe('GraphMetaProvider sends', () => {
     }
   });
 
+  it('reports a send as not accepted only when Meta provably rejected or never got it', async () => {
+    const fetchFailed = (cause: object) => () => {
+      throw new TypeError('fetch failed', { cause });
+    };
+    const html = Buffer.from('<html>Bad gateway</html>');
+    const cases: [string, () => FetchResponseLike, boolean][] = [
+      ['400', () => jsonResponse(400, { error: { code: 100 } }), true],
+      ['401', () => jsonResponse(401, { error: { code: 190 } }), true],
+      ['closed window', () => jsonResponse(400, { error: { code: 131047 } }), true],
+      ['429', () => jsonResponse(429, { error: { code: 130429 } }), true],
+      ['5xx with a Meta error object', () => jsonResponse(503, { error: { code: 2 } }), true],
+      ['5xx with foreign JSON', () => jsonResponse(502, { message: 'bad gateway' }), false],
+      ['5xx with an HTML body', () => bytesResponse(502, html), false],
+      ['5xx without a body', () => bytesResponse(504, Buffer.alloc(0)), false],
+      ['2xx of an unknown shape', () => jsonResponse(200, { messages: [] }), false],
+      ['2xx with an unreadable body', () => bytesResponse(200, html), false],
+      ['DNS failure', fetchFailed({ code: 'ENOTFOUND', syscall: 'getaddrinfo' }), true],
+      ['refused', fetchFailed({ code: 'ECONNREFUSED' }), true],
+      ['connect timeout', fetchFailed({ code: 'UND_ERR_CONNECT_TIMEOUT' }), true],
+      ['unreachable', fetchFailed({ code: 'EHOSTUNREACH', syscall: 'connect' }), true],
+      ['connection reset', fetchFailed({ code: 'ECONNRESET', syscall: 'read' }), false],
+      ['socket closed', fetchFailed({ code: 'UND_ERR_SOCKET' }), false],
+      ['headers timeout', fetchFailed({ code: 'UND_ERR_HEADERS_TIMEOUT' }), false],
+      [
+        'aborted by our deadline',
+        () => {
+          throw new DOMException('timed out', 'TimeoutError');
+        },
+        false,
+      ],
+    ];
+    for (const [label, handler, notAccepted] of cases) {
+      const { graph } = provider(handler);
+      const err = await expectMetaError(
+        graph.sendTextMessage(
+          {
+            channelType: 'WHATSAPP',
+            accountId: 'pn-1',
+            accessToken: TOKEN,
+            recipientId: PHONE,
+            text: 'x',
+          },
+          signal(),
+        ),
+      );
+      expect(err.notAccepted, label).toBe(notAccepted);
+    }
+  });
+
   it('rejects an unexpected success shape as invalid_response', async () => {
     const { graph } = provider(() => jsonResponse(200, { messages: [] }));
     const err = await expectMetaError(

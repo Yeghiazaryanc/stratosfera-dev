@@ -23,17 +23,35 @@ export class MetaProviderError extends Error {
   readonly kind: MetaProviderErrorKind;
   readonly httpStatus: number | null;
   readonly metaCode: number | null;
+  /**
+   * Meta did not accept the request, so sending it again cannot duplicate a
+   * message. Always true for an explicit rejection (4xx, 429). A timeout, a
+   * broken connection or a 5xx only counts when the provider can tell: the
+   * connection was never made, or the 5xx carried Meta's own error object.
+   */
+  readonly notAccepted: boolean;
 
   constructor(
     kind: MetaProviderErrorKind,
     message: string,
-    options: { httpStatus?: number | null; metaCode?: number | null; cause?: unknown } = {},
+    options: {
+      httpStatus?: number | null;
+      metaCode?: number | null;
+      notAccepted?: boolean;
+      cause?: unknown;
+    } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'MetaProviderError';
     this.kind = kind;
     this.httpStatus = options.httpStatus ?? null;
     this.metaCode = options.metaCode ?? null;
+    this.notAccepted =
+      options.notAccepted ??
+      (kind === 'auth' ||
+        kind === 'rate_limited' ||
+        kind === 'outside_window' ||
+        kind === 'invalid_request');
   }
 
   /** 5xx, 429, timeouts and network failures are worth a BullMQ retry. */

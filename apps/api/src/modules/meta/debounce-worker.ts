@@ -1,19 +1,29 @@
-import { withTenantContext } from '@stratosfera/db';
+import { randomUUID } from 'node:crypto';
+import { type Prisma, withTenantContext } from '@stratosfera/db';
 import {
   AI_REPLY_DEBOUNCE_QUEUE,
+  type AiTurnKind,
+  type BookingActionTelemetry,
   type DebounceJobPayload,
   DebounceJobPayloadSchema,
   type MessageContentType,
   type MetaChannelType,
 } from '@stratosfera/shared';
-import { type Job, UnrecoverableError, Worker } from 'bullmq';
+import { DelayedError, type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from '../../lib/logger';
 import type { ObjectStorage } from '../../lib/storage/object-storage';
 import type { TokenCipher } from '../../lib/token-crypto';
 import { LlmProviderError } from '../ai/llm-provider';
+import { MediaProviderError } from '../ai/media-provider';
+import {
+  type AiReplyAllowance,
+  type QuotaAlertLevel,
+  checkAiReplyAllowance,
+  claimQuotaAlert,
+} from '../billing/quota.service';
+import type { BookingToolset } from '../bookings/booking-tools';
 import type { CalendarConnectionService } from '../calendar/calendar-connection.service';
-import { MediaProviderError, type MediaTokenUsage } from '../ai/media-provider';
 import {
   type AiTurnEngine,
   type ChannelBookingMode,
@@ -30,29 +40,51 @@ import { combineToolsets, createHandoffToolset } from '../conversation/handoff-t
 import { onPermanentHandover } from '../inbox/ai-pause';
 import { type AiResumeScheduler, cancelAiResumeSafely } from '../inbox/ai-resume-queue';
 import type { InboxEventPublisher } from '../inbox/inbox-events';
-import {
-  type QuotaAlertLevel,
-  checkAiReplyAllowance,
-  claimQuotaAlert,
-} from '../billing/quota.service';
 import { handoffManagerEmail, quotaAlertEmail } from '../notifications/email-messages';
 import type { EmailProvider } from '../notifications/email-provider';
+import { loadManagerNotice } from '../notifications/manager-recipients';
 import { writeAudit } from '../shared/audit';
-import type { DebounceStore } from './debounce-store';
+import {
+  AI_TURN_MAX_MESSAGES,
+  type AiTurn,
+  type TurnState,
+  acquireLease,
+  cancelReadyTurns,
+  findOpenTurnsBefore,
+  findTurn,
+  holdPendingFor,
+  lockTurnState,
+  markSendAttempted,
+  markSent,
+  releaseLease,
+  renewLease,
+  settleGeneration,
+  transitionTurn,
+} from './ai-turn-store';
 import { type ActiveMetaConnection, loadActiveMetaConnection } from './meta-credentials';
 import { META_HTTP_TIMEOUT_MS, type MetaProvider, MetaProviderError } from './meta-provider';
 
+type Tx = Prisma.TransactionClient;
+
 export const AI_ESCALATION_REASON = 'ai_escalation';
+/** Stable log field for alerting: a reply may or may not have reached the customer. */
+export const AMBIGUOUS_SEND_ALERT = 'ambiguous_send';
 /** Ceiling for reading a stored inbound media object back for Vision / STT. */
 const MEDIA_READ_MAX_BYTES = 12 * 1024 * 1024;
-const PROVIDER_FAILURE_NOTE =
+export const PROVIDER_FAILURE_NOTE =
   'AI reply could not be generated. The customer is waiting — please reply manually.';
+
+/** How long a job steps aside when another worker holds the conversation. */
+export const BUSY_RETRY_DELAY_MS = 5_000;
+/** Outlasts the 120 s lease of a crashed worker; then the sweeper takes over. */
+export const BUSY_MAX_DELAYS = 40;
+/** Older booking confirmations one run may send first; the rest waits like a busy job. */
+export const MAX_FLUSHES_PER_RUN = 3;
 
 export interface DebouncedReplyDeps {
   engine: AiTurnEngine;
   /** Live booking needs a connected calendar; otherwise Safe Lead-Capture Mode. */
   calendarService: Pick<CalendarConnectionService, 'getActiveConnection'>;
-  debounce: DebounceStore;
   metaProvider: MetaProvider;
   cipher: TokenCipher;
   storage: ObjectStorage;
@@ -67,10 +99,19 @@ export interface DebouncedReplyDeps {
 }
 
 export type DebouncedReplyOutcome =
+  /** Not this turn's business (any more), or nothing to answer. */
   | { status: 'superseded' | 'empty' | 'not_found' | 'skipped_human' | 'budget_exhausted' }
   /** Plan quota / subscription gate: the customer message stays in the Inbox for humans. */
   | { status: 'quota_exhausted' | 'subscription_inactive' }
-  | { status: 'no_channel' | 'already_sent' }
+  | { status: 'no_channel' | 'already_sent' | 'already_settled' }
+  /** Another worker owns the conversation: try again shortly (no attempt consumed). */
+  | { status: 'busy' }
+  /** The lease expired mid-turn; the pending turn stays for the sweeper. */
+  | { status: 'lease_lost' }
+  /** The outcome of an earlier send is unknown: never resent. */
+  | { status: 'ambiguous_send' }
+  /** The customer reply was settled before; only the owed manager alert went out. */
+  | { status: 'alert_sent' }
   | { status: 'sent'; handoff: boolean; voice: boolean; batched: number; resumed: boolean };
 
 interface BatchMessage {
@@ -89,10 +130,60 @@ interface Recipient {
   displayName: string | null;
 }
 
-/** The AI message row of this generation (written before the Graph send). */
-interface TurnRow {
-  id: string;
-  body: string;
+/** Identity of the turn being processed and the lease that protects it. */
+interface TurnRef {
+  tenantId: string;
+  conversationId: string;
+  generation: number;
+  correlationId: string;
+  leaseToken: string;
+}
+
+/** A stored reply that may still have to be sent. */
+interface StoredTurn {
+  kind: AiTurnKind;
+  messageId: string;
+  text: string;
+  managerAlertSent: boolean;
+}
+
+type AbortReason = 'superseded' | 'skipped_human' | 'lease_lost';
+
+/** Unwinds a turn that lost its right to act; nothing was sent. */
+class TurnAbortedError extends Error {
+  constructor(readonly reason: AbortReason) {
+    super(`AI turn aborted (${reason})`);
+    this.name = 'TurnAbortedError';
+  }
+}
+
+type Claim =
+  | { kind: 'done'; outcome: DebouncedReplyOutcome }
+  | { kind: 'paused'; allowance: AiReplyAllowance; alertLevel: QuotaAlertLevel | null }
+  | { kind: 'alert_only'; recipient: Recipient }
+  | { kind: 'resume'; turn: StoredTurn; recipient: Recipient; connection: ActiveMetaConnection }
+  /** An older unsent booking confirmation has to go out before this turn. */
+  | {
+      kind: 'flush';
+      generation: number;
+      turn: StoredTurn;
+      recipient: Recipient;
+      connection: ActiveMetaConnection;
+    }
+  | {
+      kind: 'fresh';
+      ctx: TurnContext;
+      batch: BatchMessage[];
+      recipient: Recipient;
+      connection: ActiveMetaConnection;
+      allowance: AiReplyAllowance;
+      alertLevel: QuotaAlertLevel | null;
+    };
+
+/** What a claim changed in the thread; reported only after its TX committed. */
+interface ClaimEffects {
+  ambiguous: number[];
+  draftRemoved: boolean;
 }
 
 function isMetaChannel(value: string): value is MetaChannelType {
@@ -106,27 +197,96 @@ function mediaNote(contentType: MessageContentType, reason: 'unavailable' | 'fai
     : `[The customer sent ${what} that could not be processed]`;
 }
 
+/** Tools that write; everything else is a read. */
+const WRITING_TOOLS: readonly string[] = [
+  'book_appointment',
+  'book_combo_appointment',
+  'reschedule_appointment',
+  'cancel_appointment',
+  'join_waitlist',
+];
+const BOOKING_CHANGES: readonly BookingActionTelemetry['action'][] = [
+  'booked',
+  'combo_booked',
+  'rescheduled',
+  'cancelled',
+];
+
+/** Re-checks the turn before every writing tool and remembers whether a booking changed. */
+function guardWritingTools(
+  tools: BookingToolset,
+  beforeWrite: () => Promise<void>,
+): BookingToolset & { changedBooking(): boolean } {
+  let changed = false;
+  return {
+    definitions: tools.definitions,
+    async execute(name, rawArgs) {
+      if (WRITING_TOOLS.includes(name)) await beforeWrite();
+      const previous = tools.lastAction();
+      const result = await tools.execute(name, rawArgs);
+      const action = tools.lastAction();
+      if (action !== undefined && action !== previous && BOOKING_CHANGES.includes(action.action)) {
+        changed = true;
+      }
+      return result;
+    },
+    lastAction: () => tools.lastAction(),
+    changedBooking: () => changed,
+  };
+}
+
+/**
+ * One AI turn: claim (lease) → think → persist → manager alert → fence → send →
+ * record. Every database step is its own short tenant TX; no transaction or row
+ * lock is ever held across an LLM, email or Graph call.
+ */
 export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
   const { engine, logger } = deps;
   const now = deps.now ?? (() => new Date());
 
+  function reportAmbiguous(ref: Omit<TurnRef, 'leaseToken'>, generation: number): void {
+    logger.error(
+      {
+        alert: AMBIGUOUS_SEND_ALERT,
+        tenantId: ref.tenantId,
+        conversationId: ref.conversationId,
+        generation,
+        correlationId: ref.correlationId,
+      },
+      'ai reply send outcome unknown; not resending',
+    );
+  }
+
+  /**
+   * Renews the lease between two slow steps and stops a turn that a human took
+   * over or (unless it already changed a booking) a newer message replaced.
+   */
+  async function checkpoint(ref: TurnRef, changedBooking: boolean): Promise<void> {
+    const { tenantId, conversationId } = ref;
+    const reason = await withTenantContext(tenantId, async (tx): Promise<AbortReason | null> => {
+      const lease = await renewLease(tx, conversationId, ref.leaseToken);
+      if (lease === null) {
+        const conv = await tx.conversation.findFirst({
+          where: { id: conversationId },
+          select: { mode: true },
+        });
+        return conv?.mode === 'HUMAN' ? 'skipped_human' : 'lease_lost';
+      }
+      if (lease.mode !== 'AI') return 'skipped_human';
+      return !changedBooking && lease.generation > ref.generation ? 'superseded' : null;
+    });
+    if (reason !== null) throw new TurnAbortedError(reason);
+  }
+
   /** Vision / STT for buffered media, strictly outside any TX. */
   async function understandBatch(
-    tenantId: string,
+    ref: TurnRef,
     ctx: TurnContext,
     batch: readonly BatchMessage[],
-    correlationId: string,
-  ): Promise<{
-    text: string;
-    intentText: string;
-    transcripts: Map<string, string>;
-    usage: MediaTokenUsage[];
-    mediaOnlyKind: MessageContentType | null;
-  }> {
+  ): Promise<{ text: string; intentText: string; mediaOnlyKind: MessageContentType | null }> {
+    const { tenantId, conversationId, correlationId } = ref;
     const parts: string[] = [];
     const intents: string[] = [];
-    const transcripts = new Map<string, string>();
-    const usage: MediaTokenUsage[] = [];
     let mediaOnlyKind: MessageContentType | null = null;
     for (const m of batch) {
       if (m.contentType !== 'IMAGE' && m.contentType !== 'AUDIO') {
@@ -135,7 +295,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         continue;
       }
       if (m.mediaTranscript !== null) {
-        // Already understood on an earlier attempt.
+        // Already understood on an earlier attempt or by a superseded turn.
         const text = m.body === '' ? m.mediaTranscript : `${m.body}\n\n${m.mediaTranscript}`;
         parts.push(text);
         intents.push(text);
@@ -153,6 +313,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         intents.push(m.body);
         continue;
       }
+      await checkpoint(ref, false);
       try {
         const bytes = await deps.storage.getObjectBuffer(m.mediaStorageKey, MEDIA_READ_MAX_BYTES);
         const ext = m.mediaStorageKey.slice(m.mediaStorageKey.lastIndexOf('.') + 1);
@@ -166,10 +327,23 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
           },
           m.body,
         );
-        transcripts.set(m.id, understood.summary);
         parts.push(understood.llmText);
         intents.push(understood.intentText);
-        usage.push(...understood.usage);
+        // Saved right away: the cost is real and the next turn can reuse the
+        // transcript even if this one is superseded.
+        await withTenantContext(tenantId, async (tx) => {
+          await tx.message.update({
+            where: { id: m.id },
+            data: { mediaTranscript: understood.summary },
+          });
+          await persistUsage(tx, {
+            tenantId,
+            conversationId,
+            result: null,
+            mediaUsage: understood.usage,
+            correlationId,
+          });
+        });
       } catch (err: unknown) {
         if (!(err instanceof MediaProviderError)) throw err;
         logger.warn(
@@ -184,137 +358,53 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
     return {
       text,
       intentText: intents.filter((p) => p.trim() !== '').join('\n'),
-      transcripts,
-      usage,
       mediaOnlyKind: text === '' ? mediaOnlyKind : null,
     };
   }
 
-  async function markFailed(
-    tenantId: string,
-    conversationId: string,
-    rowId: string,
-  ): Promise<void> {
-    await withTenantContext(tenantId, (tx) =>
-      tx.message.updateMany({
-        where: { id: rowId, conversationId, deliveryStatus: { not: 'SENT' } },
-        data: { deliveryStatus: 'FAILED' },
-      }),
-    );
-    await deps.publisher.publish(tenantId, 'message.created', conversationId);
-  }
-
-  /** Graph send strictly outside any TX, then record the external id in a short TX. */
-  async function deliver(
-    tenantId: string,
-    conversationId: string,
-    row: TurnRow,
-    connection: ActiveMetaConnection,
-    recipient: Recipient,
-    voice: VoiceReply | null,
-    generation: number,
-    correlationId: string,
-  ): Promise<{ voiceSent: boolean }> {
-    let externalMessageId: string;
+  /**
+   * Handoff email to OWNER / ADMIN, one idempotency key per recipient so that a
+   * retry never mails anyone twice. Never throws; `false` means it is still owed.
+   */
+  async function alertManagers(ref: TurnRef, recipient: Recipient): Promise<boolean> {
+    const { tenantId, conversationId, generation, correlationId } = ref;
     try {
-      ({ externalMessageId } = await deps.metaProvider.sendTextMessage(
-        {
-          channelType: recipient.channelType,
-          accountId: connection.accountId,
-          accessToken: connection.accessToken,
-          recipientId: recipient.externalUserId,
-          text: row.body,
-        },
-        AbortSignal.timeout(META_HTTP_TIMEOUT_MS),
-      ));
+      if (deps.emailProvider !== undefined) {
+        const { emailProvider } = deps;
+        const notice = await withTenantContext(tenantId, (tx) => loadManagerNotice(tx, tenantId));
+        const email = handoffManagerEmail(notice.locale, {
+          businessName: notice.businessName,
+          customerName: recipient.displayName ?? '—',
+          channel: recipient.channelType,
+          inboxUrl: new URL(`/inbox?conversation=${conversationId}`, deps.webOrigin).toString(),
+        });
+        const results = await Promise.allSettled(
+          notice.recipients.map((r) =>
+            emailProvider.send({
+              to: r.email,
+              ...email,
+              idempotencyKey: `handoff-${conversationId}-${String(generation)}-${r.userId}`,
+            }),
+          ),
+        );
+        const failed = results.filter((r) => r.status === 'rejected').length;
+        logger[failed > 0 ? 'warn' : 'info'](
+          { tenantId, conversationId, failed, total: results.length, correlationId },
+          'handoff manager notification',
+        );
+        if (failed > 0) return false;
+      }
+      await withTenantContext(tenantId, (tx) =>
+        tx.aiReplyTurn.update({
+          where: { conversationId_generation: { conversationId, generation } },
+          data: { managerAlertSentAt: now() },
+        }),
+      );
+      return true;
     } catch (err: unknown) {
-      await markFailed(tenantId, conversationId, row.id);
-      if (err instanceof MetaProviderError) {
-        logger.warn(
-          { tenantId, conversationId, correlationId, err: err.toLog() },
-          'ai reply send failed',
-        );
-        if (!err.retryable) throw new UnrecoverableError(`Meta send failed (${err.kind})`);
-      }
-      throw err;
+      logger.warn({ err, tenantId, conversationId, correlationId }, 'handoff notification failed');
+      return false;
     }
-    let audioExternalMessageId: string | null = null;
-    if (voice !== null) {
-      try {
-        ({ externalMessageId: audioExternalMessageId } = await deps.metaProvider.sendAudioMessage(
-          {
-            channelType: recipient.channelType,
-            accountId: connection.accountId,
-            accessToken: connection.accessToken,
-            recipientId: recipient.externalUserId,
-            audioBuffer: voice.audioBuffer,
-            mimeType: voice.mimeType,
-          },
-          AbortSignal.timeout(META_HTTP_TIMEOUT_MS),
-        ));
-      } catch (err: unknown) {
-        if (!(err instanceof MetaProviderError)) throw err;
-        // The text reply already went out: the voice note is best-effort.
-        logger.warn(
-          { tenantId, conversationId, correlationId, err: err.toLog() },
-          'voice reply send failed',
-        );
-      }
-    }
-    await withTenantContext(tenantId, async (tx) => {
-      const sent = await tx.message.update({
-        where: { id: row.id },
-        data: {
-          externalMessageId,
-          deliveryStatus: 'SENT',
-          ...(audioExternalMessageId !== null && {
-            mediaMetadata: { debounceTurn: generation, audioExternalMessageId },
-          }),
-        },
-        select: { createdAt: true },
-      });
-      await tx.conversation.update({
-        where: { id: conversationId },
-        data: { lastMessageAt: sent.createdAt },
-      });
-    });
-    return { voiceSent: audioExternalMessageId !== null };
-  }
-
-  async function notifyManagers(
-    tenantId: string,
-    conversationId: string,
-    recipient: Recipient,
-    correlationId: string,
-  ): Promise<void> {
-    if (deps.emailProvider === undefined) return;
-    const { emailProvider } = deps;
-    const notice = await withTenantContext(tenantId, async (tx) => {
-      const tenant = await tx.tenant.findUniqueOrThrow({
-        where: { id: tenantId },
-        select: { name: true, defaultLanguage: true },
-      });
-      const managers = await tx.tenantMember.findMany({
-        where: { tenantId, role: { in: ['OWNER', 'ADMIN'] }, user: { isActive: true } },
-        select: { user: { select: { email: true } } },
-      });
-      return { tenant, recipients: [...new Set(managers.map((m) => m.user.email))] };
-    });
-    if (notice.recipients.length === 0) return;
-    const email = handoffManagerEmail(notice.tenant.defaultLanguage === 'hy' ? 'hy' : 'en', {
-      businessName: notice.tenant.name,
-      customerName: recipient.displayName ?? '—',
-      channel: recipient.channelType,
-      inboxUrl: new URL(`/inbox?conversation=${conversationId}`, deps.webOrigin).toString(),
-    });
-    const results = await Promise.allSettled(
-      notice.recipients.map((to) => emailProvider.send({ to, ...email })),
-    );
-    const failed = results.filter((r) => r.status === 'rejected').length;
-    logger[failed > 0 ? 'warn' : 'info'](
-      { tenantId, conversationId, failed, total: results.length, correlationId },
-      'handoff manager notification',
-    );
   }
 
   /** OWNER / ADMIN quota email (best-effort, strictly outside any TX, never throws). */
@@ -327,25 +417,15 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
     if (deps.emailProvider === undefined) return;
     const { emailProvider } = deps;
     try {
-      const notice = await withTenantContext(tenantId, async (tx) => {
-        const tenant = await tx.tenant.findUniqueOrThrow({
-          where: { id: tenantId },
-          select: { name: true, defaultLanguage: true },
-        });
-        const managers = await tx.tenantMember.findMany({
-          where: { tenantId, role: { in: ['OWNER', 'ADMIN'] }, user: { isActive: true } },
-          select: { user: { select: { email: true } } },
-        });
-        return { tenant, recipients: [...new Set(managers.map((m) => m.user.email))] };
-      });
-      const email = quotaAlertEmail(notice.tenant.defaultLanguage === 'hy' ? 'hy' : 'en', level, {
-        businessName: notice.tenant.name,
+      const notice = await withTenantContext(tenantId, (tx) => loadManagerNotice(tx, tenantId));
+      const email = quotaAlertEmail(notice.locale, level, {
+        businessName: notice.businessName,
         used: usage.used,
         limit: usage.limit,
         billingUrl: new URL('/billing', deps.webOrigin).toString(),
       });
       const results = await Promise.allSettled(
-        notice.recipients.map((to) => emailProvider.send({ to, ...email })),
+        notice.recipients.map((r) => emailProvider.send({ to: r.email, ...email })),
       );
       const failed = results.filter((r) => r.status === 'rejected').length;
       logger[failed > 0 ? 'warn' : 'info'](
@@ -357,12 +437,11 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
     }
   }
 
-  async function persistFailureNote(
-    tenantId: string,
-    conversationId: string,
-    correlationId: string,
-  ): Promise<void> {
+  /** The LLM failed for good: staff must answer, the turn is over. */
+  async function persistFailureNote(ref: TurnRef): Promise<void> {
+    const { tenantId, conversationId, generation, correlationId } = ref;
     await withTenantContext(tenantId, async (tx) => {
+      await lockTurnState(tx, conversationId);
       const note = await tx.message.create({
         data: {
           tenantId,
@@ -378,33 +457,111 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         where: { id: conversationId },
         data: { lastMessageAt: note.createdAt },
       });
+      await settleGeneration(tx, conversationId, generation);
     });
     await deps.publisher.publish(tenantId, 'message.created', conversationId);
   }
 
-  async function run(
-    payload: DebounceJobPayload,
-    messageIds: readonly string[],
-    finalAttempt: boolean,
-  ): Promise<DebouncedReplyOutcome> {
-    const { tenantId, conversationId, generation, correlationId } = payload;
-    const current = now();
+  /** What to do with a turn that already has a stored reply (runs under the row lock). */
+  async function claimExisting(
+    tx: Tx,
+    ref: TurnRef,
+    turn: AiTurn,
+    state: TurnState,
+    target: { recipient: Recipient; connection: ActiveMetaConnection | null },
+    effects: ClaimEffects,
+  ): Promise<Claim> {
+    const { conversationId, generation } = ref;
+    const alertOwed = turn.kind === 'escalation' && turn.managerAlertSentAt === null;
+    const done = (status: 'already_sent' | 'already_settled'): Claim => ({
+      kind: 'done',
+      outcome: { status },
+    });
 
-    // TX1 (short): guards + context.
-    const loaded = await withTenantContext(tenantId, async (tx) => {
+    switch (turn.status) {
+      case 'CANCELLED':
+        // Superseded or fenced: a newer turn (if any) answers its messages, so they
+        // are only settled when nothing newer is pending.
+        if (state.pending === generation) await settleGeneration(tx, conversationId, generation);
+        return done('already_settled');
+      case 'SENT':
+      case 'FAILED':
+      case 'AMBIGUOUS': {
+        if (!alertOwed) {
+          await settleGeneration(tx, conversationId, generation);
+          return done(turn.status === 'SENT' ? 'already_sent' : 'already_settled');
+        }
+        if (state.leaseActive) return { kind: 'done', outcome: { status: 'busy' } };
+        await acquireLease(tx, conversationId, ref.leaseToken);
+        return { kind: 'alert_only', recipient: target.recipient };
+      }
+      case 'SEND_ATTEMPTED': {
+        // The lease holder may still be waiting for Meta's answer.
+        if (state.leaseActive) return { kind: 'done', outcome: { status: 'busy' } };
+        await transitionTurn(tx, conversationId, turn, ['SEND_ATTEMPTED'], 'AMBIGUOUS');
+        await settleGeneration(tx, conversationId, generation, { keepPending: alertOwed });
+        effects.ambiguous.push(generation);
+        return { kind: 'done', outcome: { status: 'ambiguous_send' } };
+      }
+      case 'READY': {
+        if (state.leaseActive) return { kind: 'done', outcome: { status: 'busy' } };
+        if (turn.kind === 'reply' && generation < state.generation) {
+          // The newer turn answers these messages too: do not mark them answered.
+          effects.draftRemoved = await cancelReadyTurns(tx, conversationId, { generation });
+          return { kind: 'done', outcome: { status: 'superseded' } };
+        }
+        if (turn.kind !== 'escalation' && state.mode !== 'AI') {
+          effects.draftRemoved = await cancelReadyTurns(tx, conversationId, { generation });
+          await settleGeneration(tx, conversationId, generation);
+          return { kind: 'done', outcome: { status: 'skipped_human' } };
+        }
+        const message =
+          turn.messageId === null
+            ? null
+            : await tx.message.findUnique({
+                where: { id: turn.messageId },
+                select: { id: true, body: true },
+              });
+        if (target.connection === null || message === null) {
+          await transitionTurn(tx, conversationId, turn, ['READY'], 'FAILED');
+          await settleGeneration(tx, conversationId, generation, { keepPending: alertOwed });
+          return { kind: 'done', outcome: { status: 'no_channel' } };
+        }
+        await acquireLease(tx, conversationId, ref.leaseToken);
+        return {
+          kind: 'resume',
+          turn: {
+            kind: turn.kind,
+            messageId: message.id,
+            text: message.body,
+            managerAlertSent: turn.managerAlertSentAt !== null,
+          },
+          recipient: target.recipient,
+          connection: target.connection,
+        };
+      }
+    }
+  }
+
+  /** Short TX: decides what this job may do and takes the conversation's lease. */
+  async function claim(ref: TurnRef): Promise<Claim> {
+    const { tenantId, conversationId, generation, correlationId } = ref;
+    const current = now();
+    const effects: ClaimEffects = { ambiguous: [], draftRemoved: false };
+    const claimed = await withTenantContext(tenantId, async (tx): Promise<Claim> => {
+      const done = (outcome: DebouncedReplyOutcome): Claim => ({ kind: 'done', outcome });
+      const state = await lockTurnState(tx, conversationId);
       const conv = await tx.conversation.findFirst({
         where: { id: conversationId, isSandbox: false },
         select: {
-          mode: true,
           contactId: true,
           channelConnectionId: true,
           contact: { select: { channelType: true, externalUserId: true, displayName: true } },
         },
       });
-      if (conv === null || !isMetaChannel(conv.contact.channelType)) {
-        return { kind: 'not_found' as const };
+      if (state === null || conv === null || !isMetaChannel(conv.contact.channelType)) {
+        return done({ status: 'not_found' });
       }
-      if (conv.mode !== 'AI') return { kind: 'human' as const };
       const recipient: Recipient = {
         channelType: conv.contact.channelType,
         externalUserId: conv.contact.externalUserId,
@@ -419,15 +576,63 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
               recipient.channelType,
               conv.channelConnectionId,
             )) ?? (await loadActiveMetaConnection(tx, deps.cipher, recipient.channelType));
-      const prior = await tx.message.findFirst({
-        where: {
-          conversationId,
-          senderType: 'AI',
-          mediaMetadata: { path: ['debounceTurn'], equals: generation },
-        },
-        select: { id: true, body: true, deliveryStatus: true },
-      });
-      if (prior !== null) return { kind: 'resume' as const, prior, recipient, connection };
+
+      // A stored reply is resumed, never regenerated, and is checked before the
+      // mode: an escalation already switched the conversation to HUMAN itself.
+      const existing = await findTurn(tx, conversationId, generation);
+      if (existing !== null) {
+        return claimExisting(tx, ref, existing, state, { recipient, connection }, effects);
+      }
+
+      if (generation < state.generation || generation <= state.answered) {
+        return done({ status: 'superseded' });
+      }
+      if (state.mode !== 'AI') {
+        await settleGeneration(tx, conversationId, generation);
+        return done({ status: 'skipped_human' });
+      }
+      if (state.leaseActive) return done({ status: 'busy' });
+
+      let { answered } = state;
+      for (const open of await findOpenTurnsBefore(tx, conversationId, generation)) {
+        if (open.status === 'SEND_ATTEMPTED') {
+          // Its worker died mid-send (no active lease): same rule as for its own retry.
+          await transitionTurn(tx, conversationId, open, ['SEND_ATTEMPTED'], 'AMBIGUOUS');
+          await settleGeneration(tx, conversationId, open.generation);
+          answered = Math.max(answered, open.generation);
+          effects.ambiguous.push(open.generation);
+        } else if (open.kind === 'booking') {
+          // The booking already changed: its confirmation goes out first, and its
+          // request must never be answered (and booked) a second time.
+          const draft =
+            open.messageId === null
+              ? null
+              : await tx.message.findUnique({
+                  where: { id: open.messageId },
+                  select: { id: true, body: true },
+                });
+          if (connection !== null && draft !== null) {
+            await acquireLease(tx, conversationId, ref.leaseToken);
+            return {
+              kind: 'flush',
+              generation: open.generation,
+              turn: {
+                kind: open.kind,
+                messageId: draft.id,
+                text: draft.body,
+                managerAlertSent: false,
+              },
+              recipient,
+              connection,
+            };
+          }
+          await transitionTurn(tx, conversationId, open, ['READY'], 'FAILED');
+          await settleGeneration(tx, conversationId, open.generation);
+          answered = Math.max(answered, open.generation);
+        }
+      }
+      // Whatever is still unsent is answered by this turn instead.
+      effects.draftRemoved = await cancelReadyTurns(tx, conversationId, { before: generation });
 
       // Plan gate (single source of truth: quota.service). Paused AI never hides
       // the customer's message: it stays in the Inbox for a human reply.
@@ -454,11 +659,17 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
           },
           correlationId,
         });
-        return { kind: 'paused' as const, allowance, alertLevel };
+        await settleGeneration(tx, conversationId, generation);
+        return { kind: 'paused', allowance, alertLevel };
       }
       const batch = await tx.message.findMany({
-        where: { id: { in: [...messageIds] }, conversationId, senderType: 'CUSTOMER' },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        where: {
+          conversationId,
+          senderType: 'CUSTOMER',
+          aiGeneration: { gt: answered, lte: generation },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: AI_TURN_MAX_MESSAGES,
         select: {
           id: true,
           body: true,
@@ -469,103 +680,283 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
           createdAt: true,
         },
       });
+      batch.reverse();
+      if (batch.length === 0) {
+        await settleGeneration(tx, conversationId, generation);
+        return done({ status: 'empty' });
+      }
+      if (connection === null) {
+        await settleGeneration(tx, conversationId, generation);
+        return done({ status: 'no_channel' });
+      }
+      let ctx: TurnContext;
       try {
-        const ctx = await loadTurnContext(tx, {
+        ctx = await loadTurnContext(tx, {
           tenantId,
           conversationId,
           contactId: conv.contactId,
           now: current,
-          excludeMessageIds: messageIds,
+          excludeMessageIds: batch.map((m) => m.id),
         });
-        return { kind: 'fresh' as const, ctx, batch, recipient, connection, allowance, alertLevel };
       } catch (err: unknown) {
-        if (err instanceof TokenBudgetExceededError) return { kind: 'budget' as const };
-        throw err;
+        if (!(err instanceof TokenBudgetExceededError)) throw err;
+        await settleGeneration(tx, conversationId, generation);
+        return done({ status: 'budget_exhausted' });
       }
+      await acquireLease(tx, conversationId, ref.leaseToken);
+      return { kind: 'fresh', ctx, batch, recipient, connection, allowance, alertLevel };
     });
+    // After commit: the state change that stops any resend is durable.
+    for (const g of effects.ambiguous) reportAmbiguous(ref, g);
+    if (effects.draftRemoved || effects.ambiguous.length > 0) {
+      await deps.publisher.publish(tenantId, 'message.created', conversationId);
+    }
+    return claimed;
+  }
 
-    if (loaded.kind === 'not_found') return { status: 'not_found' };
-    if (loaded.kind === 'human') return { status: 'skipped_human' };
-    if (loaded.kind === 'paused') {
-      const { allowance, alertLevel } = loaded;
-      logger.info(
-        { tenantId, conversationId, correlationId, reason: allowance.reason },
-        'ai reply paused by plan gate',
-      );
-      if (alertLevel !== null) {
-        await sendQuotaAlert(tenantId, alertLevel, allowance, correlationId);
+  /** Short TX right before the Graph call: may this turn still speak? Stores the send intent. */
+  function passFence(ref: TurnRef, kind: AiTurnKind): Promise<DebouncedReplyOutcome | null> {
+    const { tenantId, conversationId, generation } = ref;
+    return withTenantContext(tenantId, async (tx) => {
+      const state = await lockTurnState(tx, conversationId);
+      if (state === null) return { status: 'not_found' };
+      if (!state.leaseActive || state.leaseToken !== ref.leaseToken) {
+        return {
+          status: state.mode === 'HUMAN' && kind !== 'escalation' ? 'skipped_human' : 'lease_lost',
+        };
       }
-      return {
-        status:
-          allowance.reason === 'subscription_inactive'
-            ? 'subscription_inactive'
-            : 'quota_exhausted',
-      };
-    }
-    if (loaded.kind === 'budget') {
-      logger.warn(
-        { tenantId, conversationId, correlationId },
-        'token budget exhausted; ai reply skipped',
-      );
-      return { status: 'budget_exhausted' };
-    }
-    if (loaded.connection === null) {
-      logger.warn(
-        { tenantId, conversationId, correlationId },
-        'no connected meta channel; ai reply skipped',
-      );
-      return { status: 'no_channel' };
-    }
-    const { connection, recipient } = loaded;
+      if (kind !== 'escalation' && state.mode !== 'AI') {
+        await cancelReadyTurns(tx, conversationId, { generation });
+        await settleGeneration(tx, conversationId, generation);
+        return { status: 'skipped_human' };
+      }
+      if (kind === 'reply' && state.generation > generation) {
+        await cancelReadyTurns(tx, conversationId, { generation });
+        return { status: 'superseded' };
+      }
+      if (!(await markSendAttempted(tx, conversationId, generation))) {
+        return { status: 'already_settled' };
+      }
+      await renewLease(tx, conversationId, ref.leaseToken);
+      return null;
+    });
+  }
 
-    if (loaded.kind === 'resume') {
-      // Retry after a failed / interrupted send: resend the stored reply (no second LLM call).
-      if (loaded.prior.deliveryStatus === 'SENT') return { status: 'already_sent' };
-      await deliver(
+  /** Best-effort voice note after the text is SENT: it can never fail or retry the turn. */
+  async function sendVoiceNote(
+    ref: TurnRef,
+    turn: StoredTurn,
+    connection: ActiveMetaConnection,
+    recipient: Recipient,
+    voice: VoiceReply,
+  ): Promise<boolean> {
+    const { tenantId, conversationId, generation, correlationId } = ref;
+    try {
+      const lease = await withTenantContext(tenantId, (tx) =>
+        renewLease(tx, conversationId, ref.leaseToken),
+      );
+      // A human took over right after the text went out.
+      if (lease === null || (lease.mode !== 'AI' && turn.kind !== 'escalation')) return false;
+      const { externalMessageId } = await deps.metaProvider.sendAudioMessage(
+        {
+          channelType: recipient.channelType,
+          accountId: connection.accountId,
+          accessToken: connection.accessToken,
+          recipientId: recipient.externalUserId,
+          audioBuffer: voice.audioBuffer,
+          mimeType: voice.mimeType,
+        },
+        AbortSignal.timeout(META_HTTP_TIMEOUT_MS),
+      );
+      await withTenantContext(tenantId, (tx) =>
+        tx.message.update({
+          where: { id: turn.messageId },
+          // Attached only now: a draft never owns a file, and staff only see audio
+          // the customer really got.
+          data: {
+            isVoiceReply: true,
+            mediaStorageKey: voice.storageKey,
+            mediaMimeType: voice.mimeType,
+            mediaMetadata: { debounceTurn: generation, audioExternalMessageId: externalMessageId },
+          },
+        }),
+      );
+      return true;
+    } catch (err: unknown) {
+      logger.warn(
+        {
+          tenantId,
+          conversationId,
+          correlationId,
+          err: err instanceof MetaProviderError ? err.toLog() : err,
+        },
+        'voice reply send failed',
+      );
+      return false;
+    }
+  }
+
+  /** The Graph call failed: decides between retry, permanent failure and "unknown". */
+  async function recordSendFailure(
+    ref: TurnRef,
+    turn: StoredTurn,
+    err: unknown,
+  ): Promise<DebouncedReplyOutcome | null> {
+    const { tenantId, conversationId, generation, correlationId } = ref;
+    const metaError = err instanceof MetaProviderError ? err : null;
+    const notAccepted = metaError?.notAccepted === true;
+    const alertOwed = turn.kind === 'escalation' && !turn.managerAlertSent;
+    const result = await withTenantContext(tenantId, async (tx) => {
+      const state = await lockTurnState(tx, conversationId);
+      // Anything not provably rejected may have been delivered: never resent.
+      const to = !notAccepted ? 'AMBIGUOUS' : metaError.retryable ? 'READY' : 'FAILED';
+      const target = { generation, messageId: turn.messageId };
+      if (!(await transitionTurn(tx, conversationId, target, ['SEND_ATTEMPTED'], to))) {
+        const current = await findTurn(tx, conversationId, generation);
+        await settleGeneration(tx, conversationId, generation, { keepPending: alertOwed });
+        return current?.status === 'SENT' ? 'HEALED' : 'SETTLED';
+      }
+      if (to === 'READY') {
+        // Only a human fence clears our token; `answered` may also have been raised
+        // by a newer message that arrived during an escalation.
+        if (state === null || state.leaseToken === ref.leaseToken) return to;
+        // A human took over during the call and settled this turn: drop the draft.
+        await cancelReadyTurns(tx, conversationId, { generation });
+        return 'CANCELLED';
+      }
+      await settleGeneration(tx, conversationId, generation, { keepPending: alertOwed });
+      return to;
+    });
+    await deps.publisher.publish(tenantId, 'message.created', conversationId);
+    // Meta's echo already proved the delivery.
+    if (result === 'HEALED') return null;
+    if (result === 'SETTLED') return { status: 'already_settled' };
+    logger.warn(
+      {
         tenantId,
         conversationId,
-        loaded.prior,
-        connection,
-        recipient,
-        null,
-        generation,
         correlationId,
-      );
-      await deps.publisher.publish(tenantId, 'message.created', conversationId);
-      return {
-        status: 'sent',
-        handoff: false,
-        voice: false,
-        batched: messageIds.length,
-        resumed: true,
-      };
+        turnStatus: result,
+        err: metaError?.toLog() ?? { name: err instanceof Error ? err.name : 'unknown' },
+      },
+      'ai reply send failed',
+    );
+    if (result === 'AMBIGUOUS') {
+      reportAmbiguous(ref, generation);
+      return { status: 'ambiguous_send' };
     }
+    if (result === 'CANCELLED') return { status: 'skipped_human' };
+    if (result === 'FAILED') {
+      throw new UnrecoverableError(`Meta send failed (${metaError?.kind ?? 'unknown'})`);
+    }
+    throw err;
+  }
 
-    const { ctx, batch, allowance } = loaded;
-    if (loaded.alertLevel !== null) {
-      await sendQuotaAlert(tenantId, loaded.alertLevel, allowance, correlationId);
+  /** Manager alert (escalation) → fence → Graph send → record. */
+  async function deliver(
+    ref: TurnRef,
+    stored: StoredTurn,
+    connection: ActiveMetaConnection,
+    recipient: Recipient,
+    voice: VoiceReply | null,
+  ): Promise<{ outcome: DebouncedReplyOutcome | null; voiceSent: boolean; alertOwed: boolean }> {
+    const { tenantId, conversationId, generation } = ref;
+    let turn = stored;
+    if (turn.kind === 'escalation' && !turn.managerAlertSent) {
+      // Staff must know even if the customer reply never gets through.
+      turn = { ...turn, managerAlertSent: await alertManagers(ref, recipient) };
+    }
+    const alertOwed = turn.kind === 'escalation' && !turn.managerAlertSent;
+
+    const blocked = await passFence(ref, turn.kind);
+    if (blocked !== null) return { outcome: blocked, voiceSent: false, alertOwed: false };
+
+    let externalMessageId: string;
+    try {
+      ({ externalMessageId } = await deps.metaProvider.sendTextMessage(
+        {
+          channelType: recipient.channelType,
+          accountId: connection.accountId,
+          accessToken: connection.accessToken,
+          recipientId: recipient.externalUserId,
+          text: turn.text,
+        },
+        AbortSignal.timeout(META_HTTP_TIMEOUT_MS),
+      ));
+    } catch (err: unknown) {
+      const outcome = await recordSendFailure(ref, turn, err);
+      return { outcome, voiceSent: false, alertOwed };
+    }
+    // If this TX fails, the turn stays SEND_ATTEMPTED and the retry will not resend.
+    await withTenantContext(tenantId, async (tx) => {
+      await lockTurnState(tx, conversationId);
+      await markSent(
+        tx,
+        conversationId,
+        { generation, messageId: turn.messageId },
+        externalMessageId,
+      );
+      await tx.$executeRaw`
+        UPDATE conversations c
+           SET last_message_at = GREATEST(c.last_message_at, m.created_at), updated_at = now()
+          FROM messages m
+         WHERE c.id = ${conversationId}::uuid AND m.id = ${turn.messageId}::uuid`;
+      await settleGeneration(tx, conversationId, generation, { keepPending: alertOwed });
+    });
+    const voiceSent =
+      voice !== null && (await sendVoiceNote(ref, turn, connection, recipient, voice));
+    return { outcome: null, voiceSent, alertOwed };
+  }
+
+  /** The retry (or the sweeper) sends only the alert: the customer reply is settled. */
+  function throwIfAlertOwed(alertOwed: boolean): void {
+    if (alertOwed) throw new Error('Handoff manager alert was not delivered');
+  }
+
+  async function discardVoice(voice: VoiceReply | null, correlationId: string): Promise<void> {
+    if (voice === null) return;
+    try {
+      await deps.storage.deleteObject(voice.storageKey);
+    } catch (err: unknown) {
+      logger.warn({ err, correlationId }, 'failed to delete unused voice reply');
+    }
+  }
+
+  async function runFresh(
+    ref: TurnRef,
+    claimed: Extract<Claim, { kind: 'fresh' }>,
+    finalAttempt: boolean,
+  ): Promise<DebouncedReplyOutcome> {
+    const { tenantId, conversationId, generation, correlationId } = ref;
+    const { ctx, batch, allowance, recipient, connection } = claimed;
+    if (claimed.alertLevel !== null) {
+      await sendQuotaAlert(tenantId, claimed.alertLevel, allowance, correlationId);
     }
     const last = batch.at(-1);
     if (last === undefined) return { status: 'empty' };
 
-    // Phase 2 (no TX): media understanding, LLM with tools, optional TTS.
-    const understood = await understandBatch(tenantId, ctx, batch, correlationId);
+    // No TX from here to `persist`: media understanding, LLM with tools, optional TTS.
+    const understood = await understandBatch(ref, ctx, batch);
     const handoff = createHandoffToolset();
     const channel: ChannelBookingMode = {
       mode: 'live',
       calendarConnected: (await deps.calendarService.getActiveConnection(tenantId)) !== null,
     };
-    const tools = combineToolsets(
-      engine.bookingToolset({
-        tenantId,
-        ctx,
-        conversationId,
-        messageId: last.id,
-        correlationId,
-        channel,
-      }),
-      handoff,
+    const tools = guardWritingTools(
+      combineToolsets(
+        engine.bookingToolset({
+          tenantId,
+          ctx,
+          conversationId,
+          messageId: last.id,
+          correlationId,
+          channel,
+        }),
+        handoff,
+      ),
+      () => checkpoint(ref, tools.changedBooking()),
     );
+    await checkpoint(ref, false);
     let result: Awaited<ReturnType<AiTurnEngine['generate']>>;
     try {
       result = await engine.generate(
@@ -597,7 +988,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
           },
           'omnichannel llm generation failed',
         );
-        if (finalAttempt) await persistFailureNote(tenantId, conversationId, correlationId);
+        if (finalAttempt) await persistFailureNote(ref);
       }
       throw err;
     }
@@ -615,79 +1006,94 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
             correlationId,
           )
         : null;
-    const mediaUsage = voice === null ? understood.usage : [...understood.usage, voice.usage];
     const handoffRequest = handoff.requested();
+    const kind: AiTurnKind =
+      handoffRequest !== null ? 'escalation' : tools.changedBooking() ? 'booking' : 'reply';
 
-    // TX2 (short): re-check the mode, persist transcripts, the reply (QUEUED) and usage.
-    const row = await withTenantContext(tenantId, async (tx) => {
-      const conv = await tx.conversation.findFirst({
-        where: { id: conversationId },
-        select: { mode: true },
-      });
-      if (conv?.mode !== 'AI') return null;
-      for (const [id, transcript] of understood.transcripts) {
-        await tx.message.update({ where: { id }, data: { mediaTranscript: transcript } });
-      }
-      const message = await tx.message.create({
-        data: {
+    // Short TX: usage is always kept; the reply only if this turn may still speak.
+    const persisted = await withTenantContext(
+      tenantId,
+      async (tx): Promise<StoredTurn | AbortReason> => {
+        const state = await lockTurnState(tx, conversationId);
+        await persistUsage(tx, {
           tenantId,
           conversationId,
-          senderType: 'AI',
-          body: replyText,
-          isAfterHours: ctx.afterHours,
-          correlationId,
-          deliveryStatus: 'QUEUED',
-          mediaMetadata: { debounceTurn: generation },
-          ...(voice !== null && {
-            isVoiceReply: true,
-            mediaStorageKey: voice.storageKey,
-            mediaMimeType: voice.mimeType,
-          }),
-        },
-        select: { id: true, body: true },
-      });
-      await persistUsage(tx, { tenantId, conversationId, result, mediaUsage, correlationId });
-      if (handoffRequest !== null) {
-        await tx.conversation.update({
-          where: { id: conversationId },
-          data: onPermanentHandover(AI_ESCALATION_REASON, now()),
-        });
-        await writeAudit(tx, {
-          tenantId,
-          actorUserId: null,
-          action: 'conversation.handoff.ai_escalation',
-          resourceType: 'conversation',
-          resourceId: conversationId,
-          metadata: { channel: recipient.channelType },
+          result,
+          mediaUsage: voice === null ? [] : [voice.usage],
           correlationId,
         });
-      }
-      return message;
-    });
-    if (row === null) {
-      // A human took over while the AI was thinking: stay silent.
-      if (voice !== null) {
-        try {
-          await deps.storage.deleteObject(voice.storageKey);
-        } catch (err: unknown) {
-          logger.warn({ err, correlationId }, 'failed to delete unused voice reply');
+        if (state?.mode !== 'AI') return 'skipped_human';
+        if (!state.leaseActive || state.leaseToken !== ref.leaseToken) return 'lease_lost';
+        if (kind === 'reply' && state.generation > generation) return 'superseded';
+        const message = await tx.message.create({
+          data: {
+            tenantId,
+            conversationId,
+            senderType: 'AI',
+            body: replyText,
+            isAfterHours: ctx.afterHours,
+            correlationId,
+            deliveryStatus: 'QUEUED',
+            mediaMetadata: { debounceTurn: generation },
+          },
+          select: { id: true, body: true },
+        });
+        await tx.aiReplyTurn.create({
+          data: { conversationId, generation, tenantId, messageId: message.id, kind },
+        });
+        if (kind === 'escalation') {
+          await tx.conversation.update({
+            where: { id: conversationId },
+            data: onPermanentHandover(AI_ESCALATION_REASON, now()),
+          });
+          await holdPendingFor(tx, conversationId, generation);
+          await writeAudit(tx, {
+            tenantId,
+            actorUserId: null,
+            action: 'conversation.handoff.ai_escalation',
+            resourceType: 'conversation',
+            resourceId: conversationId,
+            metadata: { channel: recipient.channelType },
+            correlationId,
+          });
         }
-      }
-      return { status: 'skipped_human' };
+        return { kind, messageId: message.id, text: message.body, managerAlertSent: false };
+      },
+    );
+    if (typeof persisted === 'string') {
+      // A human took over or the customer wrote again while the AI was thinking.
+      await discardVoice(voice, correlationId);
+      return { status: persisted };
+    }
+    if (kind === 'escalation') {
+      await cancelAiResumeSafely(deps.aiResume, logger, {
+        tenantId,
+        conversationId,
+        correlationId,
+      });
+      await deps.publisher.publish(tenantId, 'conversation.updated', conversationId);
     }
 
-    const { voiceSent } = await deliver(
-      tenantId,
-      conversationId,
-      row,
-      connection,
-      recipient,
-      voice,
-      generation,
-      correlationId,
-    );
+    let voiceSent = false;
+    let outcome: DebouncedReplyOutcome | null;
+    let alertOwed: boolean;
+    try {
+      ({ outcome, voiceSent, alertOwed } = await deliver(
+        ref,
+        persisted,
+        connection,
+        recipient,
+        voice,
+      ));
+    } finally {
+      // A resumed turn is sent as text only, so an unsent file has no further use.
+      if (!voiceSent) await discardVoice(voice, correlationId);
+    }
+    await deps.publisher.publish(tenantId, 'message.created', conversationId);
+    throwIfAlertOwed(alertOwed);
+    if (outcome !== null) return outcome;
 
-    if (handoffRequest === null) {
+    if (kind !== 'escalation') {
       const bookingAction = tools.lastAction();
       await engine.maybeScheduleFollowUp({
         tenantId,
@@ -698,30 +1104,87 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         booked: bookingAction?.action === 'booked' || bookingAction?.action === 'rescheduled',
         correlationId,
       });
-    } else {
-      try {
-        await notifyManagers(tenantId, conversationId, recipient, correlationId);
-      } catch (err: unknown) {
-        logger.warn(
-          { err, tenantId, conversationId, correlationId },
-          'handoff notification failed',
-        );
-      }
-      await cancelAiResumeSafely(deps.aiResume, logger, {
-        tenantId,
-        conversationId,
-        correlationId,
-      });
-      await deps.publisher.publish(tenantId, 'conversation.updated', conversationId);
     }
-    await deps.publisher.publish(tenantId, 'message.created', conversationId);
     return {
       status: 'sent',
-      handoff: handoffRequest !== null,
+      handoff: kind === 'escalation',
       voice: voiceSent,
       batched: batch.length,
       resumed: false,
     };
+  }
+
+  /** Retry of a stored reply: no second LLM call, no booking tools. */
+  async function runResume(
+    ref: TurnRef,
+    claimed: Extract<Claim, { kind: 'resume' | 'flush' }>,
+  ): Promise<DebouncedReplyOutcome> {
+    const { turn, connection, recipient } = claimed;
+    const { outcome, alertOwed } = await deliver(ref, turn, connection, recipient, null);
+    await deps.publisher.publish(ref.tenantId, 'message.created', ref.conversationId);
+    throwIfAlertOwed(alertOwed);
+    return (
+      outcome ?? {
+        status: 'sent',
+        handoff: turn.kind === 'escalation',
+        voice: false,
+        batched: 0,
+        resumed: true,
+      }
+    );
+  }
+
+  /**
+   * Sends the older booking confirmation. `null`: it is terminal (sent, failed or
+   * ambiguous) and settled, so the newer turn may be claimed. A retryable
+   * rejection throws: the newer turn is never answered out of order.
+   */
+  async function flushOlder(
+    ref: TurnRef,
+    claimed: Extract<Claim, { kind: 'flush' }>,
+  ): Promise<DebouncedReplyOutcome | null> {
+    const older: TurnRef = { ...ref, generation: claimed.generation };
+    try {
+      const outcome = await runResume(older, claimed);
+      const terminal: readonly DebouncedReplyOutcome['status'][] = [
+        'sent',
+        'ambiguous_send',
+        'already_settled',
+      ];
+      return terminal.includes(outcome.status) ? null : outcome;
+    } catch (err: unknown) {
+      // Permanently rejected: staff see the failed message, the customer still
+      // gets an answer to the newer one.
+      if (err instanceof UnrecoverableError) return null;
+      throw err;
+    } finally {
+      await release(ref);
+    }
+  }
+
+  async function runAlertOnly(
+    ref: TurnRef,
+    claimed: Extract<Claim, { kind: 'alert_only' }>,
+  ): Promise<DebouncedReplyOutcome> {
+    throwIfAlertOwed(!(await alertManagers(ref, claimed.recipient)));
+    await withTenantContext(ref.tenantId, async (tx) => {
+      await lockTurnState(tx, ref.conversationId);
+      await settleGeneration(tx, ref.conversationId, ref.generation);
+    });
+    return { status: 'alert_sent' };
+  }
+
+  async function release(ref: TurnRef): Promise<void> {
+    try {
+      await withTenantContext(ref.tenantId, (tx) =>
+        releaseLease(tx, ref.conversationId, ref.leaseToken),
+      );
+    } catch (err: unknown) {
+      logger.warn(
+        { err, tenantId: ref.tenantId, conversationId: ref.conversationId },
+        'ai turn lease release failed; it will expire on its own',
+      );
+    }
   }
 
   return {
@@ -729,19 +1192,65 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
       payload: DebounceJobPayload,
       options: { finalAttempt: boolean } = { finalAttempt: true },
     ): Promise<DebouncedReplyOutcome> {
-      const { tenantId, conversationId, generation } = payload;
-      const drained = await deps.debounce.drain(tenantId, conversationId, generation);
-      if (drained.status !== 'ready') return { status: drained.status };
-      try {
-        const outcome = await run(payload, drained.messageIds, options.finalAttempt);
-        await deps.debounce.ack(tenantId, conversationId, generation);
-        return outcome;
-      } catch (err: unknown) {
-        // Keep the inflight ids for the BullMQ retry; drop them once retries are over.
-        if (options.finalAttempt || err instanceof UnrecoverableError) {
-          await deps.debounce.ack(tenantId, conversationId, generation);
+      const ref: TurnRef = { ...payload, leaseToken: randomUUID() };
+      const { tenantId, conversationId, correlationId } = ref;
+      let claimed = await claim(ref);
+      for (let flushes = 0; claimed.kind === 'flush'; flushes += 1) {
+        if (flushes === MAX_FLUSHES_PER_RUN) {
+          await release(ref);
+          logger.warn(
+            { tenantId, conversationId, correlationId, flushes },
+            'too many unsent booking replies for one run; continuing later',
+          );
+          return { status: 'busy' };
         }
-        throw err;
+        const stop = await flushOlder(ref, claimed);
+        if (stop !== null) return stop;
+        // Claims again from scratch: new lease, messages and history now that the
+        // older turn is settled.
+        claimed = await claim(ref);
+      }
+      if (claimed.kind === 'done') {
+        const { status } = claimed.outcome;
+        if (status === 'budget_exhausted' || status === 'no_channel') {
+          logger.warn(
+            { tenantId, conversationId, correlationId, reason: status },
+            'ai reply skipped',
+          );
+        }
+        return claimed.outcome;
+      }
+      if (claimed.kind === 'paused') {
+        const { allowance, alertLevel } = claimed;
+        logger.info(
+          { tenantId, conversationId, correlationId, reason: allowance.reason },
+          'ai reply paused by plan gate',
+        );
+        if (alertLevel !== null) {
+          await sendQuotaAlert(tenantId, alertLevel, allowance, correlationId);
+        }
+        return {
+          status:
+            allowance.reason === 'subscription_inactive'
+              ? 'subscription_inactive'
+              : 'quota_exhausted',
+        };
+      }
+      // The lease is ours from here on.
+      try {
+        switch (claimed.kind) {
+          case 'fresh':
+            return await runFresh(ref, claimed, options.finalAttempt);
+          case 'resume':
+            return await runResume(ref, claimed);
+          case 'alert_only':
+            return await runAlertOnly(ref, claimed);
+        }
+      } catch (err: unknown) {
+        if (!(err instanceof TurnAbortedError)) throw err;
+        return { status: err.reason };
+      } finally {
+        await release(ref);
       }
     },
   };
@@ -760,9 +1269,12 @@ export function createDebouncedReplyWorker(deps: {
   processor: DebouncedReplyProcessor;
   logger: Logger;
   concurrency?: number;
+  busyRetryDelayMs?: number;
 }): DebouncedReplyWorker {
+  const busyDelayMs = deps.busyRetryDelayMs ?? BUSY_RETRY_DELAY_MS;
   const handler = async (
     job: Job<unknown, DebouncedReplyOutcome>,
+    token?: string,
   ): Promise<DebouncedReplyOutcome> => {
     const parsed = DebounceJobPayloadSchema.safeParse(job.data);
     if (!parsed.success) {
@@ -773,16 +1285,24 @@ export function createDebouncedReplyWorker(deps: {
     const outcome = await deps.processor.process(parsed.data, {
       finalAttempt: job.attemptsMade + 1 >= attempts,
     });
-    deps.logger.info(
-      {
-        jobId: job.id,
-        conversationId: parsed.data.conversationId,
-        generation: parsed.data.generation,
-        correlationId: parsed.data.correlationId,
-        outcome,
-      },
-      'ai reply job processed',
-    );
+    const fields = {
+      jobId: job.id,
+      conversationId: parsed.data.conversationId,
+      generation: parsed.data.generation,
+      correlationId: parsed.data.correlationId,
+      outcome,
+    };
+    if (outcome.status === 'busy') {
+      // Starts that did not end in a counted attempt were all delays like this one.
+      const delays = job.attemptsStarted - job.attemptsMade - 1;
+      if (delays < BUSY_MAX_DELAYS) {
+        await job.moveToDelayed(Date.now() + busyDelayMs, token);
+        throw new DelayedError();
+      }
+      deps.logger.warn(fields, 'ai reply job gave up waiting; the sweeper will resume the turn');
+      return outcome;
+    }
+    deps.logger.info(fields, 'ai reply job processed');
     return outcome;
   };
   const worker = new Worker<DebounceJobPayload, DebouncedReplyOutcome>(

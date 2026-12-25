@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { listDueAiTurns } from '../ai-turn-resolver';
 import { resolveChannelConnectionTenant } from '../channel-resolver';
 import { resolveSubscriptionTenantByPaddle } from '../subscription-resolver';
 import { listWeeklyWinCandidates } from '../weekly-win-resolver';
@@ -491,6 +492,61 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
     const after = (await listWeeklyWinCandidates()).map((c) => c.tenantId);
     expect(after).toContain(tenantA.id);
     expect(after).not.toContain(tenantB.id);
+  });
+
+  it('13. ai_reply_turns has FORCE RLS; list_due_ai_turns exposes only the ids of due, unleased turns', async () => {
+    const [flags] = await prisma.$queryRaw<{ rls: boolean; force: boolean }[]>`
+      SELECT relrowsecurity AS rls, relforcerowsecurity AS force
+      FROM pg_class WHERE relname = 'ai_reply_turns'`;
+    expect(flags).toEqual({ rls: true, force: true });
+
+    const past = new Date(Date.now() - 60_000);
+    const contactId = tenantA.contactIds[0];
+    if (contactId === undefined) throw new Error('expected a seeded contact');
+    const seedConversation = (data: { aiPendingDueAt?: Date; aiLeaseExpiresAt?: Date }) =>
+      withTenantContext(tenantA.id, (tx) =>
+        tx.conversation.create({
+          data: { tenantId: tenantA.id, contactId, aiPendingGeneration: 1001, ...data },
+          select: { id: true },
+        }),
+      );
+    const due = await seedConversation({ aiPendingDueAt: past });
+    const future = await seedConversation({ aiPendingDueAt: new Date(Date.now() + 60_000) });
+    const leased = await seedConversation({
+      aiPendingDueAt: past,
+      aiLeaseExpiresAt: new Date(Date.now() + 60_000),
+    });
+
+    const turn = { conversationId: due.id, generation: 1001, kind: 'reply' };
+    await withTenantContext(tenantA.id, (tx) =>
+      tx.aiReplyTurn.create({ data: { ...turn, tenantId: tenantA.id } }),
+    );
+    expect(await prisma.aiReplyTurn.count()).toBe(0);
+    const seenByB = await withTenantContext(tenantB.id, (tx) => tx.aiReplyTurn.findMany());
+    expect(seenByB).toHaveLength(0);
+    await expect(
+      withTenantContext(tenantB.id, (tx) =>
+        tx.aiReplyTurn.create({ data: { ...turn, generation: 1002, tenantId: tenantA.id } }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      withTenantContext(tenantA.id, (tx) =>
+        tx.aiReplyTurn.create({
+          data: { ...turn, generation: 1003, tenantId: tenantA.id, status: 'BOGUS' },
+        }),
+      ),
+    ).rejects.toThrow();
+
+    const [raw] = await prisma.$queryRaw<Record<string, unknown>[]>`
+      SELECT * FROM list_due_ai_turns(1)`;
+    expect(Object.keys(raw ?? {}).sort()).toEqual(['conversation_id', 'tenant_id']);
+    const listed = await listDueAiTurns(200);
+    expect(listed).toContainEqual({ tenantId: tenantA.id, conversationId: due.id });
+    const ids = listed.map((d) => d.conversationId);
+    expect(ids).not.toContain(future.id);
+    expect(ids).not.toContain(leased.id);
+    // The SQL floor of the limit is 1, never "unlimited".
+    expect(await listDueAiTurns(0)).toHaveLength(1);
   });
 
   it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {

@@ -10,14 +10,19 @@ import type { Logger } from '../../lib/logger';
 export const AI_REPLY_JOB_NAME = 'ai-reply';
 export const AI_REPLY_MAX_ATTEMPTS = 3;
 
-/** Deterministic, `:`-free id: one job per (conversation, generation). */
-export function aiReplyJobId(conversationId: string, generation: number): string {
-  return `deb-${conversationId}-${String(generation)}`;
+/**
+ * Deterministic, `:`-free id: one job per (conversation, generation). The
+ * generation comes from Postgres and never repeats. `sweep` > 0 is a re-enqueue:
+ * BullMQ ignores an id while the earlier job is retained, so it needs its own.
+ */
+export function aiReplyJobId(conversationId: string, generation: number, sweep = 0): string {
+  const base = `deb-${conversationId}-${String(generation)}`;
+  return sweep === 0 ? base : `${base}-s${String(sweep)}`;
 }
 
 /** Producer side of `ai-reply-debounce`. */
 export interface AiReplyScheduler {
-  schedule(payload: DebounceJobPayload, delayMs: number): Promise<void>;
+  schedule(payload: DebounceJobPayload, delayMs: number, sweep?: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -37,10 +42,10 @@ export function createAiReplyScheduler(options: {
     );
   });
   return {
-    async schedule(payload, delayMs) {
+    async schedule(payload, delayMs, sweep) {
       const data = DebounceJobPayloadSchema.parse(payload);
       await queue.add(AI_REPLY_JOB_NAME, data, {
-        jobId: aiReplyJobId(data.conversationId, data.generation),
+        jobId: aiReplyJobId(data.conversationId, data.generation, sweep),
         delay: Math.max(0, delayMs),
         attempts: AI_REPLY_MAX_ATTEMPTS,
         backoff: { type: 'exponential', delay: 5_000 },
