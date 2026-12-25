@@ -193,13 +193,17 @@ describe('auth failures', () => {
     provider.listEventsFailure = unauthorized();
     provider.refreshFailure = new CalendarProviderError('invalid_grant', 'scripted invalid_grant');
     const results = await Promise.allSettled(Array.from({ length: 5 }, () => readEvents()));
+    // A read that starts after another one marked the connection REVOKED sees no
+    // active connection and resolves to null; every other read must reject.
     for (const r of results) {
-      expect(r.status).toBe('rejected');
-      if (r.status === 'rejected') {
+      if (r.status === 'fulfilled') {
+        expect(r.value).toBeNull();
+      } else {
         expect(r.reason).toBeInstanceOf(AppError);
-        expect((r.reason as AppError).code).toBe('CONFLICT');
+        expect(r.reason).toMatchObject({ code: 'CONFLICT' });
       }
     }
+    expect(results.filter((r) => r.status === 'rejected').length).toBeGreaterThanOrEqual(1);
     const row = await connectionRow();
     expect(row.status).toBe('REVOKED');
     expect(row.encryptedCredentials).toBeNull();
