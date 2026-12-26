@@ -1,0 +1,115 @@
+# Load test on top of the CPX11 overlay: throwaway data, dummy secrets, loopback
+# ports only, no `.env.production`. Never use it on the project of a live stack.
+#
+#   export STRATOSFERA_REGISTRY=ghcr.io/yeghiazaryanc/stratosfera STRATOSFERA_TAG=<sha>
+#   export REDIS_PASSWORD=loadtest ACME_EMAIL=none@example.com LOADTEST_STORAGE=<empty folder>
+#   docker compose -p stratosfera-loadtest -f docker-compose.prod.yml \
+#     -f docker-compose.cpx11.yml -f docker-compose.loadtest.yml up -d
+#
+# Only the four production services count against the budget; all four share two
+# cores. Scenarios: apps/api/scripts/soak-test.ts.
+name: stratosfera-loadtest
+
+x-test-env: &test-env
+  DATABASE_URL: postgresql://stratosfera_app:loadtest@postgres:5432/stratosfera?connection_limit=15&pool_timeout=15
+  # DB 1: the stress suite refuses to flush DB 0.
+  REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
+  BULLMQ_PREFIX: stress
+  WEB_ORIGIN: http://localhost:3000
+  JWT_ACCESS_SECRET: loadtest-only-access-secret-0123456789abcdef
+  OAUTH_TOKEN_ENCRYPTION_KEY: loadtest-only-encryption-key-0123456789abcdef
+  EDGE_PROXY_SECRET: loadtest-only-edge-proxy-secret-0123456789abcdef
+  OPENAI_API_KEY: loadtest-stub
+  OPENAI_BASE_URL: http://openai-stub:8080/v1
+  META_PROVIDER: mock
+  EMAIL_PROVIDER: mock
+  CALENDAR_PROVIDER: mock
+  BILLING_PROVIDER: paddle
+  PADDLE_ENV: sandbox
+  PADDLE_API_KEY: loadtest-stub
+  # HKDF of JWT_ACCESS_SECRET, exactly as scripts/stress-test.ts derives it.
+  PADDLE_WEBHOOK_SECRET: c81f73d36227fcd133df7cba0abdb68284455cfd02afd12d81ff3904370eaf6e
+  PADDLE_CLIENT_TOKEN: loadtest-stub
+  PADDLE_PRICE_STARTER: pri_mock_starter
+  PADDLE_PRICE_PRO: pri_mock_pro
+  PADDLE_PRICE_BUSINESS_VIP: pri_mock_business_vip
+
+services:
+  caddy:
+    cpuset: '0,1'
+    ports: !override
+      - '127.0.0.1:4180:80'
+    environment:
+      API_DOMAIN: ':80'
+
+  redis:
+    cpuset: '0,1'
+    networks: [backend, loadtest]
+    ports:
+      - '127.0.0.1:56380:6379'
+
+  api:
+    cpuset: '0,1'
+    env_file: !reset null
+    environment: *test-env
+    volumes: &storage
+      - ${LOADTEST_STORAGE:?LOADTEST_STORAGE is required}:/app/apps/api/.tmp/stratosfera-storage
+
+  worker:
+    cpuset: '0,1'
+    env_file: !reset null
+    environment: *test-env
+    volumes: *storage
+
+  migrate:
+    env_file: !reset null
+    environment:
+      DATABASE_URL: postgresql://stratosfera_app:loadtest@postgres:5432/stratosfera
+      DIRECT_URL: postgresql://stratosfera_migrator:loadtest@postgres:5432/stratosfera
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: loadtest
+      POSTGRES_DB: stratosfera
+      STRATOSFERA_MIGRATOR_PASSWORD: loadtest
+      STRATOSFERA_APP_PASSWORD: loadtest
+    volumes:
+      - ./docker/postgres/init-roles.sql:/docker-entrypoint-initdb.d/10-init-roles.sql:ro
+    ports:
+      - '127.0.0.1:55433:5432'
+    networks: [edge]
+    healthcheck:
+      # Over TCP: the init phase listens on the socket only.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U postgres -d stratosfera']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  openai-stub:
+    # The API image already has the right Node version (it strips TypeScript types).
+    image: ${STRATOSFERA_REGISTRY}/api:${STRATOSFERA_TAG}
+    command: ['node', '/stub/openai-stub.ts']
+    healthcheck:
+      disable: true
+    volumes:
+      - ./apps/api/scripts/openai-stub.ts:/stub/openai-stub.ts:ro
+    networks: [edge]
+
+  # Samples every container's memory; soak-test.ts reads its log.
+  monitor:
+    image: ${STRATOSFERA_REGISTRY}/api:${STRATOSFERA_TAG}
+    command: ['node', '/stub/memory-monitor.ts']
+    healthcheck:
+      disable: true
+    cgroup: host
+    network_mode: none
+    volumes:
+      - /sys/fs/cgroup:/cg:ro
+      - ./apps/api/scripts/memory-monitor.ts:/stub/memory-monitor.ts:ro
+
+networks:
+  loadtest: {}

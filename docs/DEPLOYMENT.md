@@ -50,28 +50,40 @@ The browser only talks to Vercel. The API is reached directly only by Vercel's r
 4. Connection strings:
    - `DATABASE_URL` uses the **pooled** host (`-pooler`), `stratosfera_app`, `sslmode=require&pgbouncer=true&connection_limit=15&pool_timeout=15`. RLS uses `SET LOCAL` inside transactions only, so it is safe with PgBouncer transaction pooling.
    - **Why these pool settings:**
-     - Without `connection_limit`, Prisma sizes each process's pool at `cpus * 2 + 1`. That is 5 on a 2-vCPU VPS and 9 on a CPX31 (4 vCPU). It is too tight for the worker, which runs 6 BullMQ consumers (`meta-inbound` and `ai-reply-debounce` alone at concurrency 5 each), alongside API traffic. A pool that small queues work and ends in `P2024` pool timeouts.
+     - Without `connection_limit`, Prisma sizes each process's pool at `cpus * 2 + 1`, which is 5 on the 2-vCPU CPX11. It is too tight for the worker, which runs 12 BullMQ consumers (`meta-inbound` and `ai-reply-debounce` alone at concurrency 5 each), alongside API traffic. A pool that small queues work and ends in `P2024` pool timeouts.
      - `connection_limit=15` per process means api + worker open 30 client connections to Neon's PgBouncer pooler. The pooler multiplexes them onto a small set of server connections, so 15 per process is handled cleanly.
      - `pool_timeout=15` (Prisma's default is 10 s) gives short bursts a little more slack before `P2024`, without hiding a real outage.
      - `pgbouncer=true` is mandatory with the `-pooler` host: it turns off named prepared statements, which PgBouncer transaction mode does not support.
      - Evidence: the full-stack stress suite (`pnpm stress`, see `apps/api/scripts/stress-test.ts`) ran about 1,970 req/s from 40 concurrent users with 0 `P2024` and p95 36 ms. Re-run it after changing these values.
    - **Role check at startup:** in production the API and the worker exit with code 1 if the `DATABASE_URL` role is a superuser, has `BYPASSRLS`, or cannot be checked (including when Postgres is unreachable). Set `ENFORCE_NON_BYPASS_RLS=true` to enforce the same check elsewhere; `false` does not disable it in production.
-   - `DIRECT_URL` uses the **direct** host, `stratosfera_migrator`, `sslmode=require`. It is used only by the `migrate` container.
+   - `DIRECT_URL` uses the **direct** host, `stratosfera_migrator`, `sslmode=require`. It is used only by the `migrate` container. Compose reads one env file for all containers, so `docker-compose.cpx11.yml` empties it for `api` and `worker`. Without that overlay they do receive it.
 5. Enable **Point-in-time restore** (at least 7 days of history) and note the project ID for rollbacks (§9).
 
 ## 3. Hetzner VPS (`ash`, Ashburn)
 
-1. Create a server in **Location: Ashburn, VA (`ash`)**: CPX31 (4 vCPU / 8 GB) or larger, Ubuntu 24.04, your SSH key, IPv4 + IPv6.
+1. Create a server in **Location: Ashburn, VA (`ash`)**: CPX11 (2 vCPU / 2 GB), Ubuntu 24.04, your SSH key, IPv4 + IPv6. The limits in `docker-compose.cpx11.yml` are made for this size.
 2. Hetzner Cloud **Firewall**: inbound `22/tcp` (your IPs only), `80/tcp`, `443/tcp`, `443/udp` (HTTP/3). Block everything else. Redis has **no published port**.
 3. Harden the host:
 
    ```bash
-   adduser --disabled-password deploy && usermod -aG sudo deploy
+   adduser deploy && usermod -aG sudo deploy      # set a password: sudo asks for it
+   install -d -o deploy -g deploy /opt/stratosfera
    # copy your key to /home/deploy/.ssh/authorized_keys, then in /etc/ssh/sshd_config:
    #   PermitRootLogin no / PasswordAuthentication no
+   # First check in a second terminal that `ssh deploy@<server>` and `sudo true` work.
    systemctl restart ssh
    apt-get update && apt-get -y upgrade && apt-get -y install unattended-upgrades fail2ban
    curl -fsSL https://get.docker.com | sh && usermod -aG docker deploy
+   docker compose version   # must be v2.24.4 or newer: older versions do not know `!reset`
+   ```
+
+   Memory settings for the 2 GB server. The swap is for the operating system only; containers get none.
+
+   ```bash
+   fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+   echo '/swapfile none swap sw 0 0' >> /etc/fstab
+   printf 'vm.swappiness=10\nvm.overcommit_memory=1\n' > /etc/sysctl.d/99-stratosfera.conf
+   sysctl --system   # overcommit_memory=1 lets Redis fork for its AOF rewrite
    ```
 
 4. DNS: `A api.stratosfera.io → <VPS IPv4>` and `AAAA → <VPS IPv6>`. Caddy obtains the certificate on first start.
@@ -83,13 +95,19 @@ The browser only talks to Vercel. The API is reached directly only by Vercel's r
    # fill every <placeholder>; REDIS_PASSWORD must be hex (openssl rand -hex 32)
    ```
 
-## 4. Build, migrate, start
+6. Let the server pull the private images: create a GitHub token (classic) with only the `read:packages` scope, then run `docker login ghcr.io -u <github-user>` as `deploy` and paste the token when asked.
+
+## 4. Pull, migrate, start
+
+**Images are built by GitHub Actions, never on the server:** a build needs more memory than it has. `.github/workflows/release.yml` runs for `v*` tags or by hand (Actions → Release images → Run workflow) and pushes `ghcr.io/yeghiazaryanc/stratosfera/{api,worker,migrate}:<short-sha>` for `linux/amd64`.
+
+Set in `.env.production`: `STRATOSFERA_REGISTRY=ghcr.io/yeghiazaryanc/stratosfera` and `STRATOSFERA_TAG=<short-sha>`. Compose refuses to start without them, so nothing runs `latest` by accident.
 
 ```bash
 cd /opt/stratosfera
-export COMPOSE="docker compose --env-file .env.production -f docker-compose.prod.yml"
+export COMPOSE="docker compose --env-file .env.production -f docker-compose.prod.yml -f docker-compose.cpx11.yml"
 
-$COMPOSE build                                   # api, worker, migrate images
+$COMPOSE --profile migrate pull                  # api, worker, migrate, redis, caddy
 $COMPOSE --profile migrate run --rm migrate      # prisma migrate deploy (DIRECT_URL)
 $COMPOSE up -d                                   # redis → api (healthy) → caddy, worker
 $COMPOSE ps                                      # all services "healthy" / "running"
@@ -107,10 +125,11 @@ What the stack provides:
   - HSTS / nosniff
   - JSON access logs with query strings, cookies, `Authorization` and webhook signatures removed
 - **Redis:**
-  - `redis:7.4-alpine` with AOF (`everysec`), `maxmemory 256mb`, `noeviction` (BullMQ must never lose jobs)
+  - `redis:7.4-alpine` with AOF (`everysec`), `noeviction` (BullMQ must never lose jobs) and `maxmemory 160mb` from the CPX11 overlay (256 MB without it)
+  - on a server that already runs, check `used_memory` first; above 110 MB, do not lower `maxmemory` yet
   - the password is kept in a private config file, never in argv; the healthcheck authenticates via `REDISCLI_AUTH`
   - attached only to the `internal: true` backend network
-- **Graceful shutdown:** `stop_grace_period: 30s` matches the 30 s drain in the API (SSE `closeAll` → `server.close`) and the worker (BullMQ `close`).
+- **Graceful shutdown:** the API answers the requests in flight, cuts Live Inbox streams at once (browsers reconnect) and gives up after 10 s. The worker finishes its running jobs and gives up after 30 s; its `stop_grace_period` is 40 s, so Docker never kills it first.
 - **`TRUST_PROXY=1`:** exactly one proxy hop (Caddy), so `req.ip` is whoever connected to Caddy. Caddy discards an `X-Forwarded-For` sent by the client. Raise the value only if you add another trusted hop (e.g. Cloudflare proxy → `2`).
 - **Client IP for the login limits:** browser requests reach Caddy from Vercel, so `req.ip` is a Vercel address there. The web app therefore sends the visitor's IP in `x-stratosfera-client-ip`, signed with `EDGE_PROXY_SECRET`. Without a valid signature the API falls back to `req.ip`, so a direct caller is limited by its own address and cannot claim another.
   - `EDGE_PROXY_SECRET` is required in production (32+ characters, `openssl rand -hex 32`) and must be **the same value on the VPS and in Vercel**. If the values differ, all visitors share a few Vercel addresses and hit the login limit together; the API logs `security.client_ip_signature_invalid`.
@@ -118,6 +137,24 @@ What the stack provides:
   - Direct IPv6 connections may appear as the Docker bridge address, depending on the Docker network setup. This affects only direct callers, not visitors of the web app.
 
 Logs: `$COMPOSE logs -f api worker` (Pino JSON with `correlationId`, PII redacted). Docker rotates them (`10m × 5`).
+
+### Memory budget on the CPX11
+
+A container above its limit is killed and restarted, because containers get no swap. Highest use in the local load test (built images, 2 cores, file cache not counted because the kernel can drop it):
+
+| Service | Limit | Mixed load, 200 live streams, hostile files | 5 voice notes of 12 MB while indexing PDFs | 5 uploads of 10 MB during an import |
+|---|---|---|---|---|
+| API | 704 MB | 60% | 20% | 79% |
+| Worker | 576 MB | 67% | 74% | 20% |
+| Redis | 320 MB | 6% | 6% | 7% |
+| Caddy | 128 MB | 52% | 13% | 25% |
+
+- All four together stayed below 900 MB.
+- Both processes grow during the first 25 minutes and then stayed level (40-minute run: API about 220 MB, worker about 155 MB). The soak's trend check, which compares the second quarter with the last, can fail because of that. In the 2 h run, judge a leak by minutes 60-90 against 90-120, plus the live heap.
+- Each process analyses one photo or voice note at a time. Without that, five 12 MB voice notes killed a 512 MB worker.
+- These numbers come from an ARM laptop. Repeat `s2`, `s3` and the 2 h soak on a real CPX11 before launch.
+
+**Repeating the load test** (never in the Compose project of the live stack): start the stack as described at the top of `docker-compose.loadtest.yml`, then from `apps/api` run `LOADTEST_STORAGE=<same folder> npx tsx scripts/soak-test.ts s2`. The other scenarios are listed at the top of that script; `soak` runs for `SOAK_MINUTES` (default 120). Recreate the containers before each scenario.
 
 ## 5. Vercel (`iad1`)
 
@@ -178,27 +215,61 @@ How it is secured:
 
 Migrations follow **expand → deploy → contract**: a release may only *add* nullable or defaulted columns, tables, indexes (`CREATE INDEX CONCURRENTLY` for large tables) and functions. Drops and renames ship in a *later* release, once no running image reads them.
 
+Wait until the release workflow has pushed the images (§4), then:
+
 ```bash
 cd /opt/stratosfera && git fetch && git checkout <release-tag>
-export STRATOSFERA_TAG=<release-tag>
-$COMPOSE build api worker migrate
+# set STRATOSFERA_TAG=<short-sha> of that tag in .env.production; note the previous value
+$COMPOSE --profile migrate pull
 # 1. Safety net: a Neon branch from "now" (instant, copy-on-write)
 #    Neon console → Branches → Create branch "pre-<release-tag>"  (or: neonctl branches create --name pre-<tag>)
 # 2. Expand-only schema change
 $COMPOSE --profile migrate run --rm migrate
-# 3. Roll the processes (old containers drain for up to 30 s)
+# 3. Roll the processes
 $COMPOSE up -d --no-deps worker
 $COMPOSE up -d --no-deps api
+#    Only if infra/caddy/Caddyfile changed (a few seconds of downtime):
+$COMPOSE up -d --no-deps --force-recreate caddy
 $COMPOSE ps && curl -fsS https://api.stratosfera.io/health/ready
+# 4. Free disk space: keep the last 3 releases for a rollback, remove older ones by name
+docker image ls 'ghcr.io/yeghiazaryanc/stratosfera/*'
+docker image rm ghcr.io/yeghiazaryanc/stratosfera/{api,worker,migrate}:<old-short-sha>
 ```
 
-During `up -d api` Caddy keeps the connection open and retries for a few seconds while the new container starts. Users may see a short pause, but requests are not dropped. Webhooks that fail are retried by Meta and Paddle, and duplicates are absorbed by the idempotency ledgers.
+During `up -d api` Caddy holds new requests for up to 10 s and connects as soon as the new container answers (`lb_try_duration` in the Caddyfile). It only repeats failed connection attempts: a request that already reached the API is never sent a second time, except a `GET`.
+
+- **Do not go back to Caddy 2.8.** There a `POST` or `PATCH` that arrives during the swap still gets a 502 (measured: 2-3 of 200 webhooks). The image is pinned to `2.11.9-alpine`; repeat scenario `s6` before changing it.
+- **A rare 502 remains:** a `POST` sent in the instant the old API closes its idle connections (measured: 2 of about 1,800 webhooks over 9 swaps). Caddy cannot know whether the API got it, so it does not send it again.
+- If the container needs longer than 10 s, everyone gets an error. Meta and Paddle send failed webhooks again, and duplicates are absorbed by the idempotency ledgers; a user has to repeat the action.
 
 **Rollback:**
 
-1. **Code only (the usual case):** `export STRATOSFERA_TAG=<previous-tag>` → `$COMPOSE up -d --no-deps worker api`. Expand-only migrations stay compatible with the previous image.
+1. **Code only (the usual case):** set `STRATOSFERA_TAG` to the previous short SHA → `$COMPOSE up -d --no-deps worker api`. An added column with a default does not disturb the previous image. **A new CHECK constraint can:** an image older than migrations `0010` / `0011` needs the SQL below first.
 2. **Data or schema damage:** in Neon, **restore** the branch to the point in time before the release (or promote the `pre-<release-tag>` branch), then roll back the code as in step 1. Paddle and Meta events received since then are re-delivered when you replay them from their dashboards.
 3. Never hand-edit `_prisma_migrations`. To revert a schema change, write a new forward migration.
+
+**Rolling back to an image older than `0010` / `0011`.** That code does not know timed pauses or price statuses, so "Resume AI" on a paused conversation and price edits of unpriced services fail on a CHECK. Stop `api` and `worker`, run this as `stratosfera_migrator`, then start the old image:
+
+```sql
+-- Note these first: the old code shows them with a price of 0.
+SELECT id, tenant_id, name, price_status FROM services WHERE price_status <> 'SET';
+
+BEGIN;
+-- Pauses that have ended go back to the AI ...
+UPDATE conversations
+   SET mode = 'AI', ai_paused_until = NULL, handoff_reason = NULL, human_takeover_at = NULL
+ WHERE ai_paused_until <= now();
+-- ... and running ones become permanent handovers (staff resume them by hand).
+UPDATE conversations SET ai_paused_until = NULL WHERE ai_paused_until IS NOT NULL;
+UPDATE services SET price_status = 'SET' WHERE price_status <> 'SET';
+COMMIT;
+```
+
+**Release with migration `0014_calendar_sync_sweeper`** (calendar sync that repairs itself):
+
+- It locks `bookings` briefly and gives up after 5 s. If it fails, nothing is applied; run `prisma migrate resolve --rolled-back 0014_calendar_sync_sweeper` as the migrator, then migrate again.
+- Rolling the code back works without SQL; the old calendar bugs return. **Before rolling forward again**, stop `api` and `worker` and run `UPDATE bookings SET external_calendar_id = NULL WHERE external_calendar_id IS NOT NULL;` as `stratosfera_migrator`, because the old code moves events without updating that column.
+- Within 5 minutes of the start, the sweeper picks up every booking that was left out of sync earlier.
 
 **First release with migration `0012_ai_turn_reliability`** (AI reply state moves from Redis to Postgres):
 
@@ -242,13 +313,17 @@ During `up -d api` Caddy keeps the connection open and retries for a few seconds
 | `security.refresh_grace_exhausted` | More than 5 extra refreshes of one session within 10 s; the session was kept |
 | `security.client_ip_signature_invalid` | Rejected client IP header. Occasional: someone probing. Constant: the two `EDGE_PROXY_SECRET` values or clocks differ |
 
-**Log alerts for AI replies** (IDs only, no customer data):
+**Log alerts** (IDs only, no customer data):
 
 | `alert` | Meaning | What to do |
 |---|---|---|
 | `ambiguous_send` | Meta did not confirm a reply (timeout, dropped connection, crash). It is never resent, to avoid duplicates | Open the conversation, check on the phone whether the customer got it, and reply by hand if not |
 | `ai_turn_abandoned` | A turn stayed unfinished after about an hour of retries | Reply by hand; check OpenAI, Meta, email and Redis health. A staff note is in the thread unless the reply was, or may have been, delivered. `alertLost: true` means a handoff email never reached every manager; that always leaves a note |
-| `worker_job_final_failure` | A job used up its retries. For `ai-reply-debounce` the sweeper usually still recovers the turn | Look for one of the two alerts above for the same conversation |
+| `worker_job_final_failure` | A job used up its retries. For `ai-reply-debounce` and `calendar-sync` a sweeper usually still recovers it | Look for `ai_turn_abandoned`, `ambiguous_send` or `calendar_sync_abandoned` for the same conversation or booking |
+| `calendar_sync_abandoned` | A booking and its Google event still differ after about 16 hours of retries; the booking shows "sync failed" | Correct the event by hand, or fix the Google connection: reconnecting retries all of them |
+| `redis_memory_high` | Redis is above 70% of `maxmemory`. When it is full, webhooks and background jobs fail. Fires again only after dropping below 60% | Look for a queue that keeps growing (`$COMPOSE logs worker`) and fix its cause. Raise `REDIS_MAXMEMORY` only together with the container's `mem_limit` (at least twice as large) |
+
+These are log lines only. Nothing notifies a person until an external log-alert service is connected.
 
 ## 10. Go-live checklist (attach screenshots to the hand-off)
 

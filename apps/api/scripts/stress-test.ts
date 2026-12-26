@@ -27,6 +27,7 @@ import {
   ChannelsResponseSchema,
   ENGAGEMENT_QUEUE,
   ErrorResponseSchema,
+  INBOX_STREAM_REPLACED_EVENT,
   InboxStreamEventSchema,
   KNOWLEDGE_INDEXING_QUEUE,
   META_INBOUND_QUEUE,
@@ -293,6 +294,8 @@ interface SseStream {
   status: number;
   events: SseEvent[];
   error: string | null;
+  /** The server closed it. */
+  ended: boolean;
   abort: () => void;
   finished: Promise<void>;
 }
@@ -308,6 +311,7 @@ async function openSse(baseUrl: string, cookie: string, tenantIndex: number): Pr
     status: res.status,
     events: [],
     error: null,
+    ended: false,
     abort: () => {
       controller.abort();
     },
@@ -324,7 +328,10 @@ async function openSse(baseUrl: string, cookie: string, tenantIndex: number): Pr
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) return;
+        if (done) {
+          stream.ended = true;
+          return;
+        }
         buffer += decoder.decode(value, { stream: true });
         let boundary = buffer.indexOf('\n\n');
         while (boundary !== -1) {
@@ -335,7 +342,9 @@ async function openSse(baseUrl: string, cookie: string, tenantIndex: number): Pr
             .filter((line) => line.startsWith('data: '))
             .map((line) => line.slice('data: '.length))
             .join('\n');
-          if (data !== '') {
+          // The "replaced by a newer tab" notice is a named event, not an inbox event.
+          const replaced = frame.startsWith(`event: ${INBOX_STREAM_REPLACED_EVENT}\n`);
+          if (data !== '' && !replaced) {
             const parsed = InboxStreamEventSchema.safeParse(parseJson(data));
             if (parsed.success) {
               stream.events.push({
@@ -1030,11 +1039,15 @@ async function scenarioSse(ctx: Ctx): Promise<ScenarioResult> {
       fifth.status === 200,
       `status=${String(fifth.status)}`,
     );
+    // Over the cap the newest tab wins: the user's oldest stream is ended.
+    const ended = (): number => streams.filter((s) => s.ended).length;
+    const deadline = performance.now() + 2_000;
+    while (performance.now() < deadline && ended() < 1) await sleep(20);
     check(
       result,
-      '6th stream for a user -> 429',
-      sixth.status === 429,
-      `status=${String(sixth.status)}`,
+      '6th stream for a user -> 200, oldest one ended',
+      sixth.status === 200 && ended() === 1,
+      `status=${String(sixth.status)} ended=${String(ended())}`,
     );
 
     // Let the shared Redis subscriber finish SUBSCRIBE for every tenant channel.
@@ -1056,7 +1069,9 @@ async function scenarioSse(ctx: Ctx): Promise<ScenarioResult> {
           headers: { 'x-hub-signature-256': signMetaPayload(raw, ctx.metaSecret) },
         });
         result.samples.push(res.sample);
-        const mine = streams.filter((s) => s.tenantIndex === tenant.index && s.status === 200);
+        const mine = streams.filter(
+          (s) => s.tenantIndex === tenant.index && s.status === 200 && !s.ended,
+        );
         const deadline = sent + 5_000;
         const firstEvent = (s: SseStream): SseEvent | undefined =>
           s.events.find((e) => e.type === 'message.created' && e.receivedAt >= sent);

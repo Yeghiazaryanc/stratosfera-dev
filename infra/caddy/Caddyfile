@@ -41,8 +41,19 @@
 	reverse_proxy api:4000 {
 		# SSE (Live Inbox): flush every event immediately, never buffer.
 		flush_interval -1
+		# While the API container is replaced, wait for the new one instead of
+		# answering 502. Applies when no connection could be made; a request that
+		# reached the API is not sent again unless it is a GET.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+		# Do not go back to Caddy 2.8: there a failed attempt closes the request
+		# body, so webhooks still end in a 502. Do not add `request_buffers`
+		# either: in our load test on 2.8 it damaged a request body (scenario S6 in
+		# apps/api/scripts/soak-test.ts).
 		health_uri /health/live
-		health_interval 15s
+		# Shorter than lb_try_duration, or a check that failed during the swap would
+		# keep the new container marked as down for longer than requests wait.
+		health_interval 2s
 		health_timeout 5s
 	}
 

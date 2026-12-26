@@ -4,6 +4,7 @@
 #   docker compose --env-file .env.production -f docker-compose.prod.yml --profile migrate run --rm migrate
 #   docker compose --env-file .env.production -f docker-compose.prod.yml up -d
 #
+# On a 2 GB server add `-f docker-compose.cpx11.yml` (limits, registry images).
 # PostgreSQL is Neon (aws-us-east-1); the web app is Vercel (iad1). See docs/DEPLOYMENT.md.
 name: stratosfera
 
@@ -28,7 +29,7 @@ x-app: &app
 
 services:
   caddy:
-    image: caddy:2.8-alpine
+    image: caddy:2.11.9-alpine
     restart: unless-stopped
     ports:
       - '80:80'
@@ -61,7 +62,7 @@ services:
         printf 'requirepass "%s"\n' "$$REDIS_PASSWORD" > /tmp/redis.conf
         exec redis-server /tmp/redis.conf \
           --appendonly yes --appendfsync everysec \
-          --maxmemory 256mb --maxmemory-policy noeviction \
+          --maxmemory "$${REDIS_MAXMEMORY:-256mb}" --maxmemory-policy noeviction \
           --protected-mode yes
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
@@ -116,6 +117,8 @@ services:
       target: worker
     # Needs egress (OpenAI, Meta Graph, Resend, Google, Neon) + Redis.
     networks: [edge, backend]
+    # Longer than the worker's own 30 s limit, so it exits before Docker kills it.
+    stop_grace_period: 40s
 
   # One-shot schema migration (migrator role via DIRECT_URL). Run before `up -d`.
   migrate:

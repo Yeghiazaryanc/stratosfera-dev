@@ -1,0 +1,55 @@
+# Overlay for a 2 vCPU / 2 GB server (Hetzner CPX11): memory and CPU budget.
+# Needs Docker Compose v2.24.4+ (`!reset`).
+#
+#   docker compose --env-file .env.production \
+#     -f docker-compose.prod.yml -f docker-compose.cpx11.yml up -d
+#
+# `memswap_limit` equals `mem_limit`, so containers never swap: a leak ends in a
+# restart of one container instead of a frozen server. The limits are ceilings;
+# docs/DEPLOYMENT.md has the measured peaks. Images come from the registry, the
+# server never builds them.
+
+services:
+  caddy:
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpu_shares: 1024
+    environment:
+      GOMEMLIMIT: 100MiB
+
+  redis:
+    # An AOF rewrite can briefly need up to twice `maxmemory`.
+    mem_limit: 320m
+    memswap_limit: 320m
+    cpu_shares: 2048
+    environment:
+      REDIS_MAXMEMORY: 160mb
+
+  api:
+    image: ${STRATOSFERA_REGISTRY:?STRATOSFERA_REGISTRY is required}/api:${STRATOSFERA_TAG:?STRATOSFERA_TAG is required}
+    build: !reset null
+    mem_limit: 704m
+    memswap_limit: 704m
+    cpu_shares: 1024
+    environment:
+      # Migrator credentials (BYPASSRLS) from the shared env file: only `migrate` needs them.
+      DIRECT_URL: ''
+      # Main process only: the file parser child starts with its own limits.
+      NODE_OPTIONS: --max-old-space-size=384
+
+  worker:
+    image: ${STRATOSFERA_REGISTRY:?STRATOSFERA_REGISTRY is required}/worker:${STRATOSFERA_TAG:?STRATOSFERA_TAG is required}
+    build: !reset null
+    mem_limit: 576m
+    memswap_limit: 576m
+    cpu_shares: 512
+    cpus: 1.5
+    environment:
+      DIRECT_URL: ''
+      NODE_OPTIONS: --max-old-space-size=256
+
+  migrate:
+    image: ${STRATOSFERA_REGISTRY:?STRATOSFERA_REGISTRY is required}/migrate:${STRATOSFERA_TAG:?STRATOSFERA_TAG is required}
+    build: !reset null
+    mem_limit: 384m
+    memswap_limit: 384m
