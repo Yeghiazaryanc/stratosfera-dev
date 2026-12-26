@@ -37,6 +37,24 @@ export interface RateLimitConfig {
   resetPassword: RateLimitRule;
   /** POST /sandbox/conversations/:id/messages, per tenant. */
   sandboxMessages: RateLimitRule;
+  /** Sandbox photos and voice notes, per tenant (on top of `sandboxMessages`). */
+  sandboxMedia: RateLimitRule;
+  /**
+   * Sandbox AI turns per day, per tenant. Both rules use the same counter, so an
+   * upgrade raises the cap at once. Kept in Redis: deleting a session must not reset it.
+   */
+  sandboxDayTrial: RateLimitRule;
+  sandboxDayPaid: RateLimitRule;
+  /** Knowledge sources created, uploaded, imported or re-indexed, per tenant. */
+  knowledgeIndex: RateLimitRule;
+  knowledgeIndexDay: RateLimitRule;
+  /** Knowledge document saves and line toggles (each re-indexes), per tenant. */
+  knowledgeEdit: RateLimitRule;
+  knowledgeEditDay: RateLimitRule;
+  /** POST /templates/:key/apply (embeds synchronously), per tenant. */
+  templateApply: RateLimitRule;
+  /** POST /billing/checkout (several Paddle calls), per tenant. */
+  billingCheckout: RateLimitRule;
   /** POST /knowledge/search, per tenant. */
   knowledgeSearch: RateLimitRule;
   /** POST /knowledge/url (outbound fetches), per tenant. */
@@ -64,6 +82,15 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   forgotPasswordEmail: { limit: 10, windowSec: 60 * 60 },
   resetPassword: { limit: 30, windowSec: 15 * 60 },
   sandboxMessages: { limit: 30, windowSec: 5 * 60 },
+  sandboxMedia: { limit: 10, windowSec: 10 * 60 },
+  sandboxDayTrial: { limit: 100, windowSec: 24 * 60 * 60 },
+  sandboxDayPaid: { limit: 500, windowSec: 24 * 60 * 60 },
+  knowledgeIndex: { limit: 20, windowSec: 10 * 60 },
+  knowledgeIndexDay: { limit: 100, windowSec: 24 * 60 * 60 },
+  knowledgeEdit: { limit: 60, windowSec: 10 * 60 },
+  knowledgeEditDay: { limit: 300, windowSec: 24 * 60 * 60 },
+  templateApply: { limit: 10, windowSec: 10 * 60 },
+  billingCheckout: { limit: 10, windowSec: 10 * 60 },
   knowledgeSearch: { limit: 60, windowSec: 5 * 60 },
   knowledgeUrlImport: { limit: 10, windowSec: 10 * 60 },
   servicesImport: { limit: 10, windowSec: 10 * 60 },

@@ -337,6 +337,8 @@ export const hy = {
     newSession: 'Նոր զրույց',
     newSessionFailed: 'Չհաջողվեց սկսել նոր զրույց',
     budgetReached: 'Ամսական թոքենների սահմանաչափը սպառված է',
+    planRequired: 'Անհրաժեշտ է ակտիվ փաթեթ',
+    openBilling: 'Բացել վճարումների էջը',
     slowDown: 'Մի փոքր դանդաղեցրեք',
     aiFailed: 'AI-ն չկարողացավ պատասխանել',
     emptyTitle: 'Թեստային զրույցներ դեռ չկան',

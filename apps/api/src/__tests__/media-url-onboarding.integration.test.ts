@@ -14,7 +14,7 @@ import {
   ServiceImportResultSchema,
   ServicePageSchema,
 } from '@stratosfera/shared';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '../lib/logger';
 import { MockEmbeddingProvider } from '../modules/ai/mock-embedding-provider';
 import type { AnalyzeImageInput } from '../modules/ai/media-provider';
@@ -389,25 +389,73 @@ describe('Sandbox multimodal (MockMediaProvider)', () => {
       }
     }
     const busyApp = buildTestApp({ mediaProvider: new SlowMediaProvider() });
-    const { agent, me } = await fixtures.registerOwner(busyApp, 'media-busy');
-    await agent.patch('/api/v1/ai-config').send({ visionEnabled: true }).expect(200);
-    const upload = async () => {
-      const id = await newConversation(agent);
-      const res = await agent
+    // Two uploads per workspace: more from one of them would be its own 429.
+    const chats: { owner: Owner; id: string }[] = [];
+    for (const label of ['media-busy-a', 'media-busy-b', 'media-busy-c']) {
+      const owner = await fixtures.registerOwner(busyApp, label);
+      await owner.agent.patch('/api/v1/ai-config').send({ visionEnabled: true }).expect(200);
+      for (let i = 0; i < 2; i += 1) {
+        chats.push({ owner, id: await newConversation(owner.agent) });
+      }
+    }
+    const upload = async ({ owner, id }: (typeof chats)[number]) => {
+      const res = await owner.agent
         .post(`/api/v1/sandbox/conversations/${id}/media`)
         .attach('file', PNG, { filename: 'photo.png', contentType: 'image/png' });
       if (res.status === 503) release(); // the refused one lets the others go on
-      return { id, res };
+      return { id, res, tenantId: owner.me.tenant.id };
     };
     // One runs, four wait, the sixth is refused.
-    const all = await Promise.all(Array.from({ length: 6 }, upload));
+    const all = await Promise.all(chats.map(upload));
     expect(all.map((u) => u.res.status).sort()).toEqual([200, 200, 200, 200, 200, 503]);
     const refused = all.find((u) => u.res.status === 503);
     expect(ErrorResponseSchema.parse(refused?.res.body).error.code).toBe('SERVICE_UNAVAILABLE');
-    const messages = await withTenantContext(me.tenant.id, (tx) =>
+    const messages = await withTenantContext(refused?.tenantId ?? '', (tx) =>
       tx.message.findMany({ where: { conversationId: refused?.id ?? '' } }),
     );
     expect(messages.map((m) => m.senderType)).toEqual(['CUSTOMER']); // no "AI failed" note
+  });
+
+  it('one workspace holds at most two media places; another one still gets an answer', async () => {
+    const waiting: (() => void)[] = [];
+    let hold = true;
+    class HeldMediaProvider extends MockMediaProvider {
+      override async analyzeImage(input: AnalyzeImageInput, signal: AbortSignal) {
+        if (hold) await new Promise<void>((resolve) => waiting.push(resolve));
+        return super.analyzeImage(input, signal);
+      }
+    }
+    const heldApp = buildTestApp({ mediaProvider: new HeldMediaProvider() });
+    const a = await fixtures.registerOwner(heldApp, 'media-cap-a');
+    const b = await fixtures.registerOwner(heldApp, 'media-cap-b');
+    for (const { agent } of [a, b]) {
+      await agent.patch('/api/v1/ai-config').send({ visionEnabled: true }).expect(200);
+    }
+    const chatOf = new Map([
+      [a, await newConversation(a.agent)],
+      [b, await newConversation(b.agent)],
+    ]);
+    const send = async (owner: Owner) =>
+      owner.agent
+        .post(`/api/v1/sandbox/conversations/${chatOf.get(owner) ?? ''}/media`)
+        .attach('file', PNG, { filename: 'photo.png', contentType: 'image/png' });
+    const statuses: number[] = [];
+    const three = [a, a, a].map(async (owner) => {
+      const res = await send(owner);
+      statuses.push(res.status);
+      if (res.status === 429) expect(res.headers['retry-after']).toBe('5');
+    });
+    await vi.waitFor(() => {
+      expect(statuses).toEqual([429]);
+      expect(waiting).toHaveLength(1);
+    });
+    const fromB = send(b);
+    hold = false;
+    for (const go of waiting) go();
+    expect((await fromB).status).toBe(200);
+    await Promise.all(three);
+    expect(statuses.sort()).toEqual([200, 200, 429]);
+    expect((await send(a)).status).toBe(200);
   });
 
   it('voice note → STT → AI reply → TTS voice reply (isVoiceReply) with strict IDOR on media', async () => {

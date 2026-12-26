@@ -17,6 +17,7 @@ import {
   type SendSandboxMediaFields,
   type SendSandboxMessageRequest,
   type SendSandboxMessageResponse,
+  type SubscriptionStatus,
   type Telemetry,
 } from '@stratosfera/shared';
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
@@ -24,6 +25,7 @@ import type { Logger } from '../../lib/logger';
 import { SerialQueueFullError } from '../../lib/serial';
 import { ObjectNotFoundError, type ObjectStorage } from '../../lib/storage/object-storage';
 import type { AuthContext } from '../auth/auth-context';
+import { effectiveStatus, isEntitled, loadSubscription } from '../billing/quota.service';
 import type { EmbeddingProvider } from '../ai/embedding-provider';
 import { type MediaProvider, MediaProviderError, type MediaTokenUsage } from '../ai/media-provider';
 import { MEDIA_EXT_BY_MIME, normalizeDeclaredMime, sniffMediaType } from '../ai/media-sniff';
@@ -518,6 +520,22 @@ export function createSandboxService(deps: SandboxServiceDeps) {
   }
 
   return {
+    /** Sandbox AI costs real money, so it needs a running trial or an active plan. */
+    async requireActivePlan(tenantId: string): Promise<SubscriptionStatus> {
+      const current = now();
+      const sub = await withTenantContext(tenantId, (tx) =>
+        loadSubscription(tx, tenantId, current),
+      );
+      const status = effectiveStatus(sub, current);
+      if (!isEntitled(status)) {
+        throw new AppError(
+          'SUBSCRIPTION_REQUIRED',
+          'Your trial or subscription is not active. Choose a plan in Billing to use the test chat.',
+        );
+      }
+      return status;
+    },
+
     async list(tenantId: string): Promise<SandboxConversation[]> {
       const rows = await withTenantContext(tenantId, (tx) =>
         tx.conversation.findMany({

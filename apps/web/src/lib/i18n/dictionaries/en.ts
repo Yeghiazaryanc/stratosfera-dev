@@ -335,6 +335,8 @@ export const en = {
     newSession: 'New session',
     newSessionFailed: 'Could not start a new session',
     budgetReached: 'Monthly token budget reached',
+    planRequired: 'An active plan is needed',
+    openBilling: 'Open Billing',
     slowDown: 'Slow down a little',
     aiFailed: 'The AI could not reply',
     emptyTitle: 'No test sessions yet',

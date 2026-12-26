@@ -7,7 +7,9 @@ import {
   resolveIndustryKey,
 } from '@stratosfera/shared';
 import { type RequestHandler, Router } from 'express';
+import type { RateLimitRule, RateLimiter } from '../../lib/rate-limiter';
 import { requireRole } from '../../middleware/auth';
+import { tenantRateLimit } from '../../middleware/rate-limit';
 import { getAuth } from '../auth/auth-context';
 import { parseIdParams } from '../shared/params';
 import type { TemplatesService } from './templates.service';
@@ -15,6 +17,8 @@ import type { TemplatesService } from './templates.service';
 export interface TemplatesRouterDeps {
   authenticate: RequestHandler;
   templatesService: TemplatesService;
+  rateLimiter: RateLimiter;
+  applyRateLimit: RateLimitRule;
 }
 
 export function createTemplatesRouter(deps: TemplatesRouterDeps): Router {
@@ -28,7 +32,8 @@ export function createTemplatesRouter(deps: TemplatesRouterDeps): Router {
   });
 
   /** `:key` is a catalog key (`dental`) or a legacy v1 slug (`dental-clinic`). */
-  router.post('/:key/apply', requireRole(...MANAGER_ROLES), async (req, res) => {
+  const applyLimiter = tenantRateLimit(deps.rateLimiter, [['template-apply', deps.applyRateLimit]]);
+  router.post('/:key/apply', requireRole(...MANAGER_ROLES), applyLimiter, async (req, res) => {
     const { key } = parseIdParams(req.params, TemplateKeyParamsSchema, 'Template');
     const industryKey = resolveIndustryKey(key);
     if (industryKey === null) throw new AppError('NOT_FOUND', 'Template not found');

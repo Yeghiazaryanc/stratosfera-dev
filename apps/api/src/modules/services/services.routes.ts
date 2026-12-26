@@ -16,6 +16,7 @@ import type { RateLimitRule, RateLimiter } from '../../lib/rate-limiter';
 import { requireRole } from '../../middleware/auth';
 import { requireUploadedFile, singleFileUpload } from '../../middleware/multipart';
 import { rateLimit } from '../../middleware/rate-limit';
+import type { TenantSlot } from '../../middleware/tenant-slot';
 import { getAuth } from '../auth/auth-context';
 import { toServiceDto } from '../shared/dto';
 import { clientGoneSignal } from '../shared/file-parse-errors';
@@ -27,6 +28,8 @@ export interface ServicesRouterDeps {
   authenticate: RequestHandler;
   rateLimiter: RateLimiter;
   importRateLimit: RateLimitRule;
+  /** Shared with the website import: both use the same file parser. */
+  importSlot: TenantSlot;
   fileParser: FileParser;
 }
 
@@ -49,12 +52,13 @@ export function createServicesRouter(deps: ServicesRouterDeps): Router {
     '/import',
     managersOnly,
     importLimiter,
+    deps.importSlot.acquire,
     singleFileUpload({
       field: 'file',
       maxBytes: SERVICES_IMPORT_MAX_BYTES,
       tooLargeMessage: 'The file must be 2 MB or smaller',
     }),
-    async (req, res) => {
+    deps.importSlot.run(async (req, res) => {
       const auth = getAuth(req);
       const fields = ServiceImportFieldsSchema.parse({ ...req.query, ...req.body });
       const file = requireUploadedFile(req.file);
@@ -74,7 +78,7 @@ export function createServicesRouter(deps: ServicesRouterDeps): Router {
         importServices(tx, auth, rows, fields.mode, req.correlationId),
       );
       res.json(result);
-    },
+    }),
   );
 
   router.get('/', async (req, res) => {

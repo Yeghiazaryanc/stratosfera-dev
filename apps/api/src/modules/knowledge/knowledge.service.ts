@@ -468,10 +468,15 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
       };
     },
 
+    /**
+     * The first confirmation was paid for at presign. Confirming a FAILED upload
+     * again starts another indexing run, so `chargeRepeat` counts it first.
+     */
     async confirmUpload(
       auth: AuthContext,
       id: string,
       correlationId: string,
+      chargeRepeat: () => Promise<void>,
     ): Promise<KnowledgeSourceDto> {
       const source = await withTenantContext(auth.tenantId, (tx) => findSource(tx, id));
       if (source.storageKey === null || source.type === 'URL') {
@@ -480,6 +485,7 @@ export function createKnowledgeService(deps: KnowledgeServiceDeps) {
       if (source.status === 'INDEXING' || source.status === 'READY') {
         throw new AppError('CONFLICT', 'This upload has already been confirmed');
       }
+      if (source.status === 'FAILED') await chargeRepeat();
       const head = await storage.headObject(source.storageKey);
       if (head === null) {
         throw new AppError('CONFLICT', 'The file has not been uploaded yet');

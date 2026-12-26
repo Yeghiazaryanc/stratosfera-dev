@@ -6,13 +6,17 @@ import {
   PortalResponseSchema,
 } from '@stratosfera/shared';
 import { type RequestHandler, Router } from 'express';
+import type { RateLimitRule, RateLimiter } from '../../lib/rate-limiter';
 import { requireRole } from '../../middleware/auth';
+import { tenantRateLimit } from '../../middleware/rate-limit';
 import { getAuth } from '../auth/auth-context';
 import type { BillingService } from './billing.service';
 
 export function createBillingRouter(deps: {
   authenticate: RequestHandler;
   billingService: BillingService;
+  rateLimiter: RateLimiter;
+  checkoutRateLimit: RateLimitRule;
 }): Router {
   const { billingService } = deps;
   const router = Router();
@@ -24,7 +28,10 @@ export function createBillingRouter(deps: {
   });
 
   // Billing mutations: OWNER | ADMIN only (object-level RBAC on top of RLS).
-  router.post('/checkout', requireRole(...MANAGER_ROLES), async (req, res) => {
+  const checkoutLimiter = tenantRateLimit(deps.rateLimiter, [
+    ['billing-checkout', deps.checkoutRateLimit],
+  ]);
+  router.post('/checkout', requireRole(...MANAGER_ROLES), checkoutLimiter, async (req, res) => {
     const { plan } = CheckoutRequestSchema.parse(req.body);
     const result = await billingService.checkout(getAuth(req), plan, req.correlationId);
     res.json(CheckoutResponseSchema.parse(result));

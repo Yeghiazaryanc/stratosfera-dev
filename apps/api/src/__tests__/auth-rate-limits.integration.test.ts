@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { type AddressInfo, type Server, type Socket, connect, createServer } from 'node:net';
 import { ErrorResponseSchema } from '@stratosfera/shared';
 import { CLIENT_IP_HEADER, signClientIp } from '@stratosfera/shared/server';
 import type { Express } from 'express';
@@ -15,6 +14,7 @@ import {
   createRateLimitRedisClient,
   createRedisClient,
 } from '../lib/redis';
+import { createStallingProxy } from './helpers/stalling-proxy';
 import {
   AUTH_COOKIE,
   TEST_PASSWORD,
@@ -251,43 +251,6 @@ describe('auth rate limits on real Redis', () => {
   });
 });
 
-/** TCP proxy in front of the real Redis that can stop forwarding, like a stalled server. */
-async function createStallingProxy() {
-  const target = new URL(REDIS_URL);
-  const sockets = new Set<Socket>();
-  const clients = new Set<Socket>();
-  const server: Server = createServer((client) => {
-    const upstream = connect(Number(target.port || '6379'), target.hostname);
-    for (const socket of [client, upstream]) {
-      sockets.add(socket);
-      socket.on('error', () => socket.destroy());
-    }
-    clients.add(client);
-    client.pipe(upstream).pipe(client);
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  if (address === null || typeof address === 'string') throw new Error('proxy has no port');
-  const { port }: AddressInfo = address;
-  return {
-    url: `redis://127.0.0.1:${String(port)}${target.pathname}`,
-    stall() {
-      for (const client of clients) {
-        client.unpipe();
-        client.pause();
-      }
-    },
-    async stop() {
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve) =>
-        server.close(() => {
-          resolve();
-        }),
-      );
-    },
-  };
-}
-
 describe('Redis outage', () => {
   /** Login fails closed and quickly; refresh does not depend on Redis at all. */
   async function expectDegraded(app: Express, refreshToken: string) {
@@ -308,7 +271,7 @@ describe('Redis outage', () => {
   }
 
   it('stalled, then stopped: login answers 503 in about a second, refresh keeps working', async () => {
-    const proxy = await createStallingProxy();
+    const proxy = await createStallingProxy(REDIS_URL);
     const { logger, output } = createCapturingLogger();
     const client = createRateLimitRedisClient(proxy.url, logger);
     expect(client.options.enableOfflineQueue).toBe(false);

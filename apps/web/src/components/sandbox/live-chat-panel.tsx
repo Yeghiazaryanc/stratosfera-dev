@@ -2,6 +2,7 @@
 
 import type { MessageContentType, Telemetry } from '@stratosfera/shared';
 import { BotIcon, FlaskConicalIcon, Loader2Icon, RotateCcwIcon } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
 import { ErrorState } from '@/components/async-states';
@@ -18,12 +19,13 @@ import {
   useSendSandboxMessage,
 } from '@/hooks/use-sandbox';
 import { useAiConfig } from '@/hooks/use-ai-config';
-import { errorMessage, isApiError } from '@/lib/api-client';
+import { errorMessage } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
 import { ChatComposer, type ComposerMedia } from './chat-composer';
 import { MessageList } from './message-list';
 import { SAMPLE_PROMPTS } from './sample-prompts';
+import { describeTurnFailure } from './turn-failure';
 
 export function BotOnlineBadge() {
   const { t } = useI18n();
@@ -58,6 +60,7 @@ export function LiveChatPanel({
   footer?: ReactNode;
 }) {
   const { t } = useI18n();
+  const router = useRouter();
   const conversations = useSandboxConversations();
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -85,12 +88,24 @@ export function LiveChatPanel({
     }
   };
 
-  const failureTitle = (err: unknown) =>
-    isApiError(err) && err.code === 'TOKEN_BUDGET_EXCEEDED'
-      ? t.sandbox.budgetReached
-      : isApiError(err) && err.code === 'RATE_LIMITED'
-        ? t.sandbox.slowDown
-        : t.sandbox.aiFailed;
+  const showFailure = (err: unknown, retry?: () => void) => {
+    const { title, action } = describeTurnFailure(err);
+    const button =
+      action === 'billing'
+        ? {
+            label: t.sandbox.openBilling,
+            onClick: () => {
+              router.push('/billing');
+            },
+          }
+        : retry === undefined
+          ? undefined
+          : { label: t.common.retry, onClick: retry };
+    toast.error(t.sandbox[title], {
+      description: errorMessage(err),
+      ...(button !== undefined && { action: button }),
+    });
+  };
 
   /** Photo / voice note turn; the attachment stays in the composer on failure. */
   const sendMediaMessage = async (media: ComposerMedia) => {
@@ -100,7 +115,7 @@ export function LiveChatPanel({
       onTelemetry?.(result.telemetry);
       return true;
     } catch (err: unknown) {
-      toast.error(failureTitle(err), { description: errorMessage(err) });
+      showFailure(err);
       return false;
     }
   };
@@ -112,10 +127,7 @@ export function LiveChatPanel({
       onTelemetry?.(result.telemetry);
       return true;
     } catch (err: unknown) {
-      toast.error(failureTitle(err), {
-        description: errorMessage(err),
-        action: { label: t.common.retry, onClick: () => void sendMessage(body, contentType) },
-      });
+      showFailure(err, () => void sendMessage(body, contentType));
       return false;
     }
   };

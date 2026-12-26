@@ -2,6 +2,7 @@ import { AppError } from '@stratosfera/shared';
 import { rateLimitIpKey } from '@stratosfera/shared/server';
 import type { Request, RequestHandler, Response } from 'express';
 import type { RateLimitRule, RateLimiter } from '../lib/rate-limiter';
+import { getAuth } from '../modules/auth/auth-context';
 
 export interface RateLimitOptions {
   limiter: RateLimiter;
@@ -37,6 +38,31 @@ export async function enforceRateLimit(
 export function rateLimit({ limiter, name, rule, key }: RateLimitOptions): RequestHandler {
   return async (req, res, next) => {
     await enforceRateLimit(res, limiter, `${name}:${key(req)}`, rule);
+    next();
+  };
+}
+
+export type TenantBucket = readonly [name: string, rule: RateLimitRule];
+
+/** Counts one hit in each per-tenant bucket, in order (behind `requireAuth`). */
+export async function enforceTenantLimits(
+  req: Request,
+  res: Response,
+  limiter: RateLimiter,
+  buckets: readonly TenantBucket[],
+): Promise<void> {
+  const { tenantId } = getAuth(req);
+  for (const [name, rule] of buckets) {
+    await enforceRateLimit(res, limiter, `${name}:${tenantId}`, rule);
+  }
+}
+
+export function tenantRateLimit(
+  limiter: RateLimiter,
+  buckets: readonly TenantBucket[],
+): RequestHandler {
+  return async (req, res, next) => {
+    await enforceTenantLimits(req, res, limiter, buckets);
     next();
   };
 }

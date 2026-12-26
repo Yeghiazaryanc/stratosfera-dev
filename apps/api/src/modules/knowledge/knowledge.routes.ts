@@ -17,7 +17,13 @@ import type { RateLimitRule, RateLimiter } from '../../lib/rate-limiter';
 import { LocalFsObjectStorage } from '../../lib/storage/local-fs-storage';
 import { type ObjectStorage, ObjectTooLargeError } from '../../lib/storage/object-storage';
 import { requireRole } from '../../middleware/auth';
-import { rateLimit } from '../../middleware/rate-limit';
+import {
+  type TenantBucket,
+  enforceTenantLimits,
+  rateLimit,
+  tenantRateLimit,
+} from '../../middleware/rate-limit';
+import type { TenantSlot } from '../../middleware/tenant-slot';
 import { getAuth } from '../auth/auth-context';
 import { clientGoneSignal } from '../shared/file-parse-errors';
 import { parseIdParams } from '../shared/params';
@@ -30,6 +36,12 @@ export interface KnowledgeRouterDeps {
   rateLimiter: RateLimiter;
   searchRateLimit: RateLimitRule;
   urlImportRateLimit: RateLimitRule;
+  indexRateLimit: RateLimitRule;
+  indexDayRateLimit: RateLimitRule;
+  editRateLimit: RateLimitRule;
+  editDayRateLimit: RateLimitRule;
+  /** Shared with the services import: both use the same file parser. */
+  importSlot: TenantSlot;
   logger: Logger;
 }
 
@@ -101,7 +113,18 @@ export function createKnowledgeRouter(deps: KnowledgeRouterDeps): Router {
     res.json(await knowledgeService.get(getAuth(req).tenantId, id));
   });
 
-  router.post('/sources/faq', managersOnly, async (req, res) => {
+  // Each of these ends in a paid embedding job (or a file parse) for this tenant.
+  const indexBuckets: readonly TenantBucket[] = [
+    ['kb-index', deps.indexRateLimit],
+    ['kb-index-day', deps.indexDayRateLimit],
+  ];
+  const indexLimiter = tenantRateLimit(deps.rateLimiter, indexBuckets);
+  const editLimiter = tenantRateLimit(deps.rateLimiter, [
+    ['kb-edit', deps.editRateLimit],
+    ['kb-edit-day', deps.editDayRateLimit],
+  ]);
+
+  router.post('/sources/faq', managersOnly, indexLimiter, async (req, res) => {
     const input = CreateTextSourceRequestSchema.parse(req.body);
     res
       .status(202)
@@ -115,15 +138,24 @@ export function createKnowledgeRouter(deps: KnowledgeRouterDeps): Router {
     key: (req) => getAuth(req).tenantId,
   });
 
-  router.post('/url', managersOnly, urlImportLimiter, async (req, res) => {
-    const input = ImportUrlRequestSchema.parse(req.body);
-    const signal = clientGoneSignal(res);
-    res
-      .status(202)
-      .json(await knowledgeService.importUrl(getAuth(req), input, req.correlationId, signal));
-  });
+  router.post(
+    '/url',
+    managersOnly,
+    urlImportLimiter,
+    indexLimiter,
+    deps.importSlot.acquire,
+    deps.importSlot.run(async (req, res) => {
+      const input = ImportUrlRequestSchema.parse(req.body);
+      const signal = clientGoneSignal(res);
+      res
+        .status(202)
+        .json(await knowledgeService.importUrl(getAuth(req), input, req.correlationId, signal));
+    }),
+  );
 
-  router.post('/sources/presign', managersOnly, async (req, res) => {
+  // Uploads are charged here, so that confirming one can never be refused and
+  // leave a stuck PENDING source behind.
+  router.post('/sources/presign', managersOnly, indexLimiter, async (req, res) => {
     const input = PresignUploadRequestSchema.parse(req.body);
     res
       .status(201)
@@ -132,10 +164,16 @@ export function createKnowledgeRouter(deps: KnowledgeRouterDeps): Router {
 
   router.post('/sources/:id/confirm-upload', managersOnly, async (req, res) => {
     const { id } = parseIdParams(req.params, IdParamsSchema, 'Knowledge source');
-    res.status(202).json(await knowledgeService.confirmUpload(getAuth(req), id, req.correlationId));
+    res
+      .status(202)
+      .json(
+        await knowledgeService.confirmUpload(getAuth(req), id, req.correlationId, () =>
+          enforceTenantLimits(req, res, deps.rateLimiter, indexBuckets),
+        ),
+      );
   });
 
-  router.post('/sources/:id/reindex', managersOnly, async (req, res) => {
+  router.post('/sources/:id/reindex', managersOnly, indexLimiter, async (req, res) => {
     const { id } = parseIdParams(req.params, IdParamsSchema, 'Knowledge source');
     res.status(202).json(await knowledgeService.reindex(getAuth(req), id, req.correlationId));
   });
@@ -151,7 +189,7 @@ export function createKnowledgeRouter(deps: KnowledgeRouterDeps): Router {
     res.json(await knowledgeService.preview(getAuth(req).tenantId, id));
   });
 
-  router.put('/sources/:id/document', managersOnly, async (req, res) => {
+  router.put('/sources/:id/document', managersOnly, editLimiter, async (req, res) => {
     const { id } = parseIdParams(req.params, IdParamsSchema, 'Knowledge source');
     const input = UpdateKbDocumentRequestSchema.parse(req.body);
     res
@@ -159,7 +197,7 @@ export function createKnowledgeRouter(deps: KnowledgeRouterDeps): Router {
       .json(await knowledgeService.updateDocument(getAuth(req), id, input, req.correlationId));
   });
 
-  router.patch('/sources/:id/lines/:lineId', managersOnly, async (req, res) => {
+  router.patch('/sources/:id/lines/:lineId', managersOnly, editLimiter, async (req, res) => {
     const { id, lineId } = parseIdParams(req.params, KbLineParamsSchema, 'Knowledge line');
     const { enabled } = ToggleKbLineRequestSchema.parse(req.body);
     res

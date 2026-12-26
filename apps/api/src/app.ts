@@ -3,6 +3,7 @@ import cors from 'cors';
 import express, { type Express, Router } from 'express';
 import { createBookingDomain } from './composition';
 import type { FileParser } from './lib/file-parsing/parser-process';
+import { createKeyedGate } from './lib/keyed-gate';
 import type { Logger } from './lib/logger';
 import { DEFAULT_RATE_LIMITS, type RateLimitConfig, type RateLimiter } from './lib/rate-limiter';
 import { requireAuth } from './middleware/auth';
@@ -10,6 +11,7 @@ import { clientIpMiddleware } from './middleware/client-ip';
 import { correlationIdMiddleware } from './middleware/correlation-id';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import { requestLoggerMiddleware } from './middleware/request-logger';
+import { tenantSlot } from './middleware/tenant-slot';
 import { createAiConfigRouter } from './modules/ai-config/ai-config.routes';
 import { createDashboardRouter } from './modules/dashboard/dashboard.routes';
 import type { ObjectStorage } from './lib/storage/object-storage';
@@ -135,6 +137,9 @@ export interface AppDeps {
   edgeProxySecret?: string;
   now?: () => Date;
 }
+
+/** Website and services imports one workspace may run at once. */
+const IMPORTS_PER_TENANT = 2;
 
 /** Express app factory: no I/O, no listen — fully testable with injected deps. */
 export function createApp(deps: AppDeps): Express {
@@ -321,12 +326,15 @@ export function createApp(deps: AppDeps): Express {
       logger,
     }),
   );
+  // One cap for both imports: they share the parser's 5 places.
+  const importSlot = tenantSlot(createKeyedGate({ perKey: IMPORTS_PER_TENANT }));
   v1.use(
     '/services',
     createServicesRouter({
       authenticate,
       rateLimiter: deps.rateLimiter,
       importRateLimit: rateLimits.servicesImport,
+      importSlot,
       fileParser: deps.fileParser,
     }),
   );
@@ -337,6 +345,8 @@ export function createApp(deps: AppDeps): Express {
       sandboxService,
       rateLimiter: deps.rateLimiter,
       messageRateLimit: rateLimits.sandboxMessages,
+      mediaRateLimit: rateLimits.sandboxMedia,
+      dayRateLimit: { trial: rateLimits.sandboxDayTrial, paid: rateLimits.sandboxDayPaid },
     }),
   );
   v1.use(
@@ -348,6 +358,11 @@ export function createApp(deps: AppDeps): Express {
       rateLimiter: deps.rateLimiter,
       searchRateLimit: rateLimits.knowledgeSearch,
       urlImportRateLimit: rateLimits.knowledgeUrlImport,
+      indexRateLimit: rateLimits.knowledgeIndex,
+      indexDayRateLimit: rateLimits.knowledgeIndexDay,
+      editRateLimit: rateLimits.knowledgeEdit,
+      editDayRateLimit: rateLimits.knowledgeEditDay,
+      importSlot,
       logger,
     }),
   );
@@ -364,7 +379,15 @@ export function createApp(deps: AppDeps): Express {
       }),
     }),
   );
-  v1.use('/templates', createTemplatesRouter({ authenticate, templatesService }));
+  v1.use(
+    '/templates',
+    createTemplatesRouter({
+      authenticate,
+      templatesService,
+      rateLimiter: deps.rateLimiter,
+      applyRateLimit: rateLimits.templateApply,
+    }),
+  );
   v1.use('/booking-resources', createBookingResourcesRouter(authenticate));
   v1.use('/bookings', createBookingsRouter({ authenticate, bookingService, availabilityService }));
   v1.use('/waitlist', createWaitlistRouter({ authenticate, waitlistService }));
@@ -411,7 +434,15 @@ export function createApp(deps: AppDeps): Express {
       sendRateLimit: rateLimits.inboxSend,
     }),
   );
-  v1.use('/billing', createBillingRouter({ authenticate, billingService }));
+  v1.use(
+    '/billing',
+    createBillingRouter({
+      authenticate,
+      billingService,
+      rateLimiter: deps.rateLimiter,
+      checkoutRateLimit: rateLimits.billingCheckout,
+    }),
+  );
   v1.use(
     '/feedback',
     createFeedbackRouter({
