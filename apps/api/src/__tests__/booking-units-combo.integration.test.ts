@@ -877,7 +877,7 @@ describe('Google Calendar: category blocks, closures, partial sync failure + ret
     calendarProvider.foundByBookingId.set(leg2.id, 'evt-recovered');
     const outcome = await processCalendarSyncJob(
       { tenantId: tid, bookingId: leg2.id, correlationId: 'corr-sync' },
-      { calendarService, calendarProvider },
+      { calendarService, calendarProvider, logger, now },
     );
     expect(outcome).toEqual({ status: 'synced', eventId: 'evt-recovered', via: 'recovered' });
     const synced = await withTenantContext(tid, (tx) =>
@@ -894,7 +894,7 @@ describe('Google Calendar: category blocks, closures, partial sync failure + ret
     calendarProvider.foundByBookingId.delete(leg2.id);
     const recreated = await processCalendarSyncJob(
       { tenantId: tid, bookingId: leg2.id, correlationId: 'corr-sync' },
-      { calendarService, calendarProvider },
+      { calendarService, calendarProvider, logger, now },
     );
     expect(recreated).toMatchObject({ status: 'synced', via: 'created' });
 
@@ -905,7 +905,7 @@ describe('Google Calendar: category blocks, closures, partial sync failure + ret
     const createsBefore = calendarProvider.createCalls;
     const patched = await processCalendarSyncJob(
       { tenantId: tid, bookingId: leg2.id, correlationId: 'corr-sync' },
-      { calendarService, calendarProvider },
+      { calendarService, calendarProvider, logger, now },
     );
     expect(patched).toMatchObject({ status: 'synced', via: 'updated' });
     expect(calendarProvider.createCalls).toBe(createsBefore);

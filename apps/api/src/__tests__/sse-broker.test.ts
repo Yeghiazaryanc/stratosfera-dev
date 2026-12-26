@@ -137,7 +137,11 @@ describe('SSE broker', () => {
   it('destroys and detaches a stalled stream whose keepalive write fails (backpressure)', () => {
     vi.useFakeTimers();
     try {
-      const broker = createSseBroker({ subscriber: createFakePubSub(), logger, keepaliveMs: 1_000 });
+      const broker = createSseBroker({
+        subscriber: createFakePubSub(),
+        logger,
+        keepaliveMs: 1_000,
+      });
       const stalled = sink({ accept: () => false });
       const healthy = sink();
       broker.register({ tenantId: randomUUID(), userId: 'u1' }, stalled);
@@ -168,7 +172,7 @@ describe('SSE broker', () => {
     expect(broker.stats()).toEqual({ tenants: 0, clients: 0 });
   });
 
-  it('sends keepalive comments and ends every stream on closeAll', async () => {
+  it('sends keepalive comments and ends every stream on closeAll', () => {
     vi.useFakeTimers();
     try {
       const pubsub = createFakePubSub();
@@ -177,8 +181,10 @@ describe('SSE broker', () => {
       broker.register({ tenantId: randomUUID(), userId: 'u1' }, s);
       vi.advanceTimersByTime(2_100);
       expect(s.chunks.filter((c) => c === ': keepalive\n\n')).toHaveLength(2);
-      await broker.closeAll();
+      broker.closeAll();
       expect(s.ended).toBe(true);
+      // A stalled reader must not keep the socket (and the shutdown) open.
+      expect(s.destroyed).toBe(true);
       expect(pubsub.channels.size).toBe(0);
       expect(() => broker.register({ tenantId: randomUUID(), userId: 'u2' }, sink())).toThrow(
         AppError,

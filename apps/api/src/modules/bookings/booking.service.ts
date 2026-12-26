@@ -16,7 +16,6 @@ import {
   CALENDAR_PRIVATE_BOOKING_ID,
   CALENDAR_PRIVATE_COMBO_GROUP_ID,
   CALENDAR_PRIVATE_RESOURCE_ID,
-  type CalendarSyncStatus,
   type CategoryPool,
   DEFAULT_MIN_LEAD_MINUTES,
   type ListBookingsQuery,
@@ -65,6 +64,7 @@ import {
   slotUnavailable,
 } from './booking-errors';
 import type { CalendarSyncScheduler } from './calendar-sync-queue';
+import { pendingCalendarSync, pushBookingToCalendar } from './calendar-sync-state';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
 import type { ReminderScheduler } from './reminder-queue';
 import type { OutboundWebhookScheduler } from '../webhooks/outbound-webhook-queue';
@@ -621,147 +621,60 @@ export function createBookingService(deps: BookingServiceDeps) {
     now,
   } = deps;
 
-  /** Best-effort retry scheduling for a PENDING_SYNC booking (Redis outage → logged). */
-  async function scheduleSyncRetry(
-    tenantId: string,
-    bookingId: string,
-    correlationId: string,
-  ): Promise<void> {
-    if (calendarSync === undefined) return;
-    try {
-      await calendarSync.enqueue({ tenantId, bookingId, correlationId });
-    } catch (err: unknown) {
-      logger.error({ err, tenantId, bookingId, correlationId }, 'calendar sync enqueue failed');
-    }
-  }
-
-  function eventFor(row: BookingWithRelations, timezone: string): CalendarEventInput {
-    return calendarEventFor(row, timezone);
-  }
-
-  async function setSync(
-    tenantId: string,
-    bookingId: string,
-    status: CalendarSyncStatus,
-    externalCalendarEventId?: string | null,
-  ): Promise<void> {
-    await withTenantContext(tenantId, (tx) =>
-      tx.booking.update({
-        where: { id: bookingId },
-        data: {
-          calendarSyncStatus: status,
-          ...(externalCalendarEventId !== undefined && { externalCalendarEventId }),
-        },
-      }),
-    );
-  }
-
-  /** Best-effort: never rolls back a confirmed DB booking. */
-  async function syncCreate(
+  /**
+   * Best-effort, after commit: brings Google in line with `row` (as committed)
+   * and never undoes the booking. The commit already stored PENDING_SYNC with a
+   * due date, so a failure or a crash here is repaired by the retry job, or by
+   * the sweeper when that job was lost.
+   */
+  async function syncCalendar(
     tenantId: string,
     row: BookingWithRelations,
     timezone: string,
     correlationId: string,
+    options: { firstWrite?: boolean } = {},
   ): Promise<boolean> {
     if (row.calendarSyncStatus === 'NOT_CONNECTED') return false;
     try {
-      const eventId = await calendarService.withValidGoogleAccessToken(
-        tenantId,
-        async (token, connection) => {
-          const calendarId = row.resource.googleCalendarId ?? connection.calendarId;
-          const { eventId: id } = await calendarProvider.createEvent(
-            token,
-            calendarId,
-            eventFor(row, timezone),
-          );
-          return id;
+      const outcome = await pushBookingToCalendar(
+        {
+          calendarService,
+          calendarProvider,
+          ...(calendarSync !== undefined && { calendarSync }),
+          logger,
+          now,
         },
+        row,
+        calendarEventFor(row, timezone),
+        { correlationId, ...options },
       );
-      await setSync(tenantId, row.id, 'SYNCED', eventId);
-      return true;
+      return outcome.status === 'synced';
     } catch (err: unknown) {
-      logger.warn(
-        { err, tenantId, bookingId: row.id, correlationId },
-        'calendar event create failed; booking kept as PENDING_SYNC',
-      );
-      await setSync(tenantId, row.id, 'PENDING_SYNC');
-      await scheduleSyncRetry(tenantId, row.id, correlationId);
+      const fields = { tenantId, bookingId: row.id, correlationId };
+      logger.warn({ err, ...fields }, 'calendar sync failed; booking kept as PENDING_SYNC');
+      try {
+        await calendarSync?.enqueue(
+          { tenantId, bookingId: row.id, correlationId },
+          { version: row.calendarSyncVersion },
+        );
+      } catch (enqueueErr: unknown) {
+        logger.error({ err: enqueueErr, ...fields }, 'calendar sync enqueue failed');
+      }
       return false;
     }
   }
 
-  async function syncMove(
-    tenantId: string,
-    before: BookingWithRelations,
-    after: BookingWithRelations,
-    timezone: string,
-    correlationId: string,
-  ): Promise<boolean> {
-    if (after.calendarSyncStatus === 'NOT_CONNECTED') return false;
-    if (before.externalCalendarEventId === null) {
-      return syncCreate(tenantId, after, timezone, correlationId);
-    }
-    const oldEventId = before.externalCalendarEventId;
-    try {
-      const eventId = await calendarService.withValidGoogleAccessToken(
-        tenantId,
-        async (token, connection) => {
-          const oldCalendar = before.resource.googleCalendarId ?? connection.calendarId;
-          const newCalendar = after.resource.googleCalendarId ?? connection.calendarId;
-          if (oldCalendar === newCalendar) {
-            await calendarProvider.updateEvent(
-              token,
-              newCalendar,
-              oldEventId,
-              eventFor(after, timezone),
-            );
-            return oldEventId;
-          }
-          await calendarProvider.deleteEvent(token, oldCalendar, oldEventId);
-          const created = await calendarProvider.createEvent(
-            token,
-            newCalendar,
-            eventFor(after, timezone),
-          );
-          return created.eventId;
-        },
-      );
-      await setSync(tenantId, after.id, 'SYNCED', eventId);
-      return true;
-    } catch (err: unknown) {
-      logger.warn(
-        { err, tenantId, bookingId: after.id, correlationId },
-        'calendar event update failed; booking marked PENDING_SYNC',
-      );
-      await setSync(tenantId, after.id, 'PENDING_SYNC');
-      await scheduleSyncRetry(tenantId, after.id, correlationId);
-      return false;
-    }
-  }
-
-  async function syncDelete(
+  /**
+   * Calendar that holds an event stored before `external_calendar_id` existed.
+   * Must be known before the booking moves to a resource with another calendar.
+   */
+  async function legacyEventCalendar(
     tenantId: string,
     row: BookingWithRelations,
-    correlationId: string,
-  ): Promise<void> {
-    const eventId = row.externalCalendarEventId;
-    if (eventId === null) return;
-    try {
-      await calendarService.withValidGoogleAccessToken(tenantId, async (token, connection) => {
-        await calendarProvider.deleteEvent(
-          token,
-          row.resource.googleCalendarId ?? connection.calendarId,
-          eventId,
-        );
-      });
-      await setSync(tenantId, row.id, 'NOT_CONNECTED', null);
-    } catch (err: unknown) {
-      logger.warn(
-        { err, tenantId, bookingId: row.id, correlationId },
-        'calendar event delete failed; booking marked PENDING_SYNC',
-      );
-      await setSync(tenantId, row.id, 'PENDING_SYNC');
-    }
+  ): Promise<string | null> {
+    if (row.externalCalendarEventId === null || row.externalCalendarId !== null) return null;
+    if (row.resource.googleCalendarId !== null) return row.resource.googleCalendarId;
+    return (await calendarService.getActiveConnection(tenantId))?.calendarId ?? null;
   }
 
   async function scheduleReminders(
@@ -1008,7 +921,7 @@ export function createBookingService(deps: BookingServiceDeps) {
                 is24x7: ctx.settings.is24x7,
               }),
               bookedBy: actor.kind,
-              calendarSyncStatus: connected ? 'PENDING_SYNC' : 'NOT_CONNECTED',
+              ...(connected && pendingCalendarSync(now())),
               idempotencyKey: input.idempotencyKey,
               notes,
             },
@@ -1037,7 +950,9 @@ export function createBookingService(deps: BookingServiceDeps) {
 
       let calendarSynced = outcome.row.calendarSyncStatus === 'SYNCED';
       if (outcome.created) {
-        calendarSynced = await syncCreate(tenantId, outcome.row, ctx.timezone, correlationId);
+        calendarSynced = await syncCalendar(tenantId, outcome.row, ctx.timezone, correlationId, {
+          firstWrite: true,
+        });
         await scheduleReminders(tenantId, outcome.row, correlationId);
         await scheduleEngagement(tenantId, outcome.row, correlationId);
       }
@@ -1114,6 +1029,8 @@ export function createBookingService(deps: BookingServiceDeps) {
         correlationId,
       });
 
+      const eventCalendarId = await legacyEventCalendar(tenantId, before);
+
       let after: BookingWithRelations;
       try {
         after = await withTenantContext(tenantId, async (tx) => {
@@ -1154,9 +1071,14 @@ export function createBookingService(deps: BookingServiceDeps) {
               endAt: plan.interval.end,
               resourceId: resource.id,
               estimatedValueMinor: plan.estimatedValueMinor,
-              ...(current.calendarSyncStatus === 'SYNCED' && {
-                calendarSyncStatus: 'PENDING_SYNC',
-              }),
+              calendarSyncVersion: { increment: 1 },
+              ...(current.calendarSyncStatus !== 'NOT_CONNECTED' && pendingCalendarSync(now())),
+              ...(eventCalendarId !== null &&
+                current.externalCalendarId === null &&
+                current.externalCalendarEventId === before.externalCalendarEventId &&
+                current.resourceId === before.resourceId && {
+                  externalCalendarId: eventCalendarId,
+                }),
             },
             include: BOOKING_INCLUDE,
           });
@@ -1180,7 +1102,7 @@ export function createBookingService(deps: BookingServiceDeps) {
         throw mapConstraintError(err);
       }
 
-      const calendarSynced = await syncMove(tenantId, before, after, ctx.timezone, correlationId);
+      const calendarSynced = await syncCalendar(tenantId, after, ctx.timezone, correlationId);
       await scheduleReminders(tenantId, after, correlationId);
       await scheduleEngagement(tenantId, after, correlationId);
       const booking = toBookingDto(await reload(tenantId, bookingId));
@@ -1214,7 +1136,7 @@ export function createBookingService(deps: BookingServiceDeps) {
       reason: string | undefined,
       correlationId: string,
     ): Promise<BookingDto> {
-      const { changedRows, requested, webhookUrl } = await withTenantContext(
+      const { changedRows, requested, webhookUrl, timezone } = await withTenantContext(
         tenantId,
         async (tx) => {
           await lockTenantBookings(tx, tenantId);
@@ -1235,8 +1157,12 @@ export function createBookingService(deps: BookingServiceDeps) {
                 ? []
                 : [current];
           if (targets.length === 0) {
-            return { changedRows: [], requested: current, webhookUrl: null };
+            return { changedRows: [], requested: current, webhookUrl: null, timezone: 'UTC' };
           }
+          const { timezone } = await tx.tenant.findUniqueOrThrow({
+            where: { id: tenantId },
+            select: { timezone: true },
+          });
           // cancel() skips loadBookingContext: read the webhook target here.
           const config = await tx.aiConfig.findUnique({
             where: { tenantId },
@@ -1248,7 +1174,14 @@ export function createBookingService(deps: BookingServiceDeps) {
             updated.push(
               await tx.booking.update({
                 where: { id: target.id },
-                data: { status: 'CANCELLED' },
+                data: {
+                  status: 'CANCELLED',
+                  calendarSyncVersion: { increment: 1 },
+                  // Pending until the event is gone, also if we crash right after this commit.
+                  ...((target.calendarSyncStatus !== 'NOT_CONNECTED' ||
+                    target.externalCalendarEventId !== null) &&
+                    pendingCalendarSync(now())),
+                },
                 include: BOOKING_INCLUDE,
               }),
             );
@@ -1270,6 +1203,7 @@ export function createBookingService(deps: BookingServiceDeps) {
             changedRows: updated,
             requested: updated.find((r) => r.id === bookingId) ?? current,
             webhookUrl: config?.bookingWebhookUrl ?? null,
+            timezone,
           };
         },
       );
@@ -1277,7 +1211,7 @@ export function createBookingService(deps: BookingServiceDeps) {
       for (const row of changedRows) {
         await cancelReminders(tenantId, row.id, correlationId);
         await cancelEngagement(tenantId, row.id, correlationId);
-        await syncDelete(tenantId, row, correlationId);
+        await syncCalendar(tenantId, row, timezone, correlationId);
         const booking = toBookingDto(await reload(tenantId, row.id));
         await emitWebhook(tenantId, 'booking.cancelled', webhookUrl, booking, correlationId);
       }
@@ -1431,7 +1365,7 @@ export function createBookingService(deps: BookingServiceDeps) {
                   currency: svc.currency,
                   isAfterHoursBooking: afterHours,
                   bookedBy: actor.kind,
-                  calendarSyncStatus: connected ? 'PENDING_SYNC' : 'NOT_CONNECTED',
+                  ...(connected && pendingCalendarSync(now())),
                   idempotencyKey: legKey(i),
                   notes,
                 },
@@ -1463,7 +1397,9 @@ export function createBookingService(deps: BookingServiceDeps) {
       const synced: boolean[] = [];
       for (const row of outcome.rows) {
         if (outcome.created) {
-          synced.push(await syncCreate(tenantId, row, ctx.timezone, correlationId));
+          synced.push(
+            await syncCalendar(tenantId, row, ctx.timezone, correlationId, { firstWrite: true }),
+          );
           await scheduleReminders(tenantId, row, correlationId);
         } else {
           synced.push(row.calendarSyncStatus === 'SYNCED');

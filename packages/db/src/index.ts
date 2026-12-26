@@ -9,6 +9,8 @@ export { listWeeklyWinCandidates } from './weekly-win-resolver';
 export type { WeeklyWinCandidate } from './weekly-win-resolver';
 export { listDueAiTurns } from './ai-turn-resolver';
 export type { DueAiTurn } from './ai-turn-resolver';
+export { listDueCalendarSyncs } from './calendar-sync-resolver';
+export type { DueCalendarSync } from './calendar-sync-resolver';
 export { Prisma, PrismaClient } from '@prisma/client';
 export type {
   AiConfig as AiConfigRow,

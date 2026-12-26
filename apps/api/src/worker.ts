@@ -1,6 +1,6 @@
 /**
  * Background worker process: consumes the `knowledge-indexing`,
- * `booking-reminders`, `calendar-sync`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`,
+ * `booking-reminders`, `calendar-sync`, `calendar-sync-sweep`, `engagement-jobs`, `outbound-webhooks`, `meta-inbound`,
  * `ai-reply-debounce`, `ai-turn-sweep`, `ai-resume`, `weekly-win` and `password-reset`
  * BullMQ queues.
  *
@@ -14,6 +14,7 @@ import { createFileParser } from './lib/file-parsing/parser-process';
 import { createLogger } from './lib/logger';
 import { DEFAULT_RATE_LIMITS, createRedisRateLimiter } from './lib/rate-limiter';
 import { closeRedis, createBullConnection, createQueuedRedisClient } from './lib/redis';
+import { createRedisMemoryMonitor } from './lib/redis-memory-monitor';
 import { createObjectStorage } from './lib/storage/factory';
 import { createTokenCipher, resolveTokenMasterSecret } from './lib/token-crypto';
 import { attachWorkerFailureHandler } from './lib/worker-failure';
@@ -24,6 +25,10 @@ import {
   createMediaProvider,
 } from './modules/ai/provider-factory';
 import { createCalendarSyncScheduler } from './modules/bookings/calendar-sync-queue';
+import {
+  createCalendarSyncSweepQueue,
+  createCalendarSyncSweepWorker,
+} from './modules/bookings/calendar-sync-sweeper';
 import { createCalendarSyncWorker } from './modules/bookings/calendar-sync-worker';
 import { createReminderScheduler } from './modules/bookings/reminder-queue';
 import {
@@ -129,6 +134,11 @@ const producers = {
     prefix: env.BULLMQ_PREFIX,
     logger,
   }),
+  calendarSyncSweep: createCalendarSyncSweepQueue({
+    connection: producerConnection,
+    prefix: env.BULLMQ_PREFIX,
+    logger,
+  }),
 };
 
 const calendarProvider = createCalendarProvider(env, logger);
@@ -188,8 +198,28 @@ const reminders = createBookingReminderWorker({
 const calendarSync = createCalendarSyncWorker({
   connection,
   prefix: env.BULLMQ_PREFIX,
-  sync: { calendarService: bookingDomain.calendarService, calendarProvider },
+  sync: {
+    calendarService: bookingDomain.calendarService,
+    calendarProvider,
+    calendarSync: producers.calendarSync,
+    logger,
+    now,
+  },
   logger,
+});
+
+const calendarSyncSweep = createCalendarSyncSweepWorker({
+  connection,
+  prefix: env.BULLMQ_PREFIX,
+  sweep: { calendarSync: producers.calendarSync, logger },
+  logger,
+});
+// Idempotent, like the weekly win tick below.
+producers.calendarSyncSweep.ensureTickScheduler().catch((err: unknown) => {
+  logger.error(
+    { errName: err instanceof Error ? err.name : 'unknown' },
+    'calendar sync sweep tick scheduler registration failed',
+  );
 });
 
 const engagement = createEngagementWorker({
@@ -294,6 +324,7 @@ const consumers = [
   indexing,
   reminders,
   calendarSync,
+  calendarSyncSweep,
   engagement,
   webhooks,
   metaInbound,
@@ -312,6 +343,9 @@ for (const { worker } of consumers) {
   });
 }
 
+const redisMemoryMonitor = createRedisMemoryMonitor({ redis, logger });
+redisMemoryMonitor.start();
+
 let shuttingDown = false;
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
@@ -320,6 +354,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   logger.info({ signal }, 'worker shutdown started');
   // The interrupted indexing job is retried after the restart.
   fileParser.shutdown();
+  redisMemoryMonitor.stop();
 
   const forceExit = setTimeout(() => {
     logger.error({ timeoutMs: SHUTDOWN_TIMEOUT_MS }, 'worker shutdown timed out; forcing exit');

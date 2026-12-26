@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { listDueAiTurns } from '../ai-turn-resolver';
+import { listDueCalendarSyncs } from '../calendar-sync-resolver';
 import { resolveChannelConnectionTenant } from '../channel-resolver';
 import { resolveSubscriptionTenantByPaddle } from '../subscription-resolver';
 import { listWeeklyWinCandidates } from '../weekly-win-resolver';
@@ -547,6 +548,99 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
     expect(ids).not.toContain(leased.id);
     // The SQL floor of the limit is 1, never "unlimited".
     expect(await listDueAiTurns(0)).toHaveLength(1);
+  });
+
+  it('14. list_due_calendar_syncs exposes only the ids of due bookings with a connected calendar', async () => {
+    const past = new Date(Date.now() - 60_000);
+    const soon = new Date(Date.now() + 60_000);
+    let hour = 0;
+    const seedBooking = async (
+      tenant: SeededTenant,
+      data: Partial<{
+        status: 'CONFIRMED' | 'CANCELLED' | 'NO_SHOW';
+        calendarSyncStatus: string;
+        calendarSyncDueAt: Date | null;
+        ended: boolean;
+      }>,
+    ): Promise<string> => {
+      const { ended = false, ...rest } = data;
+      hour += 1;
+      const startAt = new Date(Date.now() + (ended ? -48 - hour : 48 + hour) * 3_600_000);
+      const contactId = tenant.contactIds[0];
+      if (contactId === undefined) throw new Error('expected a seeded contact');
+      return withTenantContext(tenant.id, async (tx) => {
+        const resource =
+          (await tx.bookingResource.findFirst({ select: { id: true } })) ??
+          (await tx.bookingResource.create({
+            data: { tenantId: tenant.id, name: 'Sync room' },
+            select: { id: true },
+          }));
+        const row = await tx.booking.create({
+          data: {
+            tenantId: tenant.id,
+            contactId,
+            resourceId: resource.id,
+            status: 'CONFIRMED',
+            startAt,
+            endAt: new Date(startAt.getTime() + 1_800_000),
+            calendarSyncStatus: 'PENDING_SYNC',
+            idempotencyKey: `sync-${String(hour)}-${tenant.id}`,
+            ...rest,
+          },
+          select: { id: true },
+        });
+        return row.id;
+      });
+    };
+    const connect = (tenant: SeededTenant, status: 'CONNECTED' | 'REVOKED') =>
+      withTenantContext(tenant.id, (tx) =>
+        tx.channelConnection.create({
+          data: {
+            tenantId: tenant.id,
+            type: 'GOOGLE_CALENDAR',
+            externalAccountId: tenant.id,
+            status,
+            encryptedCredentials: 'v1:test',
+          },
+        }),
+      );
+    await connect(tenantA, 'CONNECTED');
+    await connect(tenantB, 'REVOKED');
+
+    const legacy = await seedBooking(tenantA, { calendarSyncDueAt: null });
+    const due = await seedBooking(tenantA, { calendarSyncDueAt: past });
+    const cancelled = await seedBooking(tenantA, { calendarSyncDueAt: past, status: 'CANCELLED' });
+    const excluded = [
+      await seedBooking(tenantA, { calendarSyncDueAt: soon }),
+      await seedBooking(tenantA, { calendarSyncDueAt: past, calendarSyncStatus: 'SYNCED' }),
+      await seedBooking(tenantA, { calendarSyncDueAt: past, calendarSyncStatus: 'FAILED' }),
+      await seedBooking(tenantA, { calendarSyncDueAt: past, status: 'NO_SHOW' }),
+      await seedBooking(tenantA, { calendarSyncDueAt: past, ended: true }),
+      await seedBooking(tenantB, { calendarSyncDueAt: past }),
+    ];
+
+    const [raw] = await prisma.$queryRaw<Record<string, unknown>[]>`
+      SELECT * FROM list_due_calendar_syncs(1)`;
+    expect(Object.keys(raw ?? {}).sort()).toEqual(['booking_id', 'tenant_id']);
+    const listed = await listDueCalendarSyncs(200);
+    const ids = listed.map((d) => d.bookingId);
+    expect(ids).toEqual(expect.arrayContaining([legacy, due, cancelled]));
+    // Rows from before the migration (no due date) come first.
+    expect(ids.indexOf(legacy)).toBeLessThan(ids.indexOf(due));
+    for (const id of excluded) expect(ids).not.toContain(id);
+    expect(await listDueCalendarSyncs(0)).toHaveLength(1);
+
+    const [fn] = await prisma.$queryRaw<{ definer: boolean; config: string[]; open: boolean }[]>`
+      SELECT p.prosecdef AS definer, p.proconfig AS config,
+             EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0) AS open
+        FROM pg_proc p WHERE p.proname = 'list_due_calendar_syncs'`;
+    expect(fn).toEqual({
+      definer: true,
+      config: ['search_path=public, pg_temp'],
+      open: false,
+    });
+    // The ids alone give no access: rows stay invisible without the tenant context.
+    expect(await prisma.booking.count({ where: { id: { in: ids } } })).toBe(0);
   });
 
   it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {

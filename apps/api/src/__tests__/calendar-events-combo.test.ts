@@ -172,10 +172,12 @@ describe('GoogleCalendarProvider.listEvents', () => {
 });
 
 describe('calendar-sync queue', () => {
-  it('uses deterministic, colon-free job ids', () => {
-    const id = calendarSyncJobId('00000000-0000-4000-8000-000000000001');
-    expect(id).toBe('calendar-sync-00000000-0000-4000-8000-000000000001');
-    expect(id).not.toContain(':');
+  it('uses deterministic, colon-free job ids per version and sweep', () => {
+    const bookingId = '00000000-0000-4000-8000-000000000001';
+    expect(calendarSyncJobId(bookingId, { version: 3 })).toBe(`cal-sync-${bookingId}-v3`);
+    expect(calendarSyncJobId(bookingId, { version: 3, sweep: 2 })).toBe(
+      `cal-sync-${bookingId}-v3-s2`,
+    );
   });
 
   it('stops retrying only on permanent auth/config failures', () => {

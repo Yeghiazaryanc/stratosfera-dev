@@ -10,14 +10,26 @@ import type { Logger } from '../../lib/logger';
 export const CALENDAR_SYNC_JOB_NAME = 'calendar-sync';
 export const CALENDAR_SYNC_ATTEMPTS = 5;
 
-/** Deterministic id (BullMQ forbids ':' in custom ids): one pending retry per booking. */
-export function calendarSyncJobId(bookingId: string): string {
-  return `calendar-sync-${bookingId}`;
+/** Which state of the booking a job is for; `sweep` > 0 is a re-enqueue by the sweeper. */
+export interface CalendarSyncJobRef {
+  version: number;
+  sweep?: number;
+}
+
+/**
+ * Deterministic, `:`-free id. BullMQ silently ignores an add while a job with
+ * the same id is active or retained, so every version and every sweep needs its
+ * own id.
+ */
+export function calendarSyncJobId(bookingId: string, ref: CalendarSyncJobRef): string {
+  const base = `cal-sync-${bookingId}-v${String(ref.version)}`;
+  const sweep = ref.sweep ?? 0;
+  return sweep === 0 ? base : `${base}-s${String(sweep)}`;
 }
 
 /** Producer side of the PENDING_SYNC → Google Calendar retry. */
 export interface CalendarSyncScheduler {
-  enqueue(payload: CalendarSyncJobPayload): Promise<void>;
+  enqueue(payload: CalendarSyncJobPayload, ref: CalendarSyncJobRef): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -37,22 +49,14 @@ export function createCalendarSyncScheduler(options: {
     );
   });
   return {
-    async enqueue(payload) {
+    async enqueue(payload, ref) {
       const data = CalendarSyncJobPayloadSchema.parse(payload);
-      const jobId = calendarSyncJobId(data.bookingId);
-      // A finished job keeps its id (retention bounds below) and would silently
-      // swallow a new add: clear it. A waiting / delayed / active one is reused,
-      // so repeated failures never pile up jobs.
-      const existing = await queue.getJob(jobId);
-      if (existing !== undefined) {
-        const state = await existing.getState();
-        if (state === 'completed' || state === 'failed') await existing.remove();
-        else return;
-      }
+      const swept = (ref.sweep ?? 0) > 0;
       await queue.add(CALENDAR_SYNC_JOB_NAME, data, {
-        jobId,
-        delay: 30_000,
-        attempts: CALENDAR_SYNC_ATTEMPTS,
+        jobId: calendarSyncJobId(data.bookingId, ref),
+        // The sweeper has waited already and brings its own backoff.
+        delay: swept ? 0 : 30_000,
+        attempts: swept ? 1 : CALENDAR_SYNC_ATTEMPTS,
         backoff: { type: 'exponential', delay: 60_000 },
         removeOnComplete: { age: 86_400, count: 1_000 },
         removeOnFail: { age: 7 * 86_400, count: 1_000 },

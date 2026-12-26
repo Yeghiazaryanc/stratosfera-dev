@@ -16,6 +16,7 @@ import {
   buildLocalDateMap,
 } from '@stratosfera/shared';
 import type { Logger } from '../../lib/logger';
+import { createSerialRunner } from '../../lib/serial';
 import type { ObjectStorage } from '../../lib/storage/object-storage';
 import type { EmbeddingProvider } from '../ai/embedding-provider';
 import { detectLanguage, languageTagOf } from '../ai/language';
@@ -108,6 +109,22 @@ export function isCalendarLeadCaptureMode(channel: ChannelBookingMode): boolean 
 export type GenerateResult =
   | { kind: 'llm'; output: LlmGenerateOutput; hits: KnowledgeSearchHit[] }
   | { kind: 'media_fallback'; text: string; detectedLanguage: DetectedLanguage };
+
+/**
+ * Uploading one 12 MB file to the provider takes about 75 MB of memory, so five
+ * at once would exceed the worker's container limit. Shared by all engines of
+ * the process. The worker runs 5 replies, so it never has more than 4 waiting;
+ * in the API further sandbox uploads are refused.
+ */
+const oneMediaAtATime = createSerialRunner({ maxWaiting: 4 });
+
+export interface MediaToUnderstand {
+  kind: 'IMAGE' | 'AUDIO';
+  /** Called when the file's turn comes, so waiting files take no memory. */
+  load: () => Promise<Buffer>;
+  mimeType: string;
+  filename: string;
+}
 
 export interface MediaUnderstanding {
   /** STT transcript or Vision description (persisted on the customer message). */
@@ -432,58 +449,62 @@ export function createAiTurnEngine(deps: AiTurnEngineDeps) {
 
     /**
      * Vision or STT with a hard timeout (no TX). Provider failures throw
-     * `MediaProviderError`; the caller decides how to degrade.
+     * `MediaProviderError`; the caller decides how to degrade. One file at a
+     * time per process; `load` runs when its turn comes.
      */
-    async understandMedia(
+    understandMedia(
       ctx: TurnContext,
-      media: { kind: 'IMAGE' | 'AUDIO'; bytes: Buffer; mimeType: string; filename: string },
+      media: MediaToUnderstand,
       typed: string,
     ): Promise<MediaUnderstanding> {
-      const signal = AbortSignal.timeout(MEDIA_TIMEOUT_MS);
-      if (media.kind === 'AUDIO') {
-        const stt = await mediaProvider.transcribeAudio(
-          { audioBuffer: media.bytes, mimeType: media.mimeType, filename: media.filename },
+      return oneMediaAtATime(async () => {
+        const bytes = await media.load();
+        const signal = AbortSignal.timeout(MEDIA_TIMEOUT_MS);
+        if (media.kind === 'AUDIO') {
+          const stt = await mediaProvider.transcribeAudio(
+            { audioBuffer: bytes, mimeType: media.mimeType, filename: media.filename },
+            signal,
+          );
+          if (stt.transcript === '') {
+            throw new MediaProviderError('invalid_response', 'Empty transcript');
+          }
+          const llmText = typed === '' ? stt.transcript : `${typed}\n\n${stt.transcript}`;
+          const minutes = Math.max(1, Math.ceil((stt.durationSec ?? 60) / 60));
+          return {
+            summary: stt.transcript,
+            llmText,
+            intentText: llmText,
+            usage: [
+              {
+                model: mediaProvider.mode === 'mock' ? 'mock-stt' : 'stt',
+                promptTokens: 0,
+                completionTokens: 0,
+                estimatedCostUsdMicros:
+                  mediaProvider.mode === 'mock' ? 0 : minutes * AUDIO_PRICING.sttMicrosPerMinute,
+              },
+            ],
+          };
+        }
+        const catalog = ctx.services.map((svc) => svc.name).slice(0, 40);
+        const vision = await mediaProvider.analyzeImage(
+          {
+            imageBuffer: bytes,
+            mimeType: media.mimeType,
+            prompt: buildVisionPrompt(catalog, typed),
+            languageHint: languageHint(ctx, typed),
+          },
           signal,
         );
-        if (stt.transcript === '') {
-          throw new MediaProviderError('invalid_response', 'Empty transcript');
-        }
-        const llmText = typed === '' ? stt.transcript : `${typed}\n\n${stt.transcript}`;
-        const minutes = Math.max(1, Math.ceil((stt.durationSec ?? 60) / 60));
+        const photoNote = formatPhotoNote(vision.description);
+        const llmText = typed === '' ? photoNote : `${typed}\n\n${photoNote}`;
         return {
-          summary: stt.transcript,
+          summary: vision.description,
           llmText,
-          intentText: llmText,
-          usage: [
-            {
-              model: mediaProvider.mode === 'mock' ? 'mock-stt' : 'stt',
-              promptTokens: 0,
-              completionTokens: 0,
-              estimatedCostUsdMicros:
-                mediaProvider.mode === 'mock' ? 0 : minutes * AUDIO_PRICING.sttMicrosPerMinute,
-            },
-          ],
+          // A bare photo is a "how much / can you do this?" inquiry by nature.
+          intentText: typed === '' ? 'price of the service in the photo' : typed,
+          usage: [vision.tokenUsage],
         };
-      }
-      const catalog = ctx.services.map((svc) => svc.name).slice(0, 40);
-      const vision = await mediaProvider.analyzeImage(
-        {
-          imageBuffer: media.bytes,
-          mimeType: media.mimeType,
-          prompt: buildVisionPrompt(catalog, typed),
-          languageHint: languageHint(ctx, typed),
-        },
-        signal,
-      );
-      const photoNote = formatPhotoNote(vision.description);
-      const llmText = typed === '' ? photoNote : `${typed}\n\n${photoNote}`;
-      return {
-        summary: vision.description,
-        llmText,
-        // A bare photo is a "how much / can you do this?" inquiry by nature.
-        intentText: typed === '' ? 'price of the service in the photo' : typed,
-        usage: [vision.tokenUsage],
-      };
+      });
     },
 
     /** Optional TTS reply, stored before persistence. Failures degrade to text-only (`null`). */

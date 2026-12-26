@@ -17,7 +17,8 @@ import {
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createLogger } from '../lib/logger';
 import { MockEmbeddingProvider } from '../modules/ai/mock-embedding-provider';
-import { MOCK_TRANSCRIPTS } from '../modules/ai/mock-media-provider';
+import type { AnalyzeImageInput } from '../modules/ai/media-provider';
+import { MOCK_TRANSCRIPTS, MockMediaProvider } from '../modules/ai/mock-media-provider';
 import type {
   EngagementDispatcher,
   EngagementMessage,
@@ -376,6 +377,37 @@ describe('Sandbox multimodal (MockMediaProvider)', () => {
     expect(own.headers['content-type']).toBe('image/png');
     expect(own.headers['x-content-type-options']).toBe('nosniff');
     expect(bytesOf(own).equals(PNG)).toBe(true);
+  });
+
+  it('answers 503, not a provider error, when too many files are waiting', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    class SlowMediaProvider extends MockMediaProvider {
+      override async analyzeImage(input: AnalyzeImageInput, signal: AbortSignal) {
+        await gate;
+        return super.analyzeImage(input, signal);
+      }
+    }
+    const busyApp = buildTestApp({ mediaProvider: new SlowMediaProvider() });
+    const { agent, me } = await fixtures.registerOwner(busyApp, 'media-busy');
+    await agent.patch('/api/v1/ai-config').send({ visionEnabled: true }).expect(200);
+    const upload = async () => {
+      const id = await newConversation(agent);
+      const res = await agent
+        .post(`/api/v1/sandbox/conversations/${id}/media`)
+        .attach('file', PNG, { filename: 'photo.png', contentType: 'image/png' });
+      if (res.status === 503) release(); // the refused one lets the others go on
+      return { id, res };
+    };
+    // One runs, four wait, the sixth is refused.
+    const all = await Promise.all(Array.from({ length: 6 }, upload));
+    expect(all.map((u) => u.res.status).sort()).toEqual([200, 200, 200, 200, 200, 503]);
+    const refused = all.find((u) => u.res.status === 503);
+    expect(ErrorResponseSchema.parse(refused?.res.body).error.code).toBe('SERVICE_UNAVAILABLE');
+    const messages = await withTenantContext(me.tenant.id, (tx) =>
+      tx.message.findMany({ where: { conversationId: refused?.id ?? '' } }),
+    );
+    expect(messages.map((m) => m.senderType)).toEqual(['CUSTOMER']); // no "AI failed" note
   });
 
   it('voice note → STT → AI reply → TTS voice reply (isVoiceReply) with strict IDOR on media', async () => {

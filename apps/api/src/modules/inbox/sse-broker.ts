@@ -253,18 +253,27 @@ export function createSseBroker(options: SseBrokerOptions) {
       return { tenants: byTenant.size, clients: clientCount() };
     },
 
-    /** Graceful shutdown: end every stream so `server.close()` can complete. */
-    async closeAll(): Promise<void> {
+    /**
+     * Graceful shutdown: ends every stream so `server.close()` can complete.
+     * Does not wait for UNSUBSCRIBE: a stalled Redis must not hold it up.
+     */
+    closeAll(): void {
       closed = true;
       const tenants = [...byTenant.keys()];
-      for (const set of byTenant.values()) for (const client of set) client.sink.end();
+      for (const set of byTenant.values()) {
+        for (const { sink } of set) {
+          sink.end();
+          // A client that stopped reading would never let `end` flush.
+          sink.destroy();
+        }
+      }
       byTenant.clear();
       perUser.clear();
       if (heartbeat !== null) {
         clearInterval(heartbeat);
         heartbeat = null;
       }
-      await Promise.allSettled(tenants.map((t) => subscriber.unsubscribe(sseTenantChannel(t))));
+      for (const tenantId of tenants) unsubscribeTenant(tenantId);
     },
   };
 }

@@ -5,6 +5,7 @@ import { loadApiEnv } from './config/env';
 import { checkDbRole, mustEnforceDbRole, queryAppDbRole } from './lib/db-role-guard';
 import { API_MAX_PARSE_WAIT_MS, API_MAX_WAITING_PARSES } from './lib/file-parsing/limits';
 import { createFileParser } from './lib/file-parsing/parser-process';
+import { createHttpDrain } from './lib/http-drain';
 import { createLogger, type Logger } from './lib/logger';
 import { createRedisRateLimiter } from './lib/rate-limiter';
 import {
@@ -185,16 +186,7 @@ server.on('error', (err: Error) => {
   process.exit(1);
 });
 
-function closeServer(httpServer: Server): Promise<void> {
-  return new Promise((resolve, reject) => {
-    httpServer.close((err) => {
-      if (err) reject(err);
-      else resolve();
-    });
-    // Let in-flight requests finish but drop idle keep-alive sockets now.
-    httpServer.closeIdleConnections();
-  });
-}
+const httpDrain = createHttpDrain(server);
 
 let shuttingDown = false;
 
@@ -211,15 +203,12 @@ async function shutdown(signal: NodeJS.Signals, log: Logger): Promise<void> {
   forceExit.unref();
 
   const failures: unknown[] = [];
-  // 0. End long-lived SSE streams first, or server.close() would wait on them.
+  // 1. Stop accepting connections and drain in-flight requests. SSE streams never
+  //    finish on their own, so all of them are cut at the same moment.
   try {
-    await sseBroker.closeAll();
-  } catch (err: unknown) {
-    failures.push(err);
-  }
-  // 1. Stop accepting connections and drain in-flight requests.
-  try {
-    await closeServer(server);
+    const drained = httpDrain.close();
+    sseBroker.closeAll();
+    await drained;
   } catch (err: unknown) {
     failures.push(err);
   }

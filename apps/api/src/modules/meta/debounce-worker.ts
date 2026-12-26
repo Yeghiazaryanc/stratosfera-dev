@@ -315,13 +315,17 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
       }
       await checkpoint(ref, false);
       try {
-        const bytes = await deps.storage.getObjectBuffer(m.mediaStorageKey, MEDIA_READ_MAX_BYTES);
-        const ext = m.mediaStorageKey.slice(m.mediaStorageKey.lastIndexOf('.') + 1);
+        const key = m.mediaStorageKey;
+        const ext = key.slice(key.lastIndexOf('.') + 1);
         const understood = await engine.understandMedia(
           ctx,
           {
             kind: m.contentType,
-            bytes,
+            load: async () => {
+              // Other replies' files may have come first: renew the lease again.
+              await checkpoint(ref, false);
+              return deps.storage.getObjectBuffer(key, MEDIA_READ_MAX_BYTES);
+            },
             mimeType: m.mediaMimeType,
             filename: `voice-note.${ext}`,
           },

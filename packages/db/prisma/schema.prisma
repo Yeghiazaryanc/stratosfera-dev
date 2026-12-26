@@ -631,6 +631,13 @@ model Booking {
   externalCalendarEventId String?       @map("external_calendar_event_id")
   // 'NOT_CONNECTED' | 'SYNCED' | 'PENDING_SYNC' | 'FAILED' (CHECK constraint in migration 0003)
   calendarSyncStatus      String        @default("NOT_CONNECTED") @map("calendar_sync_status")
+  // Migration 0014. Version: raised with every reschedule / cancel. Due: partial
+  // index WHERE calendar_sync_status = 'PENDING_SYNC'; NULL counts as due.
+  calendarSyncVersion     Int           @default(0) @map("calendar_sync_version")
+  calendarSyncDueAt       DateTime?     @map("calendar_sync_due_at") @db.Timestamptz(3)
+  calendarSyncSweeps      Int           @default(0) @map("calendar_sync_sweeps")
+  // Google calendar that holds the event (null: use the resource's calendar)
+  externalCalendarId      String?       @map("external_calendar_id")
   idempotencyKey          String        @map("idempotency_key")
   notes                   String?
   createdAt               DateTime      @default(now()) @map("created_at")

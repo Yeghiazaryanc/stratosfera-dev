@@ -21,6 +21,7 @@ import {
 } from '@stratosfera/shared';
 import { decodeCursor, encodeCursor } from '../../lib/cursor';
 import type { Logger } from '../../lib/logger';
+import { SerialQueueFullError } from '../../lib/serial';
 import { ObjectNotFoundError, type ObjectStorage } from '../../lib/storage/object-storage';
 import type { AuthContext } from '../auth/auth-context';
 import type { EmbeddingProvider } from '../ai/embedding-provider';
@@ -382,13 +383,18 @@ export function createSandboxService(deps: SandboxServiceDeps) {
         turn,
         {
           kind: upload.kind,
-          bytes: upload.bytes,
+          load: () => Promise.resolve(upload.bytes),
           mimeType: upload.mimeType,
           filename: upload.filename,
         },
         typed,
       );
     } catch (err: unknown) {
+      if (err instanceof SerialQueueFullError) {
+        throw new AppError('SERVICE_UNAVAILABLE', 'Media processing is busy. Please retry.', {
+          cause: err,
+        });
+      }
       return failTurn(auth, conversationId, turn, correlationId, err, 'media');
     }
   }

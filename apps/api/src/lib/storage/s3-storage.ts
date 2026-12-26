@@ -6,7 +6,7 @@ import {
   S3Client,
   S3ServiceException,
 } from '@aws-sdk/client-s3';
-import { Readable } from 'node:stream';
+import { addAbortSignal, Readable } from 'node:stream';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   type ObjectHead,
@@ -27,6 +27,8 @@ export interface S3ObjectStorageOptions {
   endpoint?: string;
   forcePathStyle?: boolean;
   now?: () => Date;
+  /** Whole read of one object. AI replies wait for it while holding their 120 s lease. */
+  readTimeoutMs?: number;
 }
 
 function isMissing(err: unknown): boolean {
@@ -42,8 +44,10 @@ export class S3ObjectStorage implements ObjectStorage {
   private readonly client: S3Client;
   private readonly bucket: string;
   private readonly now: () => Date;
+  private readonly readTimeoutMs: number;
 
   constructor(options: S3ObjectStorageOptions) {
+    this.readTimeoutMs = options.readTimeoutMs ?? 8_000;
     this.bucket = options.bucket;
     this.now = options.now ?? (() => new Date());
     this.client = new S3Client({
@@ -104,9 +108,13 @@ export class S3ObjectStorage implements ObjectStorage {
   }
 
   async getObjectBuffer(key: string, maxBytes: number): Promise<Buffer> {
+    // The SDK has no default timeout. Covers the headers and the whole body.
+    const signal = AbortSignal.timeout(this.readTimeoutMs);
     let body: Readable;
     try {
-      const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+      const res = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
+        abortSignal: signal,
+      });
       // In Node the SDK body is an http.IncomingMessage (a Readable).
       if (!(res.Body instanceof Readable)) throw new Error('Unexpected S3 response body');
       body = res.Body;
@@ -119,7 +127,7 @@ export class S3ObjectStorage implements ObjectStorage {
       if (isMissing(err)) throw new ObjectNotFoundError();
       throw err;
     }
-    return readBounded(body, maxBytes);
+    return readBounded(addAbortSignal(signal, body), maxBytes);
   }
 
   async deleteObject(key: string): Promise<void> {

@@ -14,6 +14,7 @@ import {
 import { MockEmbeddingProvider } from '../modules/ai/mock-embedding-provider';
 import { createPasswordResetWorker } from '../modules/auth/password-reset-worker';
 import { createPasswordResetService } from '../modules/auth/password-reset.service';
+import { createCalendarSyncSweepWorker } from '../modules/bookings/calendar-sync-sweeper';
 import { createCalendarSyncWorker } from '../modules/bookings/calendar-sync-worker';
 import {
   createBookingReminderWorker,
@@ -219,7 +220,14 @@ describe('every production worker', () => {
         ...base,
         dispatcher: createReminderDispatcher({ logger: silent, emailProvider, meta }),
       }),
-      createCalendarSyncWorker({ ...base, sync: { calendarService, calendarProvider } }),
+      createCalendarSyncWorker({
+        ...base,
+        sync: { calendarService, calendarProvider, logger: silent, now },
+      }),
+      createCalendarSyncSweepWorker({
+        ...base,
+        sweep: { calendarSync: { enqueue: unused }, logger: silent },
+      }),
       createEngagementWorker({
         ...base,
         dispatcher: createEngagementDispatcher({ logger: silent, emailProvider, meta }),
@@ -247,7 +255,7 @@ describe('every production worker', () => {
       }),
     ];
     try {
-      expect(new Set(consumers.map((c) => c.worker.name)).size).toBe(11);
+      expect(new Set(consumers.map((c) => c.worker.name)).size).toBe(12);
       for (const { worker } of consumers) {
         expect(worker.listenerCount('error')).toBeGreaterThan(0);
         expect(worker.listenerCount('failed')).toBe(0);

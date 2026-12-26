@@ -9,19 +9,23 @@ import { type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from '../../lib/logger';
 import type { CalendarConnectionService } from '../calendar/calendar-connection.service';
-import { type CalendarProvider, CalendarProviderError } from '../calendar/calendar-provider';
+import { CalendarProviderError } from '../calendar/calendar-provider';
 import { BOOKING_INCLUDE, calendarEventFor } from './booking.service';
+import {
+  type CalendarPushDeps,
+  type CalendarPushOutcome,
+  pushBookingToCalendar,
+} from './calendar-sync-state';
 
 export type CalendarSyncOutcome =
-  | { status: 'synced'; eventId: string; via: 'updated' | 'recovered' | 'created' }
-  | { status: 'skipped'; reason: 'not_found' | 'not_confirmed' | 'not_pending' | 'not_connected' };
+  | CalendarPushOutcome
+  | { status: 'skipped'; reason: 'not_found' | 'not_syncable' | 'not_pending' | 'not_connected' };
 
-export interface CalendarSyncDeps {
+export interface CalendarSyncDeps extends Omit<CalendarPushDeps, 'calendarService'> {
   calendarService: Pick<
     CalendarConnectionService,
     'getActiveConnection' | 'withValidGoogleAccessToken'
   >;
-  calendarProvider: Pick<CalendarProvider, 'createEvent' | 'updateEvent' | 'findEventByBookingId'>;
 }
 
 /** Permanent auth failures: retrying cannot help until the owner reconnects. */
@@ -39,8 +43,9 @@ export function isPermanentCalendarSyncError(err: unknown): boolean {
  * 2. otherwise look the event up by its private `stratosferaBookingId` first
  *    (an earlier insert may have succeeded with a lost response) → patch it;
  * 3. only then `events.insert`.
- * Non-CONFIRMED / already synced bookings and tenants without a connection
- * are skipped (the booking keeps PENDING_SYNC until the next change).
+ * A cancelled booking's event is deleted instead. Already synced bookings and
+ * tenants without a connection are skipped (PENDING_SYNC stays; the sweeper
+ * continues once a calendar is connected).
  */
 export async function processCalendarSyncJob(
   payload: CalendarSyncJobPayload,
@@ -60,47 +65,18 @@ export async function processCalendarSyncJob(
   });
   if (loaded === null) return { status: 'skipped', reason: 'not_found' };
   const { row, timezone } = loaded;
-  if (row.status !== 'CONFIRMED') return { status: 'skipped', reason: 'not_confirmed' };
+  if (row.status !== 'CONFIRMED' && row.status !== 'CANCELLED') {
+    return { status: 'skipped', reason: 'not_syncable' };
+  }
   if (row.calendarSyncStatus !== 'PENDING_SYNC')
     return { status: 'skipped', reason: 'not_pending' };
   if ((await deps.calendarService.getActiveConnection(tenantId)) === null) {
     return { status: 'skipped', reason: 'not_connected' };
   }
 
-  const event = calendarEventFor(row, timezone);
-  const result = await deps.calendarService.withValidGoogleAccessToken(
-    tenantId,
-    async (token, connection) => {
-      const calendarId = row.resource.googleCalendarId ?? connection.calendarId;
-      const patch = async (eventId: string): Promise<boolean> => {
-        try {
-          await deps.calendarProvider.updateEvent(token, calendarId, eventId, event);
-          return true;
-        } catch (err: unknown) {
-          if (err instanceof CalendarProviderError && err.kind === 'not_found') return false;
-          throw err;
-        }
-      };
-      if (row.externalCalendarEventId !== null && (await patch(row.externalCalendarEventId))) {
-        return { eventId: row.externalCalendarEventId, via: 'updated' as const };
-      }
-      const found = await deps.calendarProvider.findEventByBookingId(token, calendarId, row.id);
-      if (found !== null && (await patch(found))) {
-        return { eventId: found, via: 'recovered' as const };
-      }
-      const created = await deps.calendarProvider.createEvent(token, calendarId, event);
-      return { eventId: created.eventId, via: 'created' as const };
-    },
-  );
-
-  await withTenantContext(tenantId, (tx) =>
-    tx.booking.updateMany({
-      // Only while still pending: a concurrent change re-queues its own sync.
-      where: { id: bookingId, tenantId, status: 'CONFIRMED', calendarSyncStatus: 'PENDING_SYNC' },
-      data: { calendarSyncStatus: 'SYNCED', externalCalendarEventId: result.eventId },
-    }),
-  );
-  return { status: 'synced', ...result };
+  return pushBookingToCalendar(deps, row, calendarEventFor(row, timezone), {
+    correlationId: payload.correlationId,
+  });
 }
 
 export interface CalendarSyncWorker {

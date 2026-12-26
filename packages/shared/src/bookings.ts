@@ -375,3 +375,13 @@ export const CalendarSyncJobPayloadSchema = z.object({
   correlationId: z.string().min(1).max(128),
 });
 export type CalendarSyncJobPayload = z.infer<typeof CalendarSyncJobPayloadSchema>;
+
+/** BullMQ queue of the repeatable sweep that re-enqueues lost or failed calendar syncs. */
+export const CALENDAR_SYNC_SWEEP_QUEUE = 'calendar-sync-sweep';
+export const CALENDAR_SYNC_SWEEP_JOB = 'calendar-sync-sweep-tick';
+export const CALENDAR_SYNC_SWEEP_INTERVAL_MS = 5 * 60_000;
+
+export const CalendarSyncSweepPayloadSchema = z.object({
+  correlationId: z.string().min(1).max(128),
+});
+export type CalendarSyncSweepPayload = z.infer<typeof CalendarSyncSweepPayloadSchema>;

@@ -394,6 +394,8 @@ export class GoogleCalendarProvider implements CalendarProvider {
 
 function toGoogleEvent(event: CalendarEventInput) {
   return {
+    // Google keeps deleted events as `cancelled`; a patch must not leave one hidden.
+    status: 'confirmed',
     summary: event.summary,
     description: event.description,
     start: { dateTime: event.startAt.toISOString(), timeZone: event.timezone },
