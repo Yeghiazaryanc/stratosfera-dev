@@ -12,13 +12,13 @@ import {
   flattenMessages,
   useInboxConversation,
   useInboxMessages,
-  useSendAgentMessage,
   useSetConversationMode,
 } from '@/hooks/use-inbox';
 import { errorMessage } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
 import { formatTime } from '@/lib/i18n/date-format';
 import { fmt } from '@/lib/i18n/format';
+import type { ReplyDraft } from '@/lib/reply-drafts';
 import { AgentComposer } from './agent-composer';
 import { ChannelIcon } from './channel-icon';
 import { InboxMessageList } from './inbox-message-list';
@@ -52,29 +52,37 @@ function ThreadSkeleton() {
 export function ThreadPanel({
   conversationId,
   onBack,
+  draft,
+  onDraftChange,
+  onSend,
 }: {
   conversationId: string;
   onBack: () => void;
+  draft: ReplyDraft;
+  onDraftChange: (text: string) => void;
+  onSend: () => void;
 }) {
   const { t, locale } = useI18n();
   const nowMs = useNowTick(30_000);
   const conversation = useInboxConversation(conversationId);
   const messages = useInboxMessages(conversationId);
   const setMode = useSetConversationMode(conversationId);
-  const send = useSendAgentMessage(conversationId);
 
   if (conversation.isPending || messages.isPending) return <ThreadSkeleton />;
-  if (conversation.isError || messages.isError) {
+  const reloading = conversation.isFetching || messages.isFetching;
+  const reload = () => {
+    void conversation.refetch();
+    void messages.refetch();
+  };
+  // Only without anything to show: a failed refresh must not hide the open thread.
+  if (conversation.data === undefined || messages.data === undefined) {
     return (
       <div className="p-4">
         <ErrorState
           error={conversation.error ?? messages.error}
           title={t.inbox.threadError}
-          retrying={conversation.isFetching || messages.isFetching}
-          onRetry={() => {
-            void conversation.refetch();
-            void messages.refetch();
-          }}
+          retrying={reloading}
+          onRetry={reload}
         />
       </div>
     );
@@ -191,18 +199,23 @@ export function ThreadPanel({
           void messages.fetchNextPage();
         }}
       />
+      {(conversation.isError || messages.isError) && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 border-t bg-danger-soft px-3 py-1.5 text-xs text-danger-soft-foreground"
+        >
+          <span className="min-w-0">{t.inbox.threadError}</span>
+          <Button variant="outline" size="sm" onClick={reload} disabled={reloading}>
+            {t.common.retry}
+          </Button>
+        </div>
+      )}
       <AgentComposer
         mode={conv.mode}
         canReplyFreeform={conv.canReplyFreeform}
-        sending={send.isPending}
-        onSend={async (body) => {
-          try {
-            await send.mutateAsync(body);
-            return { ok: true };
-          } catch (error: unknown) {
-            return { ok: false, error };
-          }
-        }}
+        draft={draft}
+        onTextChange={onDraftChange}
+        onSend={onSend}
       />
     </div>
   );

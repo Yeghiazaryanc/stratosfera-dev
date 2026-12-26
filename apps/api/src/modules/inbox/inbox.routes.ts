@@ -74,10 +74,14 @@ export function createInboxRouter(deps: InboxRouterDeps): Router {
 
   router.post('/conversations/:id/messages', sendLimiter, async (req, res) => {
     const { id } = parseIdParams(req.params, IdParamsSchema, 'Conversation');
-    const { body } = SendAgentMessageRequestSchema.parse(req.body);
-    res
-      .status(201)
-      .json(await inboxService.sendAgentMessage(getAuth(req), id, body, req.correlationId));
+    const input = SendAgentMessageRequestSchema.parse(req.body);
+    const { created, response } = await inboxService.sendAgentMessage(
+      getAuth(req),
+      id,
+      input,
+      req.correlationId,
+    );
+    res.status(created ? 201 : 200).json(response);
   });
 
   // Authenticated, tenant-scoped media download: no IDOR.

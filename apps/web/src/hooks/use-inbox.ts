@@ -18,6 +18,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
+import type { SendAttempt } from '@/lib/agent-send-key';
 import { apiJson, apiVoid } from '@/lib/api-client';
 import { queryKeys } from '@/lib/query-keys';
 
@@ -123,19 +124,24 @@ export function useSetConversationMode(id: string) {
   });
 }
 
-export function useSendAgentMessage(id: string) {
+/** The conversation is a variable: a send may finish after the agent opened another chat. */
+export function useSendAgentMessage() {
   const queryClient = useQueryClient();
   const onUpdated = useConversationUpdated();
   return useMutation({
-    mutationFn: (body: string) =>
-      apiJson(`/api/v1/inbox/conversations/${id}/messages`, SendAgentMessageResponseSchema, {
-        method: 'POST',
-        body: { body },
-      }),
-    onSuccess: async (result) => {
+    mutationFn: (input: { conversationId: string; attempt: SendAttempt }) =>
+      apiJson(
+        `/api/v1/inbox/conversations/${input.conversationId}/messages`,
+        SendAgentMessageResponseSchema,
+        {
+          method: 'POST',
+          body: { body: input.attempt.body, idempotencyKey: input.attempt.key },
+        },
+      ),
+    onSuccess: async (result, { conversationId }) => {
       await Promise.all([
         onUpdated(result.conversation),
-        queryClient.invalidateQueries({ queryKey: queryKeys.inboxMessages(id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.inboxMessages(conversationId) }),
       ]);
     },
   });

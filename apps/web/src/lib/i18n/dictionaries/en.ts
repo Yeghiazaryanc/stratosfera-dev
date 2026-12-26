@@ -1012,7 +1012,7 @@ export const en = {
     imageAlt: 'Image from the customer',
     transcript: 'Transcript',
     vision: 'AI saw',
-    deliveryFailed: 'Not delivered',
+    deliveryFailed: 'Delivery not confirmed',
     deliveryQueued: 'Sending…',
     loadOlder: 'Load older messages',
     composerLabel: 'Reply to the customer',
@@ -1024,6 +1024,8 @@ export const en = {
     windowClosed:
       'The 24-hour messaging window is closed. Meta only allows template messages until the customer writes again.',
     sendFailed: 'Could not send the message',
+    sendUnconfirmed:
+      'We could not confirm that your last message was delivered. Check the conversation before sending it again.',
     charactersLeft: '{n} characters left',
   },
   channels: {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { IdempotencyKeySchema } from './bookings';
 import { MetaChannelTypeSchema } from './meta';
 import { MessageSchema, SenderTypeSchema } from './sandbox';
 import { cursorPageSchema } from './pagination';
@@ -35,6 +36,8 @@ export type AiResumeJobPayload = z.infer<typeof AiResumeJobPayloadSchema>;
 export const INBOX_MAX_LIMIT = 50;
 export const INBOX_DEFAULT_LIMIT = 20;
 export const AGENT_MESSAGE_MAX_LENGTH = 4096;
+/** Same limit as the CHECK on `messages.send_key` (migration 0016). */
+export const AGENT_SEND_KEY_MAX_LENGTH = 128;
 /**
  * Concurrent SSE streams kept per user (per API process). A new stream beyond
  * the cap replaces the user's oldest one instead of being rejected.
@@ -127,6 +130,8 @@ export const SendAgentMessageRequestSchema = z.object({
     .trim()
     .min(1, { error: 'Message cannot be empty' })
     .max(AGENT_MESSAGE_MAX_LENGTH),
+  /** One key per message the agent means to send; a repeat with it never sends twice. */
+  idempotencyKey: IdempotencyKeySchema.max(AGENT_SEND_KEY_MAX_LENGTH).optional(),
 });
 export type SendAgentMessageRequest = z.infer<typeof SendAgentMessageRequestSchema>;
 

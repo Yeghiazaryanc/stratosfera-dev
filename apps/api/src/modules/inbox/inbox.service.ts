@@ -23,7 +23,22 @@ import type { TokenCipher } from '../../lib/token-crypto';
 import type { EngagementScheduler } from '../engagement/engagement-queue';
 import { fenceAiTurns } from '../meta/ai-turn-store';
 import { loadActiveMetaConnection } from '../meta/meta-credentials';
-import { META_HTTP_TIMEOUT_MS, type MetaProvider, MetaProviderError } from '../meta/meta-provider';
+import {
+  AMBIGUOUS_SEND_ALERT,
+  META_HTTP_TIMEOUT_MS,
+  type MetaProvider,
+  MetaProviderError,
+} from '../meta/meta-provider';
+import {
+  SEND_STALE_MS,
+  advanceLastMessageAt,
+  discardRejectedMessage,
+  // Row lock: serializes pause / takeover / resume writers of one conversation.
+  lockConversationRow as lockConversation,
+  markMessageSent,
+  markMessageUnconfirmed,
+  visibleDeliveryStatus,
+} from '../meta/outbound-message';
 import { writeAudit } from '../shared/audit';
 import { toMessageDto } from '../shared/dto';
 import { onHumanReply, onPermanentHandover, onResume, pauseKindOf } from './ai-pause';
@@ -79,6 +94,10 @@ const conversationSelect = {
   },
 } satisfies Prisma.ConversationSelect;
 
+const messageInclude = {
+  senderUser: { select: { fullName: true } },
+} satisfies Prisma.MessageInclude;
+
 type ConversationRow = Prisma.ConversationGetPayload<{ select: typeof conversationSelect }>;
 
 /** Every Inbox query is scoped to real (non-sandbox) Meta conversations. */
@@ -113,11 +132,6 @@ function canReplyFreeform(lastCustomerMessageAt: Date | null, nowMs: number): bo
 
 export function inboxMediaUrl(messageId: string): string {
   return `/api/v1/inbox/media/${messageId}`;
-}
-
-/** Row lock: serializes pause / takeover / resume writers of one conversation. */
-async function lockConversation(tx: Tx, id: string): Promise<void> {
-  await tx.$queryRaw`SELECT id FROM conversations WHERE id = ${id}::uuid FOR UPDATE`;
 }
 
 async function findInboxConversation(tx: Tx, id: string) {
@@ -159,9 +173,68 @@ export function createInboxService(deps: InboxServiceDeps) {
     return InboxMessageSchema.parse({
       ...base,
       media: base.media === null ? null : { ...base.media, url: inboxMediaUrl(row.id) },
-      deliveryStatus: row.deliveryStatus,
+      deliveryStatus: visibleDeliveryStatus(row, now().getTime()),
       senderName: row.senderUser?.fullName ?? null,
     });
+  }
+
+  function reportUnconfirmed(
+    tenantId: string,
+    conversationId: string,
+    messageId: string,
+    correlationId: string,
+  ): void {
+    logger.error(
+      { alert: AMBIGUOUS_SEND_ALERT, tenantId, conversationId, messageId, correlationId },
+      'agent reply outcome unknown; not resending',
+    );
+  }
+
+  /**
+   * The message an earlier request with the same key stored, or `null`. Throws 409
+   * while that request is still sending, or if the key belongs to another message.
+   */
+  async function findRepeatedSend(
+    tx: Tx,
+    request: {
+      actor: Actor;
+      conversationId: string;
+      sendKey: string;
+      body: string;
+      correlationId: string;
+    },
+  ): Promise<SendAgentMessageResponse | null> {
+    const { actor, conversationId, sendKey, body, correlationId } = request;
+    const where = { tenantId: actor.tenantId, conversationId, sendKey };
+    let message = await tx.message.findFirst({ where, include: messageInclude });
+    if (message === null) return null;
+    if (message.body !== body || message.senderUserId !== actor.userId) {
+      throw new AppError('CONFLICT', 'This idempotency key was already used for another message.');
+    }
+    if (message.deliveryStatus === 'QUEUED') {
+      // Interrupted (the process died or the outcome was not saved): never resent.
+      const { count } = await tx.message.updateMany({
+        where: {
+          id: message.id,
+          deliveryStatus: 'QUEUED',
+          createdAt: { lte: new Date(now().getTime() - SEND_STALE_MS) },
+        },
+        data: { deliveryStatus: 'FAILED' },
+      });
+      if (count === 1) reportUnconfirmed(actor.tenantId, conversationId, message.id, correlationId);
+      // Fresh read: the send may also have finished in between.
+      message = await tx.message.findFirst({ where, include: messageInclude });
+      if (message === null || message.deliveryStatus === 'QUEUED') {
+        throw new AppError(
+          'CONFLICT',
+          'This message is still being sent. Wait a moment, then check the conversation.',
+        );
+      }
+    }
+    return {
+      message: toInboxMessage(message),
+      conversation: toConversationDto(await findInboxConversation(tx, conversationId)),
+    };
   }
 
   /**
@@ -347,17 +420,27 @@ export function createInboxService(deps: InboxServiceDeps) {
     },
 
     /**
-     * Manual agent reply: guard + token in a short TX, takeover from the AI in a
-     * second one, Graph send strictly outside any TX, then persist the message.
-     * The takeover commits first so the AI cannot answer alongside the agent; it
-     * stays even if the send fails, because a human is clearly at work.
+     * Manual agent reply: guard + token in a short TX, takeover from the AI plus the
+     * QUEUED message in a second one, Graph send strictly outside any TX, then the
+     * outcome. The takeover commits first so the AI cannot answer alongside the
+     * agent; it stays even if the send fails, because a human is clearly at work.
+     *
+     * An error means nothing was sent. An unknown outcome returns the message as
+     * FAILED and is never sent again. A repeat with the same key returns the stored
+     * message (`created: false`), whatever the channel or window look like by now.
      */
     async sendAgentMessage(
       actor: Actor,
       conversationId: string,
-      body: string,
+      input: { body: string; idempotencyKey?: string | undefined },
       correlationId: string,
-    ): Promise<SendAgentMessageResponse> {
+    ): Promise<{ created: boolean; response: SendAgentMessageResponse }> {
+      const { body } = input;
+      const sendKey = input.idempotencyKey ?? null;
+      const repeatOf = async (tx: Tx) =>
+        sendKey === null
+          ? null
+          : findRepeatedSend(tx, { actor, conversationId, sendKey, body, correlationId });
       const prepared = await withTenantContext(actor.tenantId, async (tx) => {
         const conv = await tx.conversation.findFirst({
           where: { id: conversationId, ...INBOX_SCOPE },
@@ -368,6 +451,8 @@ export function createInboxService(deps: InboxServiceDeps) {
           },
         });
         if (conv === null) throw new AppError('NOT_FOUND', 'Conversation not found');
+        const repeat = await repeatOf(tx);
+        if (repeat !== null) return { repeat } as const;
         const channelType = conv.contact.channelType === 'INSTAGRAM' ? 'INSTAGRAM' : 'WHATSAPP';
         const connection =
           (conv.channelConnectionId === null
@@ -380,6 +465,7 @@ export function createInboxService(deps: InboxServiceDeps) {
               )) ?? (await loadActiveMetaConnection(tx, deps.cipher, channelType));
         return { conv, channelType, connection } as const;
       });
+      if ('repeat' in prepared) return { created: false, response: prepared.repeat };
       if (prepared.connection === null) {
         throw new AppError(
           'CONFLICT',
@@ -395,6 +481,9 @@ export function createInboxService(deps: InboxServiceDeps) {
       const takeover = await withTenantContext(actor.tenantId, async (tx) => {
         // Serializes concurrent replies / takeovers on this conversation.
         await lockConversation(tx, conversationId);
+        // Under the lock: of two parallel requests, the second one sees the first.
+        const repeat = await repeatOf(tx);
+        if (repeat !== null) return { repeat } as const;
         const conv = await findInboxConversation(tx, conversationId);
         const config = await tx.aiConfig.findUnique({
           where: { tenantId: actor.tenantId },
@@ -407,8 +496,28 @@ export function createInboxService(deps: InboxServiceDeps) {
           takeoverAt: conv.humanTakeoverAt,
         });
         const draftRemoved = await fenceAiTurns(tx, conversationId);
+        const message = await tx.message.create({
+          data: {
+            tenantId: actor.tenantId,
+            conversationId,
+            senderType: 'AGENT',
+            senderUserId: actor.userId,
+            contentType: 'TEXT',
+            body,
+            deliveryStatus: 'QUEUED',
+            sendKey,
+            correlationId,
+          },
+          include: messageInclude,
+        });
         if (transition.kind === 'unchanged') {
-          return { draftRemoved, tookOver: false, pausedUntil: null };
+          return {
+            message,
+            conversation: await findInboxConversation(tx, conversationId),
+            draftRemoved,
+            tookOver: false,
+            pausedUntil: null,
+          };
         }
         await tx.conversation.update({ where: { id: conversationId }, data: transition.update });
         await writeAudit(tx, {
@@ -428,9 +537,17 @@ export function createInboxService(deps: InboxServiceDeps) {
           },
           correlationId,
         });
-        return { draftRemoved, tookOver: conv.mode === 'AI', pausedUntil: transition.until };
+        return {
+          message,
+          conversation: await findInboxConversation(tx, conversationId),
+          draftRemoved,
+          tookOver: conv.mode === 'AI',
+          pausedUntil: transition.until,
+        };
       });
+      if ('repeat' in takeover) return { created: false, response: takeover.repeat };
       const { pausedUntil } = takeover;
+      const messageId = takeover.message.id;
       if (takeover.draftRemoved) {
         await deps.publisher.publish(actor.tenantId, 'message.created', conversationId);
       }
@@ -446,7 +563,8 @@ export function createInboxService(deps: InboxServiceDeps) {
         await deps.publisher.publish(actor.tenantId, 'conversation.updated', conversationId);
       }
 
-      let externalMessageId: string;
+      /** `null`: Meta may or may not have delivered it. */
+      let externalMessageId: string | null = null;
       try {
         ({ externalMessageId } = await deps.metaProvider.sendTextMessage(
           {
@@ -459,12 +577,21 @@ export function createInboxService(deps: InboxServiceDeps) {
           AbortSignal.timeout(META_HTTP_TIMEOUT_MS),
         ));
       } catch (err: unknown) {
-        if (err instanceof MetaProviderError) {
-          logger.warn(
-            { tenantId: actor.tenantId, conversationId, correlationId, err: err.toLog() },
-            'agent reply send failed',
-          );
-          if (err.kind === 'outside_window') {
+        const metaError = err instanceof MetaProviderError ? err : null;
+        logger.warn(
+          {
+            tenantId: actor.tenantId,
+            conversationId,
+            correlationId,
+            err: metaError?.toLog() ?? { name: err instanceof Error ? err.name : 'unknown' },
+          },
+          'agent reply send failed',
+        );
+        if (metaError?.notAccepted === true) {
+          // Provably not sent: the same key may try again.
+          await withTenantContext(actor.tenantId, (tx) => discardRejectedMessage(tx, messageId));
+          await deps.publisher.publish(actor.tenantId, 'message.created', conversationId);
+          if (metaError.kind === 'outside_window') {
             throw new AppError('CONFLICT', 'The 24-hour messaging window has closed.', {
               cause: err,
             });
@@ -477,37 +604,60 @@ export function createInboxService(deps: InboxServiceDeps) {
             },
           );
         }
-        throw err;
       }
 
-      const { message, conversation } = await withTenantContext(actor.tenantId, async (tx) => {
-        await lockConversation(tx, conversationId);
-        const created = await tx.message.create({
-          data: {
+      let response: SendAgentMessageResponse;
+      try {
+        const recorded = await withTenantContext(actor.tenantId, async (tx) => {
+          await lockConversation(tx, conversationId);
+          let unconfirmed = false;
+          if (externalMessageId === null) {
+            // `false` when Meta's echo already proved the delivery.
+            unconfirmed = await markMessageUnconfirmed(tx, messageId);
+          } else {
+            await markMessageSent(tx, messageId, externalMessageId);
+          }
+          const message = await tx.message.findUniqueOrThrow({
+            where: { id: messageId },
+            include: messageInclude,
+          });
+          await tx.conversation.update({ where: { id: conversationId }, data: { unreadCount: 0 } });
+          await advanceLastMessageAt(tx, conversationId, message.createdAt);
+          return {
+            unconfirmed,
+            message,
+            conversation: await findInboxConversation(tx, conversationId),
+          };
+        });
+        if (recorded.unconfirmed) {
+          reportUnconfirmed(actor.tenantId, conversationId, messageId, correlationId);
+        }
+        response = {
+          message: toInboxMessage(recorded.message),
+          conversation: toConversationDto(recorded.conversation),
+        };
+      } catch (err: unknown) {
+        // Must not become an error response: Meta has, or may have, the message, and
+        // the agent would send it again. The stored row turns FAILED once it is stale.
+        logger.error(
+          {
+            alert: AMBIGUOUS_SEND_ALERT,
             tenantId: actor.tenantId,
             conversationId,
-            senderType: 'AGENT',
-            senderUserId: actor.userId,
-            contentType: 'TEXT',
-            body,
-            externalMessageId,
-            deliveryStatus: 'SENT',
+            messageId,
             correlationId,
+            err,
           },
-          include: { senderUser: { select: { fullName: true } } },
-        });
-        await tx.conversation.update({
-          where: { id: conversationId },
-          data: { unreadCount: 0, lastMessageAt: created.createdAt },
-        });
-        return {
-          message: created,
-          conversation: await findInboxConversation(tx, conversationId),
+          'agent reply outcome not recorded; not resending',
+        );
+        response = {
+          message: { ...toInboxMessage(takeover.message), deliveryStatus: 'FAILED' },
+          conversation: toConversationDto(takeover.conversation),
         };
-      });
+      }
       await deps.publisher.publish(actor.tenantId, 'message.created', conversationId);
       await deps.publisher.publish(actor.tenantId, 'conversation.updated', conversationId);
-      return { message: toInboxMessage(message), conversation: toConversationDto(conversation) };
+      return { created: true, response };
     },
 
     /** Tenant-scoped (RLS + explicit non-sandbox Meta scope) media download: no IDOR. */

@@ -17,6 +17,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { type InboxFilter, useInboxConversations } from '@/hooks/use-inbox';
+import { useReplyDrafts } from '@/hooks/use-reply-drafts';
 import { useI18n } from '@/lib/i18n/context';
 import { cn } from '@/lib/utils';
 import { ConversationList } from './conversation-list';
@@ -75,6 +76,7 @@ export function InboxView({ initialConversationId }: { initialConversationId: st
   const search = useDebounced(searchInput.trim(), SEARCH_DEBOUNCE_MS);
   const filter: InboxFilter = { mode, channel, search };
   const list = useInboxConversations(filter);
+  const replies = useReplyDrafts();
   const conversations = list.data?.pages.flatMap((p) => p.items) ?? [];
   const filtered = mode !== 'ALL' || channel !== 'ALL' || search !== '';
 
@@ -212,6 +214,13 @@ export function InboxView({ initialConversationId }: { initialConversationId: st
               conversationId={selectedId}
               onBack={() => {
                 select(null);
+              }}
+              draft={replies.draftOf(selectedId)}
+              onDraftChange={(text) => {
+                replies.setText(selectedId, text);
+              }}
+              onSend={() => {
+                void replies.send(selectedId);
               }}
             />
           )}

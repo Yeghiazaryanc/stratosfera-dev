@@ -3,9 +3,12 @@ import { withTenantContext } from '@stratosfera/db';
 import {
   BOOKING_REMINDERS_QUEUE,
   ENGAGEMENT_QUEUE,
+  ErrorResponseSchema,
+  InboxMessagePageSchema,
   type MetaChannelType,
   type MetaInboundJobPayload,
   type ReminderJobPayload,
+  SendAgentMessageResponseSchema,
 } from '@stratosfera/shared';
 import { Queue, QueueEvents } from 'bullmq';
 import { Redis } from 'ioredis';
@@ -228,6 +231,20 @@ function openClaim(payload: ReminderJobPayload, ageMs: number) {
         startAt: new Date(payload.startAt),
         claimedAt: new Date(Date.now() - ageMs),
       },
+    }),
+  );
+}
+
+function post(chat: Chat, body: object, agent = owner.agent) {
+  return agent.post(`/api/v1/inbox/conversations/${chat.conversationId}/messages`).send(body);
+}
+const newKey = () => `web:${randomUUID()}`;
+
+function age(messageId: string, ms: number) {
+  return inTenant((tx) =>
+    tx.message.update({
+      where: { id: messageId },
+      data: { createdAt: new Date(Date.now() - ms) },
     }),
   );
 }
@@ -710,6 +727,13 @@ describe('Real-time events are down', () => {
       expect(rejected).toHaveBeenCalled();
       expect(await claimsOf(reminder.bookingId)).toMatchObject([{ status: 'SENT' }]);
       expect(sendsTo(chat)).toBe(1);
+
+      rejected.mockClear();
+      const request = { body: 'Still works', idempotencyKey: newKey() };
+      await post(chat, request).expect(201);
+      expect(rejected).toHaveBeenCalled();
+      await post(chat, request).expect(200);
+      expect(sendsTo(chat)).toBe(2);
     } finally {
       redis.disconnect();
     }
@@ -719,6 +743,149 @@ describe('Real-time events are down', () => {
 describe('Agent replies', () => {
   it('Meta gives up well before a send counts as interrupted', () => {
     expect(META_HTTP_TIMEOUT_MS).toBeLessThan(SEND_STALE_MS / 2);
+  });
+
+  it('parallel requests with one key send once; a repeat returns the stored message', async () => {
+    const chat = await newChat();
+    const request = { body: 'On my way', idempotencyKey: newKey() };
+    const responses = await Promise.all([1, 2, 3, 4].map(() => post(chat, request)));
+    const statuses = responses.map((r) => r.status);
+    expect(statuses.filter((s) => s === 201)).toHaveLength(1);
+    expect(statuses.every((s) => s === 201 || s === 200 || s === 409)).toBe(true);
+    expect(sendsTo(chat)).toBe(1);
+
+    const paused = (await conversation(chat.conversationId)).aiPausedUntil;
+    // Also after the window closed, with surrounding spaces, and without a new pause.
+    await inTenant((tx) =>
+      tx.conversation.update({
+        where: { id: chat.conversationId },
+        data: { lastCustomerMessageAt: new Date(Date.now() - 25 * 3_600_000) },
+      }),
+    );
+    const repeat = await post(chat, { ...request, body: '  On my way ' }).expect(200);
+    const created = responses.find((r) => r.status === 201);
+    expect(SendAgentMessageResponseSchema.parse(repeat.body).message).toEqual(
+      SendAgentMessageResponseSchema.parse(created?.body).message,
+    );
+    expect(sendsTo(chat)).toBe(1);
+    expect(await outgoing(chat.conversationId)).toHaveLength(1);
+    expect((await conversation(chat.conversationId)).aiPausedUntil).toEqual(paused);
+  });
+
+  it('answers 409 while the first request is still sending', async () => {
+    const chat = await newChat();
+    const request = { body: 'One moment', idempotencyKey: newKey() };
+    const send = meta.sendTextMessage.bind(meta);
+    vi.spyOn(meta, 'sendTextMessage').mockImplementationOnce(async (input) => {
+      const second = await post(chat, request).expect(409);
+      expect(ErrorResponseSchema.parse(second.body).error).toMatchObject({ code: 'CONFLICT' });
+      return send(input);
+    });
+    await post(chat, request).expect(201);
+    expect(sendsTo(chat)).toBe(1);
+  });
+
+  it('rejects a key reused for other text or by another person', async () => {
+    const chat = await newChat();
+    const request = { body: 'Yes', idempotencyKey: newKey() };
+    await post(chat, request).expect(201);
+    await post(chat, { ...request, body: 'No' }).expect(409);
+    const colleague = await fixtures.addMemberAndLogin(app, tenantId, 'AGENT', 'colleague');
+    await post(chat, request, colleague.agent).expect(409);
+    expect(sendsTo(chat)).toBe(1);
+  });
+
+  it('validates the key and still works without one', async () => {
+    const chat = await newChat();
+    for (const idempotencyKey of ['short', 'has spaces in it', 'x'.repeat(129)]) {
+      await post(chat, { body: 'Hi', idempotencyKey }).expect(400);
+    }
+    await post(chat, { body: 'Hi', idempotencyKey: 'x'.repeat(128) }).expect(201);
+    await post(chat, { body: 'Hi' }).expect(201);
+    await post(chat, { body: 'Hi' }).expect(201);
+    expect(sendsTo(chat)).toBe(3);
+  });
+
+  it('after a provable rejection the same key sends', async () => {
+    const chat = await newChat();
+    const request = { body: 'Hello', idempotencyKey: newKey() };
+    meta.failNextSendWith = rateLimited();
+    await post(chat, request).expect(503);
+    expect(await outgoing(chat.conversationId)).toEqual([]);
+    meta.failNextSendWith = new MetaProviderError('outside_window', 'x', { metaCode: 131047 });
+    await post(chat, request).expect(409);
+    await post(chat, request).expect(201);
+    expect(sendsTo(chat)).toBe(1);
+  });
+
+  it.each(UNKNOWN_OUTCOMES)('%s: stored as FAILED, alerted, never resent', async (_name, error) => {
+    const chat = await newChat();
+    const request = { body: 'sentinel private text', idempotencyKey: newKey() };
+    const send = vi.spyOn(meta, 'sendTextMessage').mockRejectedValue(error());
+    for (const status of [201, 200]) {
+      const res = await post(chat, request).expect(status);
+      expect(SendAgentMessageResponseSchema.parse(res.body).message.deliveryStatus).toBe('FAILED');
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    const alerts = alertsFor(chat.conversationId);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).not.toContain(chat.customer);
+    expect(alerts[0]).not.toContain(request.body);
+  });
+
+  it('a send whose outcome cannot be saved returns FAILED with an alert, never resent', async () => {
+    const chat = await newChat();
+    const request = { body: 'Are you there?', idempotencyKey: newKey() };
+    const taken = await inTenant((tx) =>
+      tx.message.findFirstOrThrow({ where: { externalMessageId: { not: null } } }),
+    );
+    // Meta accepts, but saving the outcome fails.
+    const send = vi
+      .spyOn(meta, 'sendTextMessage')
+      .mockResolvedValue({ externalMessageId: taken.externalMessageId ?? '' });
+    const first = SendAgentMessageResponseSchema.parse(
+      (await post(chat, request).expect(201)).body,
+    );
+    expect(first.message).toMatchObject({ body: request.body, deliveryStatus: 'FAILED' });
+    expect(first.conversation).toMatchObject({ id: chat.conversationId, mode: 'HUMAN' });
+    const [alert, ...others] = alertsFor(chat.conversationId);
+    expect(others).toEqual([]);
+    expect(alert).toContain(first.message.id);
+    for (const secret of [chat.customer, request.body, taken.externalMessageId]) {
+      expect(alert).not.toContain(secret);
+    }
+    await post(chat, request).expect(409);
+    const [stored] = await outgoing(chat.conversationId);
+    expect(stored?.deliveryStatus).toBe('QUEUED');
+
+    await age(stored?.id ?? '', SEND_STALE_MS + 1_000);
+    const thread = InboxMessagePageSchema.parse(
+      (await owner.agent.get(`/api/v1/inbox/conversations/${chat.conversationId}/messages`)).body,
+    );
+    expect(thread.items.find((m) => m.id === stored?.id)?.deliveryStatus).toBe('FAILED');
+
+    await Promise.all([1, 2].map(() => post(chat, request).expect(200)));
+    expect((await outgoing(chat.conversationId))[0]?.deliveryStatus).toBe('FAILED');
+    expect(send).toHaveBeenCalledTimes(1);
+    // One more, when the parallel repeats found the stale row; not one per request.
+    expect(alertsFor(chat.conversationId)).toHaveLength(2);
+  });
+
+  it.each([
+    ['success', null],
+    ['timeout', timeout],
+  ])('an echo that arrives before the %s counts as sent', async (_name, fail) => {
+    const chat = await newChat('INSTAGRAM');
+    const externalMessageId = `wamid.race-${randomUUID()}`;
+    vi.spyOn(meta, 'sendTextMessage').mockImplementationOnce(async (input) => {
+      await echo(chat, input.text, externalMessageId);
+      if (fail !== null) throw fail();
+      return { externalMessageId };
+    });
+    const res = await post(chat, { body: 'See you soon', idempotencyKey: newKey() }).expect(201);
+    expect(SendAgentMessageResponseSchema.parse(res.body).message.deliveryStatus).toBe('SENT');
+    expect(await outgoing(chat.conversationId)).toMatchObject([{ externalMessageId }]);
+    expect(alertsFor(chat.conversationId)).toHaveLength(0);
   });
 
   it('on WhatsApp the same words are the owner’s own and pause the AI', async () => {
@@ -764,5 +931,36 @@ describe('Agent replies', () => {
       expect(healed).toMatchObject({ deliveryStatus: 'SENT', externalMessageId });
     }
     expect((await echo(chat, 'Yes')).status).toBe('handoff');
+  });
+
+  it('a late echo heals an unknown outcome and never moves the chat back in time', async () => {
+    const chat = await newChat('INSTAGRAM');
+    vi.spyOn(meta, 'sendTextMessage').mockRejectedValueOnce(timeout());
+    await post(chat, { body: 'Late echo', idempotencyKey: newKey() }).expect(201);
+    const later = new Date(Date.now() + 60_000);
+    await inTenant((tx) =>
+      tx.conversation.update({
+        where: { id: chat.conversationId },
+        data: { lastMessageAt: later },
+      }),
+    );
+    expect((await echo(chat, 'Late echo')).status).toBe('skipped');
+    expect(await outgoing(chat.conversationId)).toMatchObject([{ deliveryStatus: 'SENT' }]);
+    expect((await conversation(chat.conversationId)).lastMessageAt).toEqual(later);
+    // Nothing unrecorded is left, so the same words again are the owner's own.
+    expect((await echo(chat, 'Late echo')).status).toBe('handoff');
+  });
+
+  it('keys are independent per conversation and workspace', async () => {
+    const [one, two] = [await newChat(), await newChat()];
+    const request = { body: 'Hello', idempotencyKey: newKey() };
+    await post(one, request).expect(201);
+    await post(two, request).expect(201);
+    expect([sendsTo(one), sendsTo(two)]).toEqual([1, 1]);
+
+    const other = await fixtures.registerOwner(app, 'idempotency-other');
+    // 404 before the key is looked up: nothing tells B that the key exists.
+    await post(one, request, other.agent).expect(404);
+    await post(one, { ...request, body: 'Other' }, other.agent).expect(404);
   });
 });
