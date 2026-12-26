@@ -4,6 +4,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createKeyedGate } from '../lib/keyed-gate';
 import { createLogger } from '../lib/logger';
+import { stepAsideDelayMs } from '../lib/step-aside';
 import { correlationIdMiddleware } from '../middleware/correlation-id';
 import { errorHandler } from '../middleware/error-handler';
 import { singleFileUpload } from '../middleware/multipart';
@@ -33,6 +34,14 @@ describe('createKeyedGate', () => {
     first?.();
     expect(gate.tryAcquire('a')).toBeNull();
     expect(gate.tryAcquire('b')).toBeNull();
+  });
+});
+
+describe('stepAsideDelayMs', () => {
+  it('waits 5 to 7 seconds', () => {
+    expect(stepAsideDelayMs(undefined, () => 0)).toBe(5_000);
+    expect(stepAsideDelayMs(undefined, () => 1)).toBe(7_000);
+    expect(new Set(Array.from({ length: 20 }, () => stepAsideDelayMs())).size).toBeGreaterThan(1);
   });
 });
 

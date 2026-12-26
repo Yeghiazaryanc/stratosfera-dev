@@ -11,7 +11,9 @@ import {
 } from '@stratosfera/shared';
 import { DelayedError, type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
+import { type KeyedGate, createKeyedGate } from '../../lib/keyed-gate';
 import type { Logger } from '../../lib/logger';
+import { STEP_ASIDE_DELAY_MS, stepAsideDelayMs } from '../../lib/step-aside';
 import type { ObjectStorage } from '../../lib/storage/object-storage';
 import type { TokenCipher } from '../../lib/token-crypto';
 import { LlmProviderError } from '../ai/llm-provider';
@@ -50,10 +52,12 @@ import {
   type TurnState,
   acquireLease,
   cancelReadyTurns,
+  deferPendingTurn,
   findOpenTurnsBefore,
   findTurn,
   holdPendingFor,
   lockTurnState,
+  markMediaSkipped,
   markSendAttempted,
   markSent,
   releaseLease,
@@ -61,6 +65,7 @@ import {
   settleGeneration,
   transitionTurn,
 } from './ai-turn-store';
+import { type MediaCandidate, selectMedia } from './media-selection';
 import { type ActiveMetaConnection, loadActiveMetaConnection } from './meta-credentials';
 import { META_HTTP_TIMEOUT_MS, type MetaProvider, MetaProviderError } from './meta-provider';
 
@@ -74,10 +79,22 @@ const MEDIA_READ_MAX_BYTES = 12 * 1024 * 1024;
 export const PROVIDER_FAILURE_NOTE =
   'AI reply could not be generated. The customer is waiting — please reply manually.';
 
-/** How long a job steps aside when another worker holds the conversation. */
-export const BUSY_RETRY_DELAY_MS = 5_000;
-/** Outlasts the 120 s lease of a crashed worker; then the sweeper takes over. */
+/**
+ * How long a job steps aside (plus up to 40% jitter) when another worker holds the
+ * conversation or no media slot is free.
+ */
+export const BUSY_RETRY_DELAY_MS = STEP_ASIDE_DELAY_MS;
+/**
+ * 200-280 s in total: outlasts the 120 s lease of a crashed worker and the 30-60 s
+ * a media turn normally waits; then the sweeper takes over.
+ */
 export const BUSY_MAX_DELAYS = 40;
+/**
+ * Replies that still have files to open, of 5 reply slots. At least 2 slots stay
+ * free for text, and one workspace cannot take all the media slots.
+ */
+export const MEDIA_TURNS_PER_TENANT = 2;
+export const MEDIA_TURNS_TOTAL = 3;
 /** Older booking confirmations one run may send first; the rest waits like a busy job. */
 export const MAX_FLUSHES_PER_RUN = 3;
 
@@ -96,6 +113,8 @@ export interface DebouncedReplyDeps {
   webOrigin: string;
   logger: Logger;
   now?: () => Date;
+  /** Slots for replies that open photos or voice notes (default: the caps above). */
+  mediaGate?: KeyedGate;
 }
 
 export type DebouncedReplyOutcome =
@@ -104,7 +123,7 @@ export type DebouncedReplyOutcome =
   /** Plan quota / subscription gate: the customer message stays in the Inbox for humans. */
   | { status: 'quota_exhausted' | 'subscription_inactive' }
   | { status: 'no_channel' | 'already_sent' | 'already_settled' }
-  /** Another worker owns the conversation: try again shortly (no attempt consumed). */
+  /** Conversation owned by another worker, or no media slot: try again shortly (no attempt consumed). */
   | { status: 'busy' }
   /** The lease expired mid-turn; the pending turn stays for the sweeper. */
   | { status: 'lease_lost' }
@@ -114,13 +133,8 @@ export type DebouncedReplyOutcome =
   | { status: 'alert_sent' }
   | { status: 'sent'; handoff: boolean; voice: boolean; batched: number; resumed: boolean };
 
-interface BatchMessage {
-  id: string;
+interface BatchMessage extends MediaCandidate {
   body: string;
-  contentType: MessageContentType;
-  mediaStorageKey: string | null;
-  mediaMimeType: string | null;
-  mediaTranscript: string | null;
   createdAt: Date;
 }
 
@@ -174,10 +188,14 @@ type Claim =
       kind: 'fresh';
       ctx: TurnContext;
       batch: BatchMessage[];
+      /** Ids of the files this turn opens; other unread files are only mentioned. */
+      mediaToOpen: ReadonlySet<string>;
       recipient: Recipient;
       connection: ActiveMetaConnection;
       allowance: AiReplyAllowance;
       alertLevel: QuotaAlertLevel | null;
+      /** Frees the media slot (does nothing when the turn has no files to open). */
+      releaseMedia: () => void;
     };
 
 /** What a claim changed in the thread; reported only after its TX committed. */
@@ -195,6 +213,11 @@ function mediaNote(contentType: MessageContentType, reason: 'unavailable' | 'fai
   return reason === 'unavailable'
     ? `[The customer sent ${what} that could not be loaded]`
     : `[The customer sent ${what} that could not be processed]`;
+}
+
+function skippedNote(count: number): string {
+  const files = count === 1 ? '1 more file' : `${String(count)} more files`;
+  return `[The customer also sent ${files} (photos or voice messages) that you have not seen, because too many arrived at once. If they may matter, ask the customer to describe them or to send the important one again]`;
 }
 
 /** Tools that write; everything else is a read. */
@@ -243,6 +266,8 @@ function guardWritingTools(
 export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
   const { engine, logger } = deps;
   const now = deps.now ?? (() => new Date());
+  const mediaGate =
+    deps.mediaGate ?? createKeyedGate({ perKey: MEDIA_TURNS_PER_TENANT, total: MEDIA_TURNS_TOTAL });
 
   function reportAmbiguous(ref: Omit<TurnRef, 'leaseToken'>, generation: number): void {
     logger.error(
@@ -283,10 +308,12 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
     ref: TurnRef,
     ctx: TurnContext,
     batch: readonly BatchMessage[],
+    mediaToOpen: ReadonlySet<string>,
   ): Promise<{ text: string; intentText: string; mediaOnlyKind: MessageContentType | null }> {
     const { tenantId, conversationId, correlationId } = ref;
     const parts: string[] = [];
     const intents: string[] = [];
+    let skipped = 0;
     let mediaOnlyKind: MessageContentType | null = null;
     for (const m of batch) {
       if (m.contentType !== 'IMAGE' && m.contentType !== 'AUDIO') {
@@ -310,6 +337,12 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
       }
       if (m.mediaStorageKey === null || m.mediaMimeType === null) {
         parts.push(m.body === '' ? mediaNote(m.contentType, 'unavailable') : m.body);
+        intents.push(m.body);
+        continue;
+      }
+      if (!mediaToOpen.has(m.id)) {
+        skipped += 1;
+        parts.push(m.body);
         intents.push(m.body);
         continue;
       }
@@ -358,6 +391,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         intents.push(m.body);
       }
     }
+    if (skipped > 0) parts.push(skippedNote(skipped));
     const text = parts.filter((p) => p.trim() !== '').join('\n');
     return {
       text,
@@ -552,7 +586,8 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
     const { tenantId, conversationId, generation, correlationId } = ref;
     const current = now();
     const effects: ClaimEffects = { ambiguous: [], draftRemoved: false };
-    const claimed = await withTenantContext(tenantId, async (tx): Promise<Claim> => {
+    const slot: { release: (() => void) | null } = { release: null };
+    const claimTx = withTenantContext(tenantId, async (tx): Promise<Claim> => {
       const done = (outcome: DebouncedReplyOutcome): Claim => ({ kind: 'done', outcome });
       const state = await lockTurnState(tx, conversationId);
       const conv = await tx.conversation.findFirst({
@@ -641,13 +676,15 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
       // Plan gate (single source of truth: quota.service). Paused AI never hides
       // the customer's message: it stays in the Inbox for a human reply.
       const allowance = await checkAiReplyAllowance(tx, tenantId, current);
-      const alertLevel =
+      // Once a month: claim it only on a path that also sends the email.
+      const claimAlert = async (): Promise<QuotaAlertLevel | null> =>
         allowance.reason !== 'subscription_inactive' &&
         allowance.alert !== null &&
         (await claimQuotaAlert(tx, tenantId, allowance.alert, allowance.period))
           ? allowance.alert
           : null;
       if (!allowance.allowed) {
+        const alertLevel = await claimAlert();
         await writeAudit(tx, {
           tenantId,
           actorUserId: null,
@@ -681,6 +718,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
           mediaStorageKey: true,
           mediaMimeType: true,
           mediaTranscript: true,
+          mediaMetadata: true,
           createdAt: true,
         },
       });
@@ -692,6 +730,22 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
       if (connection === null) {
         await settleGeneration(tx, conversationId, generation);
         return done({ status: 'no_channel' });
+      }
+      const media = selectMedia(batch);
+      if (media.open.size > 0) {
+        const config = await tx.aiConfig.findUnique({
+          where: { tenantId },
+          select: { visionEnabled: true },
+        });
+        // With media understanding switched off nothing is opened: no slot needed.
+        if (config?.visionEnabled === true) {
+          slot.release = mediaGate.tryAcquire(tenantId);
+          if (slot.release === null) {
+            await deferPendingTurn(tx, conversationId);
+            return done({ status: 'busy' });
+          }
+          await markMediaSkipped(tx, conversationId, media.skip);
+        }
       }
       let ctx: TurnContext;
       try {
@@ -707,15 +761,33 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         await settleGeneration(tx, conversationId, generation);
         return done({ status: 'budget_exhausted' });
       }
+      const alertLevel = await claimAlert();
       await acquireLease(tx, conversationId, ref.leaseToken);
-      return { kind: 'fresh', ctx, batch, recipient, connection, allowance, alertLevel };
+      return {
+        kind: 'fresh',
+        ctx,
+        batch,
+        mediaToOpen: media.open,
+        recipient,
+        connection,
+        allowance,
+        alertLevel,
+        releaseMedia: () => slot.release?.(),
+      };
     });
-    // After commit: the state change that stops any resend is durable.
-    for (const g of effects.ambiguous) reportAmbiguous(ref, g);
-    if (effects.draftRemoved || effects.ambiguous.length > 0) {
-      await deps.publisher.publish(tenantId, 'message.created', conversationId);
+    let keepSlot = false;
+    try {
+      const claimed = await claimTx;
+      // After commit: the state change that stops any resend is durable.
+      for (const g of effects.ambiguous) reportAmbiguous(ref, g);
+      if (effects.draftRemoved || effects.ambiguous.length > 0) {
+        await deps.publisher.publish(tenantId, 'message.created', conversationId);
+      }
+      keepSlot = claimed.kind === 'fresh';
+      return claimed;
+    } finally {
+      if (!keepSlot) slot.release?.();
     }
-    return claimed;
   }
 
   /** Short TX right before the Graph call: may this turn still speak? Stores the send intent. */
@@ -940,7 +1012,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
     if (last === undefined) return { status: 'empty' };
 
     // No TX from here to `persist`: media understanding, LLM with tools, optional TTS.
-    const understood = await understandBatch(ref, ctx, batch);
+    const understood = await understandBatch(ref, ctx, batch, claimed.mediaToOpen);
     const handoff = createHandoffToolset();
     const channel: ChannelBookingMode = {
       mode: 'live',
@@ -1254,6 +1326,7 @@ export function createDebouncedReplyProcessor(deps: DebouncedReplyDeps) {
         if (!(err instanceof TurnAbortedError)) throw err;
         return { status: err.reason };
       } finally {
+        if (claimed.kind === 'fresh') claimed.releaseMedia();
         await release(ref);
       }
     },
@@ -1300,7 +1373,7 @@ export function createDebouncedReplyWorker(deps: {
       // Starts that did not end in a counted attempt were all delays like this one.
       const delays = job.attemptsStarted - job.attemptsMade - 1;
       if (delays < BUSY_MAX_DELAYS) {
-        await job.moveToDelayed(Date.now() + busyDelayMs, token);
+        await job.moveToDelayed(Date.now() + stepAsideDelayMs(busyDelayMs), token);
         throw new DelayedError();
       }
       deps.logger.warn(fields, 'ai reply job gave up waiting; the sweeper will resume the turn');

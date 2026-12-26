@@ -12,6 +12,7 @@ import { Queue } from 'bullmq';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createBookingDomain } from '../composition';
+import { type KeyedGate, createKeyedGate } from '../lib/keyed-gate';
 import { createRedisRateLimiter, type RateLimiter } from '../lib/rate-limiter';
 import { closeRedis, createBullConnection } from '../lib/redis';
 import type { ObjectStorage } from '../lib/storage/object-storage';
@@ -130,8 +131,9 @@ function inboundWith(
   });
 }
 
-function repliesWith(overrides: { engine?: AiTurnEngine } = {}) {
+function repliesWith(overrides: { engine?: AiTurnEngine; mediaGate?: KeyedGate } = {}) {
   return createDebouncedReplyProcessor({
+    ...(overrides.mediaGate !== undefined && { mediaGate: overrides.mediaGate }),
     engine: overrides.engine ?? engine,
     calendarService: domain.calendarService,
     metaProvider: meta,
@@ -1330,4 +1332,259 @@ describe('Voice notes are isolated from the text reply', () => {
     expect(await replies.process(job)).toEqual({ status: 'already_sent' });
     expect(sendsTo(customer)).toBe(1);
   });
+});
+
+describe('Batch 6: photos and voice notes cannot take every reply slot', () => {
+  const setVision = (visionEnabled: boolean) =>
+    owner.agent
+      .patch('/api/v1/ai-config')
+      .send({ visionEnabled, voiceReplyEnabled: false })
+      .expect(200);
+
+  beforeEach(async () => {
+    await setVision(true);
+  });
+
+  /** Files that belong to the same turn as `job`, oldest first. Returns their message ids. */
+  async function attachMedia(job: DebounceJobPayload, kinds: ('IMAGE' | 'AUDIO')[]) {
+    const ids: string[] = [];
+    for (const [i, contentType] of kinds.entries()) {
+      const key = `tenants/${tenantId}/media/${randomUUID()}.${contentType === 'AUDIO' ? 'ogg' : 'png'}`;
+      const mimeType = contentType === 'AUDIO' ? 'audio/ogg' : 'image/png';
+      await storage.putObject({ key, contentType: mimeType, body: Buffer.from(`file-${key}`) });
+      const message = await inTenant((tx) =>
+        tx.message.create({
+          data: {
+            tenantId,
+            conversationId: job.conversationId,
+            senderType: 'CUSTOMER',
+            contentType,
+            body: '',
+            aiGeneration: job.generation,
+            mediaStorageKey: key,
+            mediaMimeType: mimeType,
+            mediaMetadata: { sentAt: '2026-12-26T10:00:00.000Z' },
+            createdAt: new Date(Date.now() + i),
+          },
+          select: { id: true },
+        }),
+      );
+      ids.push(message.id);
+    }
+    return ids;
+  }
+
+  const mediaRows = (conversationId: string) =>
+    inTenant((tx) =>
+      tx.message.findMany({
+        where: { conversationId, contentType: { in: ['IMAGE', 'AUDIO'] } },
+        select: { id: true, mediaTranscript: true, mediaMetadata: true },
+      }),
+    );
+
+  const fullGate = () => {
+    const mediaGate = createKeyedGate({ perKey: 1 });
+    const free = mediaGate.tryAcquire(tenantId);
+    if (free === null) throw new Error('gate should have been empty');
+    return { mediaGate, free };
+  };
+
+  it('opens 5 files per turn, voice first, then the newest; the rest is never opened', async () => {
+    const analyze = vi.spyOn(MockMediaProvider.prototype, 'analyzeImage');
+    const transcribe = vi.spyOn(MockMediaProvider.prototype, 'transcribeAudio');
+    const generate = vi.spyOn(llm, 'generateReply');
+    const customer = newCustomer();
+    const job = await say(customer, 'What do you think?');
+    const ids = await attachMedia(job, [
+      'AUDIO',
+      'IMAGE',
+      'IMAGE',
+      'IMAGE',
+      'IMAGE',
+      'IMAGE',
+      'AUDIO',
+      'IMAGE',
+    ]);
+    expect((await replies.process(job)).status).toBe('sent');
+    expect(transcribe).toHaveBeenCalledTimes(2);
+    expect(analyze).toHaveBeenCalledTimes(3);
+    const rows = await mediaRows(job.conversationId);
+    const opened = rows.filter((r) => r.mediaTranscript !== null).map((r) => r.id);
+    expect(new Set(opened)).toEqual(new Set([ids[0], ids[6], ids[7], ids[5], ids[4]]));
+    for (const row of rows) {
+      expect(row.mediaMetadata).toEqual({
+        sentAt: '2026-12-26T10:00:00.000Z', // kept
+        ...(!opened.includes(row.id) && { aiSkipped: true }),
+      });
+    }
+    expect(generate.mock.calls[0]?.[0].userMessage).toContain('also sent 3 more files');
+  });
+
+  it('a superseding turn does not open files skipped before it', async () => {
+    const customer = newCustomer();
+    const first = await say(customer, 'Look');
+    await attachMedia(
+      first,
+      Array.from({ length: 8 }, () => 'IMAGE' as const),
+    );
+    const held = holdLlm();
+    const running = replies.process(first);
+    await held.started;
+    const second = await say(customer, 'And this?');
+    held.release();
+    expect(await running).toEqual({ status: 'superseded' });
+
+    const analyze = vi.spyOn(MockMediaProvider.prototype, 'analyzeImage');
+    const generate = vi.spyOn(llm, 'generateReply');
+    // Nothing left to open, so it does not need a slot either.
+    const { mediaGate } = fullGate();
+    expect((await repliesWith({ mediaGate }).process(second)).status).toBe('sent');
+    expect(analyze).not.toHaveBeenCalled();
+    expect(generate.mock.calls[0]?.[0].userMessage).toContain('also sent 3 more files');
+  });
+
+  it('steps aside without a slot: no sweep, no lost quota alert; text goes on', async () => {
+    const generate = vi.spyOn(llm, 'generateReply');
+    const { mediaGate, free } = fullGate();
+    const processor = repliesWith({ mediaGate });
+    const customer = newCustomer();
+    const job = await say(customer, 'Look at this');
+    await attachMedia(job, ['IMAGE']);
+    await makeDue(job.conversationId);
+    // The plan is at its 80% mark: the monthly alert is still unclaimed.
+    await inTenant(async (tx) => {
+      await tx.subscription.update({
+        where: { tenantId },
+        data: { plan: 'STARTER', status: 'ACTIVE', trialEndsAt: null, quotaAlert80Period: null },
+      });
+      const used = (await getMonthlyUsage(tx, tenantId, now())).aiReplies;
+      await tx.message.createMany({
+        data: Array.from({ length: 1_200 - used }, () => ({
+          tenantId,
+          conversationId: job.conversationId,
+          senderType: 'AI' as const,
+          body: 'seeded',
+          deliveryStatus: 'SENT' as const,
+        })),
+      });
+    });
+    const alertPeriod = () =>
+      inTenant(
+        async (tx) =>
+          (await tx.subscription.findUniqueOrThrow({ where: { tenantId } })).quotaAlert80Period,
+      );
+
+    expect(await processor.process(job)).toEqual({ status: 'busy' });
+    expect(generate).not.toHaveBeenCalled();
+    expect(await alertPeriod()).toBeNull();
+    const waiting = await conversation(job.conversationId);
+    expect(waiting).toMatchObject({
+      aiPendingGeneration: job.generation,
+      aiPendingSweeps: 0,
+      aiLeaseToken: null,
+    });
+    expect(waiting.aiPendingDueAt?.getTime()).toBeGreaterThan(Date.now() + 30_000);
+
+    const other = newCustomer();
+    expect((await processor.process(await say(other, 'Hello'))).status).toBe('sent');
+    // The text turn claimed the alert; give it back to see the photo turn claim it.
+    await inTenant((tx) =>
+      tx.subscription.update({ where: { tenantId }, data: { quotaAlert80Period: null } }),
+    );
+    free();
+    expect((await processor.process(job)).status).toBe('sent');
+    expect(await alertPeriod()).not.toBeNull();
+    await inTenant((tx) => tx.message.deleteMany({ where: { body: 'seeded' } }));
+  });
+
+  it('needs no slot while photo and voice understanding is off', async () => {
+    await setVision(false);
+    const { mediaGate } = fullGate();
+    const customer = newCustomer();
+    const job = await say(customer, 'Look at this');
+    await attachMedia(job, ['IMAGE']);
+    expect((await repliesWith({ mediaGate }).process(job)).status).toBe('sent');
+  });
+
+  it('frees the slot when the turn fails', async () => {
+    const mediaGate = createKeyedGate({ perKey: 1 });
+    const processor = repliesWith({ mediaGate });
+    const customer = newCustomer();
+    const job = await say(customer, 'Look at this');
+    await attachMedia(job, ['IMAGE']);
+    vi.spyOn(llm, 'generateReply').mockRejectedValueOnce(new Error('boom'));
+    await expect(processor.process(job, { finalAttempt: false })).rejects.toThrow('boom');
+    const slot = mediaGate.tryAcquire(tenantId);
+    expect(slot).not.toBeNull();
+    slot?.();
+    expect((await processor.process(job)).status).toBe('sent');
+  });
+
+  it('5 chats with 10 photos each: a text chat is answered meanwhile, then all of them', async () => {
+    const prefix = `test-media-${randomUUID()}`;
+    const connection = createBullConnection(REDIS_URL, 'worker', logger);
+    const producer = createBullConnection(REDIS_URL, 'producer', logger);
+    const scheduler = createAiReplyScheduler({ connection: producer, prefix, logger });
+    const gate = createGate();
+    const provider = new MockMediaProvider();
+    const analyzeImage = provider.analyzeImage.bind(provider); // the original, not the spy
+    const analyze = vi
+      .spyOn(MockMediaProvider.prototype, 'analyzeImage')
+      .mockImplementation(async (input, signal) => {
+        await gate.opened;
+        return analyzeImage(input, signal);
+      });
+    const worker = createDebouncedReplyWorker({
+      connection,
+      prefix,
+      processor: replies,
+      logger,
+      busyRetryDelayMs: 300,
+    });
+    try {
+      const jobs: { customer: string; job: DebounceJobPayload }[] = [];
+      for (let i = 0; i < 5; i += 1) {
+        const customer = newCustomer();
+        const job = await say(customer, 'Which one suits me?');
+        await attachMedia(
+          job,
+          Array.from({ length: 10 }, () => 'IMAGE' as const),
+        );
+        jobs.push({ customer, job });
+      }
+      for (const { job } of jobs) await scheduler.schedule(job, 0);
+      await vi.waitFor(() => {
+        expect(analyze).toHaveBeenCalled();
+      });
+      const texter = newCustomer();
+      await scheduler.schedule(await say(texter, 'What time do you open?'), 0);
+      await vi.waitFor(
+        () => {
+          expect(sendsTo(texter)).toBe(1);
+        },
+        { timeout: 5_000, interval: 20 },
+      );
+      expect(jobs.map(({ customer }) => sendsTo(customer))).toEqual([0, 0, 0, 0, 0]);
+
+      gate.open();
+      await vi.waitFor(
+        () => {
+          expect(jobs.map(({ customer }) => sendsTo(customer))).toEqual([1, 1, 1, 1, 1]);
+        },
+        { timeout: 20_000, interval: 50 },
+      );
+      expect(analyze).toHaveBeenCalledTimes(25);
+      for (const { job } of jobs) {
+        expect((await conversation(job.conversationId)).aiPendingSweeps).toBe(0);
+      }
+    } finally {
+      gate.open();
+      await worker.close();
+      await scheduler.close();
+      const keys = await producer.keys(`${prefix}:*`);
+      if (keys.length > 0) await producer.del(...keys);
+      await closeRedis(connection);
+      await closeRedis(producer);
+    }
+  }, 60_000);
 });

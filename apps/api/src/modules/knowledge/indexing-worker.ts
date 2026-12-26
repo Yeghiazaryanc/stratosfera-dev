@@ -12,12 +12,14 @@ import {
   type KnowledgeFileKind,
   sanitizeKnowledgeDocument,
 } from '@stratosfera/shared';
-import { type Job, UnrecoverableError, Worker } from 'bullmq';
+import { DelayedError, type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import { PARSE_DEADLINE_MS } from '../../lib/file-parsing/limits';
 import { FileParseError, type FileParser } from '../../lib/file-parsing/parser-process';
+import { createKeyedGate } from '../../lib/keyed-gate';
 import type { Logger } from '../../lib/logger';
 import { FAIL_FAST_REDIS_OPTIONS, closeRedis } from '../../lib/redis';
+import { stepAsideDelayMs } from '../../lib/step-aside';
 import {
   ObjectNotFoundError,
   type ObjectStorage,
@@ -301,6 +303,8 @@ export interface KnowledgeIndexingWorkerDeps extends IndexingProcessorDeps {
   dlqConnection?: Redis;
   prefix: string;
   concurrency?: number;
+  /** Base wait of a job whose tenant already has one running (tests shorten it). */
+  stepAsideDelayMs?: number;
   now?: () => Date;
 }
 
@@ -328,7 +332,13 @@ export function createKnowledgeIndexingWorker(
     logger: deps.logger,
   });
 
-  const processor = async (job: Job<unknown, IndexingOutcome>): Promise<IndexingOutcome> => {
+  // One running job per tenant: a long queue of one workspace never holds both slots.
+  const tenantGate = createKeyedGate({ perKey: 1 });
+
+  const processor = async (
+    job: Job<unknown, IndexingOutcome>,
+    token?: string,
+  ): Promise<IndexingOutcome> => {
     const parsed = IndexingJobPayloadSchema.safeParse(job.data);
     if (!parsed.success) {
       deps.logger.error(
@@ -337,7 +347,23 @@ export function createKnowledgeIndexingWorker(
       );
       throw new UnrecoverableError('Invalid job payload');
     }
-    const payload = parsed.data;
+    const release = tenantGate.tryAcquire(parsed.data.tenantId);
+    if (release === null) {
+      // Costs no attempt, and the freed slot takes the next tenant's job.
+      await job.moveToDelayed(Date.now() + stepAsideDelayMs(deps.stepAsideDelayMs), token);
+      throw new DelayedError();
+    }
+    try {
+      return await runJob(job, parsed.data);
+    } finally {
+      release();
+    }
+  };
+
+  const runJob = async (
+    job: Job<unknown, IndexingOutcome>,
+    payload: IndexingJobPayload,
+  ): Promise<IndexingOutcome> => {
     const log = deps.logger.child({
       correlationId: payload.correlationId,
       tenantId: payload.tenantId,

@@ -184,6 +184,35 @@ export async function holdPendingFor(
 }
 
 /**
+ * The turn waits for a free media slot and holds no lease. Without this the
+ * sweeper would count every wait as a stuck turn and give up on it.
+ */
+export async function deferPendingTurn(tx: Tx, conversationId: string): Promise<void> {
+  await tx.$executeRaw`
+    UPDATE conversations
+       SET ai_pending_due_at = GREATEST(
+             ai_pending_due_at, now() + make_interval(secs => ${AI_PENDING_GRACE_SEC}::int))
+     WHERE id = ${conversationId}::uuid
+       AND ai_pending_generation IS NOT NULL`;
+}
+
+/** Marks files no AI turn will open; the other metadata keys stay. */
+export async function markMediaSkipped(
+  tx: Tx,
+  conversationId: string,
+  messageIds: readonly string[],
+): Promise<void> {
+  if (messageIds.length === 0) return;
+  await tx.$executeRaw`
+    UPDATE messages
+       SET media_metadata =
+             CASE WHEN jsonb_typeof(media_metadata) = 'object' THEN media_metadata ELSE '{}'::jsonb END
+             || '{"aiSkipped": true}'::jsonb
+     WHERE conversation_id = ${conversationId}::uuid
+       AND id = ANY(${[...messageIds]}::uuid[])`;
+}
+
+/**
  * Cancels unsent turns and deletes their drafts, so a reply nobody received never
  * shows up in the Inbox, the LLM history or the quota. A turn whose send already
  * started is left alone: its outcome is still recorded. Returns whether a draft

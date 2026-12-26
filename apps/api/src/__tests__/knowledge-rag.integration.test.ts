@@ -13,7 +13,7 @@ import {
 } from '@stratosfera/shared';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createLogger } from '../lib/logger';
 import { FAIL_FAST_REDIS_OPTIONS, closeRedis, createBullConnection } from '../lib/redis';
@@ -424,6 +424,73 @@ describe('Indexing failure paths under Redis outages', () => {
       await Promise.all([closeRedis(producer), closeRedis(consumer), closeRedis(deadRedis)]);
     }
   }, 20_000);
+});
+
+describe('indexing fairness', () => {
+  it('runs one job per workspace; a full queue of one never blocks another', async () => {
+    const prefix = `test-kb-fair-${randomUUID()}`;
+    const producer = createBullConnection(REDIS_URL, 'producer', logger);
+    const consumer = createBullConnection(REDIS_URL, 'worker', logger);
+    const queue = createIndexingQueue({ connection: producer, prefix, logger });
+    const embeddings = new GatedEmbeddingProvider();
+    const gate = { entered: deferred(), release: deferred() };
+    embeddings.gate = gate;
+    const worker = createKnowledgeIndexingWorker({
+      connection: consumer,
+      prefix,
+      storage,
+      fileParser: testFileParser,
+      embeddingProvider: embeddings,
+      logger,
+      stepAsideDelayMs: 50,
+    });
+    const done: { sourceId: string; attemptsMade: number }[] = [];
+    worker.worker.on('completed', (job) => {
+      done.push({
+        sourceId: JobDataSchema.parse(job.data).sourceId,
+        attemptsMade: job.attemptsMade,
+      });
+    });
+    try {
+      await worker.worker.waitUntilReady();
+      const fairApp = buildTestApp({ objectStorage: storage, indexingQueue: queue });
+      const a = await fixtures.registerOwner(fairApp, 'kb-fair-a');
+      const b = await fixtures.registerOwner(fairApp, 'kb-fair-b');
+      const held = await createFaq(a, 'A held', PARKING_FAQ);
+      await gate.entered.promise;
+      const waiting: string[] = [];
+      for (const title of ['A 2', 'A 3', 'A 4']) {
+        waiting.push(await createFaq(a, title, PARKING_FAQ));
+      }
+      const fromB = await createFaq(b, 'B 1', PARKING_FAQ);
+      await vi.waitFor(
+        () => {
+          expect(done.map((d) => d.sourceId)).toEqual([fromB]);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      for (const id of waiting) expect((await getSource(a, id)).status).toBe('PENDING');
+
+      gate.release.resolve();
+      await vi.waitFor(
+        () => {
+          expect(done).toHaveLength(5);
+        },
+        { timeout: 10_000, interval: 20 },
+      );
+      expect(new Set(done.map((d) => d.sourceId))).toEqual(new Set([held, ...waiting, fromB]));
+      // Stepping aside costs no attempt.
+      expect(new Set(done.map((d) => d.attemptsMade)).size).toBe(1);
+    } finally {
+      gate.release.resolve();
+      await worker.close();
+      await queue.close();
+      const cleanup = new Queue(KNOWLEDGE_INDEXING_QUEUE, { connection: producer, prefix });
+      await cleanup.obliterate({ force: true });
+      await cleanup.close();
+      await Promise.all([closeRedis(producer), closeRedis(consumer)]);
+    }
+  }, 40_000);
 });
 
 describe('FAQ flow + hybrid search', () => {
