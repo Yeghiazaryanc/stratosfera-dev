@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { BOOKING_REMINDERS_QUEUE } from '@stratosfera/shared';
 import { type Job, Queue, UnrecoverableError, Worker } from 'bullmq';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createBookingDomain } from '../composition';
@@ -258,9 +259,11 @@ describe('every production worker', () => {
       expect(new Set(consumers.map((c) => c.worker.name)).size).toBe(12);
       for (const { worker } of consumers) {
         expect(worker.listenerCount('error')).toBeGreaterThan(0);
-        expect(worker.listenerCount('failed')).toBe(0);
+        // Reminders settle an open claim after the final failure; nobody else may listen.
+        const own = worker.name === BOOKING_REMINDERS_QUEUE ? 1 : 0;
+        expect(worker.listenerCount('failed')).toBe(own);
         attachWorkerFailureHandler(worker, { logger: silent });
-        expect(worker.listenerCount('failed')).toBe(1);
+        expect(worker.listenerCount('failed')).toBe(own + 1);
       }
     } finally {
       await Promise.all(consumers.map((c) => c.close()));

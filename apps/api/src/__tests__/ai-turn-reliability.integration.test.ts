@@ -6,6 +6,7 @@ import {
   type DebounceJobPayload,
   InboxConversationSchema,
   InboxMessagePageSchema,
+  type MetaChannelType,
   type MetaInboundJobPayload,
 } from '@stratosfera/shared';
 import { Queue } from 'bullmq';
@@ -155,10 +156,21 @@ let tenantId: string;
 let accountId: string;
 let customerSeq = 0;
 
+/** Only Instagram echoes our own API sends, so only there an echo can prove a delivery. */
+const instagram = { accountId: '', customers: new Set<string>() };
+
 /** Every test talks as its own customer, so conversations never interfere. */
-function newCustomer(): string {
+function newCustomer(channelType: MetaChannelType = 'WHATSAPP'): string {
   customerSeq += 1;
-  return `37477${String(customerSeq).padStart(6, '0')}`;
+  const customer = `37477${String(customerSeq).padStart(6, '0')}`;
+  if (channelType === 'INSTAGRAM') instagram.customers.add(customer);
+  return customer;
+}
+
+function channelOf(customer: string): { channelType: MetaChannelType; accountId: string } {
+  return instagram.customers.has(customer)
+    ? { channelType: 'INSTAGRAM', accountId: instagram.accountId }
+    : { channelType: 'WHATSAPP', accountId };
 }
 
 function customerEvent(from: string, text: string): MetaInboundJobPayload {
@@ -166,8 +178,7 @@ function customerEvent(from: string, text: string): MetaInboundJobPayload {
     correlationId: `c-${randomUUID()}`,
     event: {
       kind: 'customer_message',
-      channelType: 'WHATSAPP',
-      accountId,
+      ...channelOf(from),
       externalMessageId: `wamid.${randomUUID()}`,
       timestamp: new Date().toISOString(),
       from,
@@ -184,8 +195,7 @@ function echoEvent(to: string, text: string): MetaInboundJobPayload {
     correlationId: `c-${randomUUID()}`,
     event: {
       kind: 'echo',
-      channelType: 'WHATSAPP',
-      accountId,
+      ...channelOf(to),
       externalMessageId: `wamid.echo-${randomUUID()}`,
       timestamp: new Date().toISOString(),
       recipientId: to,
@@ -330,7 +340,13 @@ beforeAll(async () => {
     .post('/api/v1/channels/meta/whatsapp/connect')
     .send({ method: 'mock', coexistence: true })
     .expect(200);
-  accountId = z.object({ externalAccountId: z.string() }).parse(connected.body).externalAccountId;
+  const account = z.object({ externalAccountId: z.string() });
+  accountId = account.parse(connected.body).externalAccountId;
+  const direct = await owner.agent
+    .post('/api/v1/channels/meta/instagram/connect')
+    .send({ method: 'mock' })
+    .expect(200);
+  instagram.accountId = account.parse(direct.body).externalAccountId;
 });
 
 afterAll(async () => {
@@ -941,7 +957,7 @@ describe('An unsent booking confirmation goes out before the next answer', () =>
   });
 
   it('delivery proven only by the echo: the next turn does not replay the booking request', async () => {
-    const customer = newCustomer();
+    const customer = newCustomer('INSTAGRAM');
     const first = await say(customer, 'Book me in');
     const booking = engineWithBookingTool();
     const taken = await inTenant((tx) =>
@@ -1246,7 +1262,7 @@ describe('P2-3: a send is never repeated unless Meta provably rejected it', () =
   });
 
   it('recognises the echo of an ambiguous send, but not the owner’s own words', async () => {
-    const customer = newCustomer();
+    const customer = newCustomer('INSTAGRAM');
     const job = await say(customer, 'Hello');
     vi.spyOn(meta, 'sendTextMessage').mockRejectedValueOnce(new MetaProviderError('timeout', 'x'));
     await replies.process(job);
@@ -1266,8 +1282,20 @@ describe('P2-3: a send is never repeated unless Meta provably rejected it', () =
     expect((await conversation(job.conversationId)).mode).toBe('HUMAN');
   });
 
-  it('does not heal by text once the attempt is older than five minutes', async () => {
+  it('on WhatsApp the same words come from the owner’s phone and pause the AI', async () => {
     const customer = newCustomer();
+    const job = await say(customer, 'Hello');
+    vi.spyOn(meta, 'sendTextMessage').mockRejectedValueOnce(new MetaProviderError('timeout', 'x'));
+    await replies.process(job);
+    const [message] = await aiMessages(job.conversationId);
+    const owned = await inbound.process(echoEvent(customer, message?.body ?? ''));
+    expect(owned.status).toBe('handoff');
+    expect((await turnOf(job))?.status).toBe('AMBIGUOUS');
+    expect((await conversation(job.conversationId)).mode).toBe('HUMAN');
+  });
+
+  it('does not heal by text once the attempt is older than five minutes', async () => {
+    const customer = newCustomer('INSTAGRAM');
     const job = await say(customer, 'Hello');
     vi.spyOn(meta, 'sendTextMessage').mockRejectedValueOnce(new MetaProviderError('timeout', 'x'));
     await replies.process(job);
@@ -1284,7 +1312,7 @@ describe('P2-3: a send is never repeated unless Meta provably rejected it', () =
   });
 
   it('an echo that arrives before the send returns is not recorded twice', async () => {
-    const customer = newCustomer();
+    const customer = newCustomer('INSTAGRAM');
     const job = await say(customer, 'Hello');
     const externalMessageId = `wamid.race-${randomUUID()}`;
     vi.spyOn(meta, 'sendTextMessage').mockImplementationOnce(async (input) => {

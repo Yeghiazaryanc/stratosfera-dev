@@ -5,8 +5,10 @@ import {
   type AiTurnStatus,
   AiTurnStatusSchema,
   type ConversationMode,
+  type MetaChannelType,
 } from '@stratosfera/shared';
 import { z } from 'zod';
+import { healOutboundEcho } from './outbound-message';
 
 /**
  * Durable state of omnichannel AI turns (migration 0012). Postgres owns the
@@ -365,13 +367,24 @@ export async function markSent(
 /**
  * Recognises Meta's echo of a send whose outcome was not recorded (yet), which
  * would otherwise look like the owner replying from their phone and pause the
- * AI. Exact text, same conversation, recent attempt only.
+ * AI. Exact text, same conversation, recent attempt only. AI turns first, then
+ * agent replies, reminders and engagement messages. Never changes the mode.
+ *
+ * Instagram only: its `is_echo` also covers API sends. Meta describes WhatsApp's
+ * `smb_message_echoes` as messages sent from the Business app or a linked device,
+ * so there the same words are the owner's own reply and must pause the AI.
  */
 export async function healOwnEcho(
   tx: Tx,
-  input: { tenantId: string; conversationId: string; text: string; externalMessageId: string },
+  input: {
+    tenantId: string;
+    channelType: MetaChannelType;
+    conversationId: string;
+    text: string;
+    externalMessageId: string;
+  },
 ): Promise<boolean> {
-  if (input.text === '') return false;
+  if (input.channelType !== 'INSTAGRAM' || input.text === '') return false;
   const rows = await tx.$queryRaw<unknown[]>`
     SELECT t.generation AS "generation", m.id::text AS "messageId",
            (t.kind = 'escalation' AND t.manager_alert_sent_at IS NULL) AS "alertOwed"
@@ -386,7 +399,10 @@ export async function healOwnEcho(
      ORDER BY t.generation DESC
      LIMIT 1
        FOR UPDATE OF t`;
-  if (rows.length === 0) return false;
+  if (rows.length === 0) {
+    const since = new Date(Date.now() - ECHO_HEAL_WINDOW_MINUTES * 60_000);
+    return healOutboundEcho(tx, { ...input, since });
+  }
   const turn = z
     .object({ generation: z.number().int(), messageId: z.uuid(), alertOwed: z.boolean() })
     .parse(rows[0]);

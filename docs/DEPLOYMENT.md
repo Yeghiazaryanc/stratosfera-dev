@@ -301,6 +301,12 @@ UPDATE services SET price_status = 'SET' WHERE price_status <> 'SET';
 COMMIT;
 ```
 
+**Release with migration `0016_send_idempotency`** (reminders, follow-ups and review requests are sent at most once):
+
+- Order: migration, then `worker` and `api`.
+- The migration locks `bookings`, `tenants` and `messages` briefly and gives up after 5 s. If it fails, nothing is applied; run `prisma migrate resolve --rolled-back 0016_send_idempotency` as the migrator, then migrate again.
+- Rolling the code back needs no SQL. The old code ignores the new table and column, so duplicate sends are possible again.
+
 **Release with migration `0015_pending_checkout`** (one payable checkout per workspace):
 
 - First give the Paddle API key the permissions in §8.
@@ -361,7 +367,7 @@ COMMIT;
 
 | `alert` | Meaning | What to do |
 |---|---|---|
-| `ambiguous_send` | Meta did not confirm a reply (timeout, dropped connection, crash). It is never resent, to avoid duplicates | Open the conversation, check on the phone whether the customer got it, and reply by hand if not |
+| `ambiguous_send` | Meta did not confirm an AI reply, reminder, follow-up or review request (timeout, dropped connection, crash). It is never resent, to avoid duplicates | Open the conversation (or the booking, if the log line has a `bookingId`), check on the phone whether the customer got it, and write by hand if not |
 | `ai_turn_abandoned` | A turn stayed unfinished after about an hour of retries | Reply by hand; check OpenAI, Meta, email and Redis health. A staff note is in the thread unless the reply was, or may have been, delivered. `alertLost: true` means a handoff email never reached every manager; that always leaves a note |
 | `worker_job_final_failure` | A job used up its retries. For `ai-reply-debounce` and `calendar-sync` a sweeper usually still recovers it | Look for `ai_turn_abandoned`, `ambiguous_send` or `calendar_sync_abandoned` for the same conversation or booking |
 | `calendar_sync_abandoned` | A booking and its Google event still differ after about 16 hours of retries; the booking shows "sync failed" | Correct the event by hand, or fix the Google connection: reconnecting retries all of them |

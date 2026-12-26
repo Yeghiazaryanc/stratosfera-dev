@@ -516,11 +516,12 @@ export function createMetaInboundProcessor(deps: MetaInboundDeps) {
         const found = await findOpenConversation(tx, contact.id);
         // Row lock + fresh read: serializes with Live Inbox replies / takeovers.
         const existing = found === null ? null : await lockAndReadConversation(tx, found.id);
-        // Ours too: an AI reply whose send outcome was never recorded.
+        // Ours too: a message whose send outcome was not recorded (yet).
         if (
           existing !== null &&
           (await healOwnEcho(tx, {
             tenantId,
+            channelType: event.channelType,
             conversationId: existing.id,
             text: event.text,
             externalMessageId: event.externalMessageId,

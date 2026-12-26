@@ -3,6 +3,9 @@ import type { MetaChannelType, MetaInboundMedia, MetaProviderMode } from '@strat
 /** Hard ceiling for any single Graph API call (send, exchange, media download). */
 export const META_HTTP_TIMEOUT_MS = 15_000;
 
+/** Stable log field for alerting: a message may or may not have reached the customer. */
+export const AMBIGUOUS_SEND_ALERT = 'ambiguous_send';
+
 export type MetaProviderErrorKind =
   | 'timeout'
   | 'network'

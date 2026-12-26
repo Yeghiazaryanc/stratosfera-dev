@@ -67,13 +67,18 @@ import {
 } from './ai-turn-store';
 import { type MediaCandidate, selectMedia } from './media-selection';
 import { type ActiveMetaConnection, loadActiveMetaConnection } from './meta-credentials';
-import { META_HTTP_TIMEOUT_MS, type MetaProvider, MetaProviderError } from './meta-provider';
+import {
+  AMBIGUOUS_SEND_ALERT,
+  META_HTTP_TIMEOUT_MS,
+  type MetaProvider,
+  MetaProviderError,
+} from './meta-provider';
+
+export { AMBIGUOUS_SEND_ALERT };
 
 type Tx = Prisma.TransactionClient;
 
 export const AI_ESCALATION_REASON = 'ai_escalation';
-/** Stable log field for alerting: a reply may or may not have reached the customer. */
-export const AMBIGUOUS_SEND_ALERT = 'ambiguous_send';
 /** Ceiling for reading a stored inbound media object back for Vision / STT. */
 const MEDIA_READ_MAX_BYTES = 12 * 1024 * 1024;
 export const PROVIDER_FAILURE_NOTE =

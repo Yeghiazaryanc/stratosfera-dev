@@ -14,6 +14,10 @@ export type InboxEventType = InboxStreamEvent['type'];
  * authenticated API). Pub/Sub keeps no keys, so there is nothing to expire.
  */
 export interface InboxEventPublisher {
+  /**
+   * Must never reject: callers publish after a customer message was sent, where
+   * an error would make their job or client send it again.
+   */
   publish(tenantId: string, type: InboxEventType, conversationId: string | null): Promise<void>;
 }
 

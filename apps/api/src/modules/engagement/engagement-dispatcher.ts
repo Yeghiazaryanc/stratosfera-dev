@@ -20,13 +20,18 @@ export interface EngagementMessage {
   isSandbox: boolean;
   locale: LanguageCode;
   text: string;
+  /** Resend idempotency key: the same for every attempt of one claimed message. */
+  emailKey: string;
   /** Review Booster link (WhatsApp template parameter outside the 24h window). */
   reviewLink: string | null;
   correlationId: string;
 }
 
 export interface EngagementDelivery {
-  /** `email`, `log`, `sandbox` (test chat), `whatsapp`, `whatsapp_template` or `instagram`. */
+  /**
+   * `email`, `log`, `sandbox` (test chat), `whatsapp`, `whatsapp_template`,
+   * `instagram`, or `unconfirmed` (may have been delivered: never send again).
+   */
   delivery: string;
 }
 
@@ -104,6 +109,7 @@ export function createEngagementDispatcher(deps: {
           to: emailTo,
           subject: engagementEmailSubject(message.locale, message.kind, message.businessName),
           text: message.text,
+          idempotencyKey: message.emailKey,
         });
         logger.info(
           {

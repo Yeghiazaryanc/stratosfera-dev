@@ -179,6 +179,7 @@ model Tenant {
   auditLogs          AuditLog[]
   weeklyWinEmails    WeeklyWinEmail[]
   aiReplyTurns       AiReplyTurn[]
+  reminderSends      BookingReminderSend[]
   subscription       Subscription?
 
   @@map("tenants")
@@ -486,6 +487,9 @@ model Message {
   correlationId     String?            @map("correlation_id")
   // AI turn this customer message belongs to (NULL: human-handled or rate limited)
   aiGeneration      Int?               @map("ai_generation")
+  // Client idempotency key of an agent reply (length CHECK and partial unique index
+  // (tenant_id, conversation_id, send_key) WHERE send_key IS NOT NULL in migration 0016)
+  sendKey           String?            @map("send_key")
   createdAt         DateTime           @default(now()) @map("created_at")
 
   tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -649,6 +653,8 @@ model Booking {
   service      Service?        @relation(fields: [serviceId], references: [id], onDelete: SetNull)
   resource     BookingResource @relation(fields: [resourceId], references: [id], onDelete: Restrict)
 
+  reminderSends BookingReminderSend[]
+
   @@unique([tenantId, idempotencyKey])
   // ROI & After-Hours Dashboard queries
   @@index([tenantId, status, isAfterHoursBooking, createdAt])
@@ -660,6 +666,27 @@ model Booking {
   // Upcoming bookings of a chat contact
   @@index([tenantId, contactId, endAt])
   @@map("bookings")
+}
+
+/// A reminder that was, or may have been, sent: never send it again (forced RLS,
+/// CHECKs in migration 0016). A provably rejected send deletes its row.
+model BookingReminderSend {
+  bookingId String   @map("booking_id") @db.Uuid
+  // '24h' | '2h'
+  kind      String
+  startAt   DateTime @map("start_at") @db.Timestamptz(3)
+  tenantId  String   @map("tenant_id") @db.Uuid
+  // 'SENDING' | 'SENT' | 'AMBIGUOUS'
+  status    String   @default("SENDING")
+  claimedAt DateTime @default(now()) @map("claimed_at") @db.Timestamptz(3)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@id([bookingId, kind, startAt])
+  @@index([tenantId])
+  @@map("booking_reminder_sends")
 }
 
 // ==========================================

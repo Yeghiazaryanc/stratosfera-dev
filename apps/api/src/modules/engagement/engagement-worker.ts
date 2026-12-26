@@ -12,6 +12,7 @@ import { type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from '../../lib/logger';
 import { messageLocale } from '../ai/language';
+import { AMBIGUOUS_SEND_ALERT } from '../meta/meta-provider';
 import { writeAudit } from '../shared/audit';
 import type {
   EngagementDispatcher,
@@ -95,24 +96,27 @@ export function decideReview(state: ReviewState, payloadEndAtIso: string): Revie
 // ---------------------------------------------------------------------------
 
 const AUDIT_ACTIONS: Readonly<
-  Record<EngagementKind, { claimed: string; sent: string; failed: string }>
+  Record<EngagementKind, { claimed: string; sent: string; unconfirmed: string; failed: string }>
 > = {
   follow_up: {
     claimed: 'engagement.followup.claimed',
     sent: 'engagement.followup.sent',
+    unconfirmed: 'engagement.followup.unconfirmed',
     failed: 'engagement.followup.failed',
   },
   review: {
     claimed: 'engagement.review_booster.claimed',
     sent: 'engagement.review_booster.sent',
+    unconfirmed: 'engagement.review_booster.unconfirmed',
     failed: 'engagement.review_booster.failed',
   },
 };
 
 /**
- * Claimed and not later released by a `failed` row → taken. A failed
- * dispatch releases the claim so the BullMQ retry can try again; otherwise
- * at most one message per claim key is ever sent.
+ * Claimed and not later released by a `failed` row → taken. A dispatch that
+ * throws sent nothing and releases the claim so the BullMQ retry can try again;
+ * otherwise (also with an unknown outcome) at most one message per claim key is
+ * ever sent.
  */
 async function isClaimed(tx: Tx, kind: EngagementKind, claimKey: string): Promise<boolean> {
   const actions = AUDIT_ACTIONS[kind];
@@ -137,6 +141,8 @@ function languageOf(text: string | undefined, fallback: string): LanguageCode {
 
 export type EngagementOutcome =
   | { status: 'sent'; delivery: string }
+  /** The customer may or may not have it; never sent again. */
+  | { status: 'unconfirmed' }
   | { status: 'skipped'; reason: FollowUpSkipReason | ReviewSkipReason };
 
 interface ClaimedDispatch {
@@ -148,6 +154,8 @@ interface ClaimedDispatch {
 
 export interface EngagementProcessorDeps {
   dispatcher: EngagementDispatcher;
+  /** Called once per unknown outcome, before it is saved: a failed save must not hide it. */
+  onUnconfirmed?: () => void;
   now?: () => Date;
 }
 
@@ -250,6 +258,7 @@ async function claimFollowUp(
         isSandbox: conversation.isSandbox,
         locale,
         text: followUpText(locale, conversation.tenant.name),
+        emailKey: `followup-${payload.triggerMessageId}`,
         reviewLink: null,
         correlationId: payload.correlationId,
       },
@@ -333,6 +342,7 @@ async function claimReview(
         isSandbox: booking.conversation?.isSandbox ?? false,
         locale,
         text: reviewText(locale, booking.tenant.name, decision.reviewLink),
+        emailKey: `review-${payload.bookingId}-${String(booking.endAt.getTime())}`,
         reviewLink: decision.reviewLink,
         correlationId: payload.correlationId,
       },
@@ -351,7 +361,7 @@ async function dispatchClaimed(
   try {
     ({ delivery } = await deps.dispatcher.dispatch(message));
   } catch (err: unknown) {
-    // Release the claim so the BullMQ retry may try again, then rethrow.
+    // Nothing was sent: release the claim so the BullMQ retry may try again.
     await withTenantContext(message.tenantId, (tx) =>
       writeAudit(tx, {
         tenantId: message.tenantId,
@@ -366,11 +376,14 @@ async function dispatchClaimed(
     throw err;
   }
 
+  const unconfirmed = delivery === 'unconfirmed';
+  if (unconfirmed) deps.onUnconfirmed?.();
+  // If this fails, the claim stays: the BullMQ retry skips and never sends again.
   await withTenantContext(message.tenantId, async (tx) => {
     await writeAudit(tx, {
       tenantId: message.tenantId,
       actorUserId: null,
-      action: actions.sent,
+      action: unconfirmed ? actions.unconfirmed : actions.sent,
       resourceType: claimed.resourceType,
       resourceId: claimed.resourceId,
       metadata: {
@@ -398,7 +411,7 @@ async function dispatchClaimed(
       });
     }
   });
-  return { status: 'sent', delivery };
+  return unconfirmed ? { status: 'unconfirmed' } : { status: 'sent', delivery };
 }
 
 export async function processFollowUpJob(
@@ -451,7 +464,24 @@ export function createEngagementWorker(deps: {
       deps.logger.error({ jobId: job.id, queue: ENGAGEMENT_QUEUE }, 'invalid engagement job');
       throw new UnrecoverableError('Invalid job payload');
     }
-    const outcome = await processEngagementJob(parsed.data, { dispatcher: deps.dispatcher });
+    const { data } = parsed;
+    const outcome = await processEngagementJob(data, {
+      dispatcher: deps.dispatcher,
+      onUnconfirmed() {
+        deps.logger.error(
+          {
+            alert: AMBIGUOUS_SEND_ALERT,
+            tenantId: data.tenantId,
+            kind: data.kind,
+            ...(data.kind === 'follow_up'
+              ? { conversationId: data.conversationId }
+              : { bookingId: data.bookingId }),
+            correlationId: data.correlationId,
+          },
+          'engagement message outcome unknown; not resending',
+        );
+      },
+    });
     deps.logger.info(
       {
         jobId: job.id,

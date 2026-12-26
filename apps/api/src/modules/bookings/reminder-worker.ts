@@ -11,11 +11,20 @@ import {
 import { type Job, UnrecoverableError, Worker } from 'bullmq';
 import type { Redis } from 'ioredis';
 import type { Logger } from '../../lib/logger';
+import { describeWorkerFailure } from '../../lib/worker-failure';
 import { messageLocale } from '../ai/language';
 import { reminderEmail } from '../notifications/email-messages';
 import { type EmailProvider, emailTarget } from '../notifications/email-provider';
 import type { MetaOutbound } from '../meta/meta-outbound';
+import { AMBIGUOUS_SEND_ALERT } from '../meta/meta-provider';
 import { writeAudit } from '../shared/audit';
+import {
+  type ReminderKey,
+  claimReminder,
+  markReminderAmbiguous,
+  markReminderSent,
+  releaseReminder,
+} from './reminder-claims';
 
 export interface ReminderMessage {
   tenantId: string;
@@ -38,10 +47,12 @@ export interface ReminderMessage {
  * Delivery seam for reminders. Always called strictly OUTSIDE any DB
  * transaction. WhatsApp / Instagram contacts get a Meta message (freeform in
  * the 24h window, a WhatsApp Utility template outside it); otherwise email
- * when the contact has one, else log + audit.
+ * when the contact has one, else log only. Throws only when nothing was sent (or
+ * the email key makes a repeat harmless), so the claim can be released.
  */
 export interface ReminderDispatcher {
-  dispatch(message: ReminderMessage): Promise<void>;
+  /** `email`, `log`, `whatsapp`, `whatsapp_template`, `instagram` or `unconfirmed`. */
+  dispatch(message: ReminderMessage): Promise<{ delivery: string }>;
 }
 
 export function createLoggingReminderDispatcher(logger: Logger): ReminderDispatcher {
@@ -71,7 +82,7 @@ export function createReminderDispatcher(deps: {
         meta !== undefined &&
         (message.channelType === 'WHATSAPP' || message.channelType === 'INSTAGRAM')
       ) {
-        // Outside any TX; a retryable failure throws so BullMQ retries the reminder.
+        // Outside any TX; a retryable rejection throws so BullMQ retries the reminder.
         const result = await meta.deliver({
           tenantId: message.tenantId,
           contactId: message.contactId,
@@ -87,27 +98,15 @@ export function createReminderDispatcher(deps: {
       }
       const emailTo = emailTarget(message.email, message.channelType, metaFallback);
       if (delivery === 'log' && emailProvider !== undefined && emailTo !== null) {
-        // Outside any TX; a failure throws so BullMQ retries the reminder.
-        await emailProvider.send({ to: emailTo, ...email });
+        // Outside any TX; a failure throws so BullMQ retries the reminder. The key
+        // makes that safe even if the first request did reach Resend.
+        await emailProvider.send({
+          to: emailTo,
+          ...email,
+          idempotencyKey: `reminder-${message.bookingId}-${message.kind}-${String(message.startAt.getTime())}`,
+        });
         delivery = 'email';
       }
-      await withTenantContext(message.tenantId, (tx) =>
-        writeAudit(tx, {
-          tenantId: message.tenantId,
-          actorUserId: null,
-          action: 'booking.reminder.sent',
-          resourceType: 'booking',
-          resourceId: message.bookingId,
-          metadata: {
-            kind: message.kind,
-            channel: message.channelType,
-            delivery,
-            locale: message.locale,
-            startAt: message.startAt.toISOString(),
-          },
-          correlationId: message.correlationId,
-        }),
-      );
       // No customer PII in logs: ids only.
       logger.info(
         {
@@ -120,22 +119,30 @@ export function createReminderDispatcher(deps: {
         },
         'booking reminder dispatched',
       );
+      return { delivery };
     },
   };
 }
 
 export type ReminderOutcome =
-  { status: 'sent' } | { status: 'skipped'; reason: 'not_found' | 'not_confirmed' | 'rescheduled' };
+  | { status: 'sent' }
+  /** The customer may or may not have it; never sent again. Returned once per reminder. */
+  | { status: 'unconfirmed' }
+  | {
+      status: 'skipped';
+      reason: 'not_found' | 'not_confirmed' | 'rescheduled' | 'already_sent' | 'in_flight';
+    };
 
 /**
- * Pure-ish processor: re-checks in a tenant TX that the booking is still
- * CONFIRMED at the same `startAt` (a cancel / reschedule may have raced the
- * job removal), then dispatches.
+ * TX1 re-checks that the booking is still CONFIRMED at the same `startAt` (a
+ * cancel / reschedule may have raced the job removal) and claims the reminder;
+ * the dispatch runs outside any TX; TX2 records the outcome.
  */
 export async function processReminderJob(
   payload: ReminderJobPayload,
-  deps: { dispatcher: ReminderDispatcher },
+  deps: { dispatcher: ReminderDispatcher; isRerun?: boolean; now?: () => Date },
 ): Promise<ReminderOutcome> {
+  const { tenantId } = payload;
   const loaded = await withTenantContext(payload.tenantId, async (tx) => {
     const row = await tx.booking.findFirst({
       where: { id: payload.bookingId, tenantId: payload.tenantId },
@@ -149,7 +156,23 @@ export async function processReminderJob(
         tenant: { select: { name: true, timezone: true, defaultLanguage: true } },
       },
     });
-    if (row === null) return null;
+    if (row === null) return { skipped: 'not_found' } as const;
+    if (row.status !== 'CONFIRMED') return { skipped: 'not_confirmed' } as const;
+    if (row.startAt.getTime() !== Date.parse(payload.startAt)) {
+      return { skipped: 'rescheduled' } as const;
+    }
+    const key: ReminderKey = {
+      tenantId,
+      bookingId: payload.bookingId,
+      kind: payload.kind,
+      startAt: row.startAt,
+    };
+    const claim = await claimReminder(tx, key, {
+      isRerun: deps.isRerun ?? false,
+      now: (deps.now ?? (() => new Date()))(),
+    });
+    if (claim === 'interrupted') return { interrupted: true } as const;
+    if (claim !== 'claimed') return { skipped: claim } as const;
     const [config, lastCustomer] = await Promise.all([
       tx.aiConfig.findUnique({
         where: { tenantId: payload.tenantId },
@@ -163,33 +186,63 @@ export async function processReminderJob(
             select: { body: true, mediaTranscript: true },
           }),
     ]);
-    return { row, config, lastCustomer };
+    return { key, row, config, lastCustomer };
   });
-  const booking = loaded?.row ?? null;
-  if (booking === null) return { status: 'skipped', reason: 'not_found' };
-  if (booking.status !== 'CONFIRMED') return { status: 'skipped', reason: 'not_confirmed' };
-  if (booking.startAt.getTime() !== Date.parse(payload.startAt)) {
-    return { status: 'skipped', reason: 'rescheduled' };
+  if ('interrupted' in loaded) return { status: 'unconfirmed' };
+  if ('skipped' in loaded) return { status: 'skipped', reason: loaded.skipped };
+
+  const { key, row: booking, config, lastCustomer } = loaded;
+  const locale = messageLocale(
+    lastCustomer?.mediaTranscript ?? lastCustomer?.body,
+    booking.tenant.defaultLanguage,
+  );
+  let delivery: string;
+  try {
+    ({ delivery } = await deps.dispatcher.dispatch({
+      tenantId,
+      bookingId: payload.bookingId,
+      kind: payload.kind,
+      startAt: booking.startAt,
+      contactId: booking.contactId,
+      channelType: booking.contact.channelType,
+      email: booking.contact.email,
+      locale,
+      businessName: booking.tenant.name,
+      serviceName: booking.service?.name ?? null,
+      businessAddress: config?.businessAddress ?? null,
+      timezone: booking.tenant.timezone,
+      correlationId: payload.correlationId,
+    }));
+  } catch (err: unknown) {
+    // Nothing was sent: release the claim so the BullMQ retry may try again.
+    await withTenantContext(tenantId, (tx) => releaseReminder(tx, key));
+    throw err;
   }
-  await deps.dispatcher.dispatch({
-    tenantId: payload.tenantId,
-    bookingId: payload.bookingId,
-    kind: payload.kind,
-    startAt: booking.startAt,
-    contactId: booking.contactId,
-    channelType: booking.contact.channelType,
-    email: booking.contact.email,
-    locale: messageLocale(
-      loaded?.lastCustomer?.mediaTranscript ?? loaded?.lastCustomer?.body,
-      booking.tenant.defaultLanguage,
-    ),
-    businessName: booking.tenant.name,
-    serviceName: booking.service?.name ?? null,
-    businessAddress: loaded?.config?.businessAddress ?? null,
-    timezone: booking.tenant.timezone,
-    correlationId: payload.correlationId,
+
+  // If this fails, the retry finds the open claim and does not send again.
+  return withTenantContext(tenantId, async (tx): Promise<ReminderOutcome> => {
+    const unconfirmed = delivery === 'unconfirmed';
+    if (!unconfirmed) await markReminderSent(tx, key);
+    else if (!(await markReminderAmbiguous(tx, key))) {
+      return { status: 'skipped', reason: 'already_sent' };
+    }
+    await writeAudit(tx, {
+      tenantId,
+      actorUserId: null,
+      action: unconfirmed ? 'booking.reminder.unconfirmed' : 'booking.reminder.sent',
+      resourceType: 'booking',
+      resourceId: payload.bookingId,
+      metadata: {
+        kind: payload.kind,
+        channel: booking.contact.channelType,
+        delivery,
+        locale,
+        startAt: booking.startAt.toISOString(),
+      },
+      correlationId: payload.correlationId,
+    });
+    return { status: unconfirmed ? 'unconfirmed' : 'sent' };
   });
-  return { status: 'sent' };
 }
 
 export interface BookingReminderWorker {
@@ -204,13 +257,53 @@ export function createBookingReminderWorker(deps: {
   logger: Logger;
   concurrency?: number;
 }): BookingReminderWorker {
+  const reportUnconfirmed = (payload: ReminderJobPayload): void => {
+    deps.logger.error(
+      {
+        alert: AMBIGUOUS_SEND_ALERT,
+        tenantId: payload.tenantId,
+        bookingId: payload.bookingId,
+        kind: payload.kind,
+        correlationId: payload.correlationId,
+      },
+      'booking reminder outcome unknown; not resending',
+    );
+  };
+
+  /**
+   * No further run will find a claim that the last one left open (it stalled out, or
+   * could not save the outcome), so it is recorded here. Never throws.
+   */
+  const settleAfterFinalFailure = async (data: unknown): Promise<void> => {
+    const parsed = ReminderJobPayloadSchema.safeParse(data);
+    // Already logged by the processor; without a valid payload nothing was claimed.
+    if (!parsed.success) return;
+    const { tenantId, bookingId, kind, startAt, correlationId } = parsed.data;
+    try {
+      const changed = await withTenantContext(tenantId, (tx) =>
+        markReminderAmbiguous(tx, { tenantId, bookingId, kind, startAt: new Date(startAt) }),
+      );
+      if (changed) reportUnconfirmed(parsed.data);
+    } catch (err: unknown) {
+      deps.logger.error(
+        { err, tenantId, bookingId, kind, correlationId },
+        'recording an interrupted booking reminder failed',
+      );
+    }
+  };
+
   const processor = async (job: Job<unknown, ReminderOutcome>): Promise<ReminderOutcome> => {
     const parsed = ReminderJobPayloadSchema.safeParse(job.data);
     if (!parsed.success) {
       deps.logger.error({ jobId: job.id, queue: BOOKING_REMINDERS_QUEUE }, 'invalid reminder job');
       throw new UnrecoverableError('Invalid job payload');
     }
-    const outcome = await processReminderJob(parsed.data, { dispatcher: deps.dispatcher });
+    const outcome = await processReminderJob(parsed.data, {
+      dispatcher: deps.dispatcher,
+      // A stalled job runs again without raising `attemptsMade`.
+      isRerun: job.attemptsMade > 0 || job.stalledCounter > 0,
+    });
+    if (outcome.status === 'unconfirmed') reportUnconfirmed(parsed.data);
     deps.logger.info(
       {
         jobId: job.id,
@@ -230,10 +323,20 @@ export function createBookingReminderWorker(deps: {
   worker.on('error', (err: Error) => {
     deps.logger.error({ err }, 'booking reminder worker error');
   });
+  const settling = new Set<Promise<void>>();
+  worker.on('failed', (job, err) => {
+    // A failure that will be retried is left alone: the next run settles its claim.
+    if (job === undefined || !describeWorkerFailure(worker.name, job, err).finalFailure) return;
+    const settled = settleAfterFinalFailure(job.data).finally(() => {
+      settling.delete(settled);
+    });
+    settling.add(settled);
+  });
   return {
     worker,
     async close() {
       await worker.close();
+      await Promise.all(settling);
     },
   };
 }

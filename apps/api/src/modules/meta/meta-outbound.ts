@@ -8,9 +8,20 @@ import type { Logger } from '../../lib/logger';
 import type { TokenCipher } from '../../lib/token-crypto';
 import type { InboxEventPublisher } from '../inbox/inbox-events';
 import { loadActiveMetaConnection } from './meta-credentials';
-import { META_HTTP_TIMEOUT_MS, type MetaProvider, MetaProviderError } from './meta-provider';
-
-export type OutboundKind = 'reminder' | 'follow_up' | 'review';
+import {
+  AMBIGUOUS_SEND_ALERT,
+  META_HTTP_TIMEOUT_MS,
+  type MetaProvider,
+  MetaProviderError,
+} from './meta-provider';
+import {
+  type OutboundKind,
+  advanceLastMessageAt,
+  discardRejectedMessage,
+  lockConversationRow,
+  markMessageSent,
+  markMessageUnconfirmed,
+} from './outbound-message';
 
 export interface MetaOutboundInput {
   tenantId: string;
@@ -27,6 +38,8 @@ export interface MetaOutboundInput {
 
 export type MetaOutboundResult =
   | { delivery: 'whatsapp' | 'whatsapp_template' | 'instagram' }
+  /** Meta may have delivered it: never send it again, not even by email. */
+  | { delivery: 'unconfirmed' }
   | { delivery: 'fallback'; reason: 'not_connected' | 'outside_window' | 'send_rejected' };
 
 /** Meta template language codes for the templated outbound locales. */
@@ -66,14 +79,23 @@ export interface MetaOutboundDeps {
 
 /**
  * Reminder / engagement delivery through WhatsApp or Instagram. The token is
- * decrypted in a short TX, the Graph call runs strictly outside any TX, and
- * the sent message is stored with its `externalMessageId` afterwards (so
- * Instagram `is_echo` copies of it are recognised as ours).
+ * decrypted and the message stored as QUEUED in a short TX, the Graph call runs
+ * strictly outside any TX, and the outcome is recorded afterwards (Instagram
+ * `is_echo` copies are recognised as ours even before that).
+ *
+ * `deliver` throws only when the customer provably got nothing, so the caller's
+ * BullMQ job may retry. After Meta accepted, or may have accepted, it returns.
  */
 export function createMetaOutbound(deps: MetaOutboundDeps) {
   const now = deps.now ?? (() => new Date());
   return {
     async deliver(input: MetaOutboundInput): Promise<MetaOutboundResult> {
+      const template =
+        input.kind === 'reminder'
+          ? deps.templates.reminder
+          : input.kind === 'review'
+            ? deps.templates.review
+            : null;
       const loaded = await withTenantContext(input.tenantId, async (tx) => {
         const connection = await loadActiveMetaConnection(tx, deps.cipher, input.channelType);
         const contact = await tx.contact.findFirst({
@@ -85,27 +107,44 @@ export function createMetaOutbound(deps: MetaOutboundDeps) {
           orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }],
           select: { id: true, lastCustomerMessageAt: true },
         });
-        return { connection, contact, conversation };
+        if (connection === null || contact === null) return { fallback: 'not_connected' } as const;
+        const route = chooseOutboundRoute({
+          channelType: input.channelType,
+          lastCustomerMessageAt: conversation?.lastCustomerMessageAt ?? null,
+          hasTemplate: template !== null && input.templateParams !== null,
+          nowMs: now().getTime(),
+        });
+        if (route === 'fallback') return { fallback: 'outside_window' } as const;
+        const stored =
+          conversation === null
+            ? null
+            : await tx.message.create({
+                data: {
+                  tenantId: input.tenantId,
+                  conversationId: conversation.id,
+                  senderType: 'AI',
+                  body: input.text,
+                  deliveryStatus: 'QUEUED',
+                  correlationId: input.correlationId,
+                  mediaMetadata: { outboundKind: input.kind, template: route === 'template' },
+                },
+                select: { id: true, conversationId: true, createdAt: true },
+              });
+        return { connection, recipientId: contact.externalUserId, route, stored };
       });
-      if (loaded.connection === null || loaded.contact === null) {
-        return { delivery: 'fallback', reason: 'not_connected' };
-      }
-      const template =
-        input.kind === 'reminder'
-          ? deps.templates.reminder
-          : input.kind === 'review'
-            ? deps.templates.review
-            : null;
-      const route = chooseOutboundRoute({
-        channelType: input.channelType,
-        lastCustomerMessageAt: loaded.conversation?.lastCustomerMessageAt ?? null,
-        hasTemplate: template !== null && input.templateParams !== null,
-        nowMs: now().getTime(),
-      });
-      if (route === 'fallback') return { delivery: 'fallback', reason: 'outside_window' };
+      if ('fallback' in loaded) return { delivery: 'fallback', reason: loaded.fallback };
 
-      const { connection } = loaded;
-      const recipientId = loaded.contact.externalUserId;
+      const { connection, recipientId, route, stored } = loaded;
+      const fields = {
+        tenantId: input.tenantId,
+        kind: input.kind,
+        conversationId: stored?.conversationId ?? null,
+        correlationId: input.correlationId,
+      };
+      const delivered: MetaOutboundResult =
+        route === 'template'
+          ? { delivery: 'whatsapp_template' }
+          : { delivery: input.channelType === 'WHATSAPP' ? 'whatsapp' : 'instagram' };
       let externalMessageId: string;
       try {
         if (route === 'template' && template !== null && input.templateParams !== null) {
@@ -133,47 +172,54 @@ export function createMetaOutbound(deps: MetaOutboundDeps) {
           ));
         }
       } catch (err: unknown) {
-        if (err instanceof MetaProviderError && !err.retryable) {
-          deps.logger.warn(
-            {
-              tenantId: input.tenantId,
-              kind: input.kind,
-              correlationId: input.correlationId,
-              err: err.toLog(),
-            },
-            'meta outbound rejected; falling back',
-          );
+        const metaError = err instanceof MetaProviderError ? err : null;
+        const failure = {
+          ...fields,
+          err: metaError?.toLog() ?? { name: err instanceof Error ? err.name : 'unknown' },
+        };
+        if (metaError?.notAccepted === true) {
+          if (stored !== null) {
+            await withTenantContext(input.tenantId, (tx) => discardRejectedMessage(tx, stored.id));
+            await deps.publisher.publish(input.tenantId, 'message.created', stored.conversationId);
+          }
+          // The caller's BullMQ job retries.
+          if (metaError.retryable) throw err;
+          deps.logger.warn(failure, 'meta outbound rejected; falling back');
           return { delivery: 'fallback', reason: 'send_rejected' };
         }
-        // Retryable: the caller's BullMQ job retries.
-        throw err;
+        deps.logger.warn(failure, 'meta outbound outcome unknown');
+        if (stored === null) return { delivery: 'unconfirmed' };
+        let unconfirmed = true;
+        try {
+          unconfirmed = await withTenantContext(input.tenantId, (tx) =>
+            markMessageUnconfirmed(tx, stored.id),
+          );
+        } catch (recordErr: unknown) {
+          // Must not throw: the caller would send again. The thread shows the stale row as failed.
+          deps.logger.error({ ...fields, err: recordErr }, 'recording a meta outbound failed');
+        }
+        await deps.publisher.publish(input.tenantId, 'message.created', stored.conversationId);
+        // Meta's echo may already have proved the delivery.
+        return unconfirmed ? { delivery: 'unconfirmed' } : delivered;
       }
 
-      const conversationId = loaded.conversation?.id ?? null;
-      if (conversationId !== null) {
-        await withTenantContext(input.tenantId, async (tx) => {
-          const message = await tx.message.create({
-            data: {
-              tenantId: input.tenantId,
-              conversationId,
-              senderType: 'AI',
-              body: input.text,
-              externalMessageId,
-              deliveryStatus: 'SENT',
-              correlationId: input.correlationId,
-              mediaMetadata: { outboundKind: input.kind, template: route === 'template' },
-            },
-            select: { createdAt: true },
+      if (stored !== null) {
+        try {
+          await withTenantContext(input.tenantId, async (tx) => {
+            await lockConversationRow(tx, stored.conversationId);
+            await markMessageSent(tx, stored.id, externalMessageId);
+            await advanceLastMessageAt(tx, stored.conversationId, stored.createdAt);
           });
-          await tx.conversation.update({
-            where: { id: conversationId },
-            data: { lastMessageAt: message.createdAt },
-          });
-        });
-        await deps.publisher.publish(input.tenantId, 'message.created', conversationId);
+        } catch (err: unknown) {
+          // Must not throw: Meta accepted the message, a retry would send it again.
+          deps.logger.error(
+            { alert: AMBIGUOUS_SEND_ALERT, ...fields, err },
+            'meta outbound sent but not recorded; not resending',
+          );
+        }
+        await deps.publisher.publish(input.tenantId, 'message.created', stored.conversationId);
       }
-      if (route === 'template') return { delivery: 'whatsapp_template' };
-      return { delivery: input.channelType === 'WHATSAPP' ? 'whatsapp' : 'instagram' };
+      return delivered;
     },
   };
 }

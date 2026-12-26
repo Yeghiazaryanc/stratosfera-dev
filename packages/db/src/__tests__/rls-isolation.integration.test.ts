@@ -643,6 +643,84 @@ describe('RLS tenant isolation (stratosfera_app role)', () => {
     expect(await prisma.booking.count({ where: { id: { in: ids } } })).toBe(0);
   });
 
+  it('15. booking_reminder_sends has FORCE RLS and one row per reminder; send keys are unique per conversation', async () => {
+    const [flags] = await prisma.$queryRaw<{ rls: boolean; force: boolean }[]>`
+      SELECT relrowsecurity AS rls, relforcerowsecurity AS force
+      FROM pg_class WHERE relname = 'booking_reminder_sends'`;
+    expect(flags).toEqual({ rls: true, force: true });
+
+    const startAt = new Date(Date.now() + 500 * 3_600_000);
+    const seed = (tenant: SeededTenant) =>
+      withTenantContext(tenant.id, async (tx) => {
+        const contactId = tenant.contactIds[0];
+        if (contactId === undefined) throw new Error('expected a seeded contact');
+        const resource = await tx.bookingResource.create({
+          data: { tenantId: tenant.id, name: 'Reminder room' },
+        });
+        const booking = await tx.booking.create({
+          data: {
+            tenantId: tenant.id,
+            contactId,
+            resourceId: resource.id,
+            status: 'CONFIRMED',
+            startAt,
+            endAt: new Date(startAt.getTime() + 1_800_000),
+            idempotencyKey: `reminder-${tenant.id}`,
+          },
+        });
+        const conversation = await tx.conversation.create({
+          data: { tenantId: tenant.id, contactId },
+        });
+        return { bookingId: booking.id, conversationId: conversation.id };
+      });
+    const a = await seed(tenantA);
+    const b = await seed(tenantB);
+
+    const row = { tenantId: tenantA.id, bookingId: a.bookingId, kind: '24h', startAt };
+    const claim = (tenant: SeededTenant, data: typeof row & { status?: string }) =>
+      withTenantContext(tenant.id, (tx) => tx.bookingReminderSend.create({ data }));
+    await claim(tenantA, row);
+    await expect(claim(tenantA, row)).rejects.toMatchObject({ code: 'P2002' });
+    await expect(claim(tenantA, { ...row, kind: '1h' })).rejects.toThrow();
+    await expect(claim(tenantA, { ...row, kind: '2h', status: 'BOGUS' })).rejects.toThrow();
+    // WITH CHECK: B can neither insert a row for A nor hand its own row to A.
+    await expect(claim(tenantB, { ...row, kind: '2h' })).rejects.toThrow(/row-level security/);
+    await claim(tenantB, { ...row, tenantId: tenantB.id, bookingId: b.bookingId });
+    await expect(
+      withTenantContext(tenantB.id, (tx) =>
+        tx.bookingReminderSend.updateMany({ data: { tenantId: tenantA.id } }),
+      ),
+    ).rejects.toThrow(/row-level security/);
+
+    const where = { bookingId: a.bookingId };
+    expect(await prisma.bookingReminderSend.count()).toBe(0);
+    const foreign = await withTenantContext(tenantB.id, async (tx) => [
+      await tx.bookingReminderSend.count({ where }),
+      (await tx.bookingReminderSend.updateMany({ where, data: { status: 'SENT' } })).count,
+      (await tx.bookingReminderSend.deleteMany({ where })).count,
+    ]);
+    expect(foreign).toEqual([0, 0, 0]);
+    // The app role may delete its own claims (a rejected send releases one).
+    const own = await withTenantContext(tenantA.id, (tx) =>
+      tx.bookingReminderSend.deleteMany({ where }),
+    );
+    expect(own.count).toBe(1);
+
+    const send = (tenant: SeededTenant, conversationId: string, sendKey: string) =>
+      withTenantContext(tenant.id, (tx) =>
+        tx.message.create({
+          data: { tenantId: tenant.id, conversationId, senderType: 'AGENT', body: 'Hi', sendKey },
+        }),
+      );
+    await send(tenantA, a.conversationId, 'same-key');
+    await send(tenantB, b.conversationId, 'same-key');
+    await expect(send(tenantA, a.conversationId, 'same-key')).rejects.toMatchObject({
+      code: 'P2002',
+    });
+    await expect(send(tenantA, a.conversationId, 'x'.repeat(129))).rejects.toThrow();
+    await expect(send(tenantA, a.conversationId, '')).rejects.toThrow();
+  });
+
   it('6. runInDbContext validates the context id itself (no bypass for direct callers)', async () => {
     const attempt = runInDbContext(prisma, 'app.current_tenant_id', "x' OR '1'='1", (tx) =>
       tx.contact.count(),
