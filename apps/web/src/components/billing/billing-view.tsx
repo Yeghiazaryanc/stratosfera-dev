@@ -39,7 +39,7 @@ import {
   useRefreshBilling,
 } from '@/hooks/use-billing';
 import { useCanManage } from '@/hooks/use-session';
-import { errorMessage } from '@/lib/api-client';
+import { errorMessage, isApiError } from '@/lib/api-client';
 import { useI18n } from '@/lib/i18n/context';
 import { fmt } from '@/lib/i18n/format';
 import { formatIsoDate, formatMoney, formatNumber } from '@/lib/i18n/number';
@@ -232,6 +232,8 @@ function PlanGrid({ billing, canManage }: { billing: BillingSummaryResponse; can
       },
       onError: (err) => {
         toast.error(t.common.couldNotSave, { description: errorMessage(err) });
+        // Already paid, or changed in another tab: show the current plan.
+        if (isApiError(err) && err.code === 'CONFLICT') void refresh();
         setPendingPlan(null);
       },
     });

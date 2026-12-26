@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createLogger } from '../lib/logger';
 import { BillingProviderError, type LinkedSubscription } from '../modules/billing/billing-provider';
 import {
+  PADDLE_CHECKOUT_TIMEOUT_MS,
   PaddleBillingProvider,
   type PaddleFetchFn,
 } from '../modules/billing/paddle-billing-provider';
@@ -33,7 +34,7 @@ function fakeFetch(respond: (req: Captured) => { status: number; body?: unknown 
       url,
       method: init.method,
       headers: init.headers,
-      body: JSON.parse(init.body),
+      body: init.body === undefined ? undefined : JSON.parse(init.body),
     };
     requests.push(req);
     const out = respond(req);
@@ -151,9 +152,118 @@ describe('PaddleBillingProvider', () => {
     });
   });
 
-  it('checkout is a client-side Paddle.js overlay (no server call)', async () => {
-    const { fetchFn, requests } = fakeFetch(() => ({ status: 200 }));
-    await expect(provider(fetchFn).checkout()).resolves.toEqual({ kind: 'overlay' });
-    expect(requests).toHaveLength(0);
+  describe('checkout transaction', () => {
+    const CHECKOUT = {
+      tenantId: SUB.tenantId,
+      correlationId: 'c',
+      priceId: 'pri_pro',
+      customData: { tenantId: SUB.tenantId, tenantSig: 'sig' },
+    };
+
+    it('is created on the server with the signed tenant link and automatic collection', async () => {
+      const { fetchFn, requests } = fakeFetch(() => ({
+        status: 201,
+        body: { data: { id: 'txn_1', status: 'draft' } },
+      }));
+      await expect(provider(fetchFn).checkout(CHECKOUT)).resolves.toEqual({
+        kind: 'overlay',
+        transactionId: 'txn_1',
+      });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        url: 'https://sandbox-api.paddle.com/transactions',
+        method: 'POST',
+        body: {
+          items: [{ price_id: 'pri_pro', quantity: 1 }],
+          collection_mode: 'automatic',
+          custom_data: CHECKOUT.customData,
+        },
+      });
+    });
+
+    it('rejects a created transaction without an id', async () => {
+      const { fetchFn } = fakeFetch(() => ({ status: 201, body: { data: { status: 'draft' } } }));
+      await expect(provider(fetchFn).checkout(CHECKOUT)).rejects.toMatchObject({
+        kind: 'invalid_response',
+      });
+    });
+
+    it.each([
+      ['draft', 'open'],
+      ['ready', 'open'],
+      ['canceled', 'gone'],
+      ['paid', 'paid'],
+      ['completed', 'paid'],
+      ['billed', 'paid'],
+      ['past_due', 'paid'],
+      ['something_new', 'paid'],
+    ])('reads status %s as %s', async (status, state) => {
+      const { fetchFn, requests } = fakeFetch(() => ({
+        status: 200,
+        body: { data: { id: 'txn_1', status } },
+      }));
+      await expect(provider(fetchFn).checkoutState('txn_1', 'c')).resolves.toBe(state);
+      expect(requests[0]).toMatchObject({
+        url: 'https://sandbox-api.paddle.com/transactions/txn_1',
+        method: 'GET',
+        body: undefined,
+      });
+    });
+
+    it('reads an unknown transaction as gone, but never an outage', async () => {
+      const missing = fakeFetch(() => ({ status: 404 }));
+      await expect(provider(missing.fetchFn).checkoutState('txn_1', 'c')).resolves.toBe('gone');
+      for (const status of [401, 403, 429, 500]) {
+        const failing = fakeFetch(() => ({ status }));
+        await expect(provider(failing.fetchFn).checkoutState('txn_1', 'c')).rejects.toMatchObject({
+          httpStatus: status,
+        });
+      }
+    });
+
+    it('cancels with a status update and reports a refusal', async () => {
+      const ok = fakeFetch(() => ({ status: 200, body: { data: {} } }));
+      await provider(ok.fetchFn).cancelCheckout('txn_1', 'c');
+      expect(ok.requests[0]).toMatchObject({ method: 'PATCH', body: { status: 'canceled' } });
+      const refused = fakeFetch(() => ({ status: 409 }));
+      await expect(provider(refused.fetchFn).cancelCheckout('txn_1', 'c')).rejects.toMatchObject({
+        kind: 'rejected',
+      });
+    });
+
+    it.each([
+      [200, 'canceled', true],
+      [404, 'canceled', true],
+      [200, 'paused', false],
+      [200, 'active', false],
+      [200, 'past_due', false],
+    ])('subscription answered %i %s: ended = %s', async (http, status, ended) => {
+      const { fetchFn } = fakeFetch(() => ({ status: http, body: { data: { status } } }));
+      await expect(provider(fetchFn).subscriptionEnded('sub_1', 'c')).resolves.toBe(ended);
+    });
+
+    it('gives checkout calls their own timeout', async () => {
+      const hanging: PaddleFetchFn = (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => {
+            reject(new DOMException('aborted', 'TimeoutError'));
+          });
+        });
+      const slow = new PaddleBillingProvider({
+        apiKey: 'k',
+        environment: 'sandbox',
+        logger,
+        fetchFn: hanging,
+        checkoutTimeoutMs: 20,
+      });
+      expect(PADDLE_CHECKOUT_TIMEOUT_MS).toBe(10_000);
+      const calls: (() => Promise<unknown>)[] = [
+        () => slow.checkout(CHECKOUT),
+        () => slow.checkoutState('txn_1', 'c'),
+        () => slow.cancelCheckout('txn_1', 'c'),
+        () => slow.subscriptionEnded('sub_1', 'c'),
+      ];
+      for (const call of calls) await expect(call()).rejects.toMatchObject({ kind: 'timeout' });
+    });
   });
 });

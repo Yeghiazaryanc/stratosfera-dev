@@ -189,7 +189,7 @@ A container above its limit is killed and restarted, because containers get no s
 
 1. **Catalog:** one product per plan, each with a **monthly USD price**: Starter $79, Pro $99, Business VIP $149. Put the three `pri_…` ids into `PADDLE_PRICE_STARTER|PRO|BUSINESS_VIP`. These amounts must match `packages/shared/src/plans.ts`.
 2. **Developer tools → Authentication:**
-   - an **API key** (`PADDLE_API_KEY`) with subscriptions read/write, customers / customer portal sessions write and transactions read
+   - an **API key** (`PADDLE_API_KEY`) with `subscription.read`, `subscription.write`, `transaction.read`, `transaction.write`, and write access to customers and customer portal sessions. Without `transaction.*` or `subscription.read`, checkout answers `503`
    - a **client-side token** (`PADDLE_CLIENT_TOKEN`), which is public and used by Paddle.js
 3. **Developer tools → Notifications → New destination:**
    - URL `https://api.stratosfera.io/api/v1/webhooks/paddle`, type *webhook*
@@ -208,8 +208,44 @@ How it is secured:
 - An event with an unmapped price or no linkable tenant is logged as an error, **not** recorded, and answered `500`, so Paddle redelivers it: live accounts up to 60 times over about 2 days, sandbox 3 times in about 2 minutes. Fix the cause, then replay the notification from Paddle if the retries have run out.
 - **Exception for unmapped prices:** a cancellation, pause or missed payment (`subscription.canceled`, `subscription.paused`, `subscription.past_due`, or `subscription.updated` with one of those statuses) still applies its status. The plan is kept, a warning is logged, and the event is recorded and answered `200`.
 - **Never remove or replace a `PADDLE_PRICE_*` id while subscribers are still on it.** Each plan maps to one price id. Without the mapping, a subscriber who misses a payment and then pays stays `PAST_DUE` with AI replies paused, because the event that reactivates them is answered `500`. If a price must change, do it in a quiet period, because the app has no switch to pause checkouts and keeps using the old price until the variable changes: move every subscriber to the new price in Paddle, change the variable and recreate the `api` container right away (a plain restart does not reload it), then check for subscribers still on the old price and replay the notifications that were answered `500`.
-- An event whose `custom_data` claims a tenant without a valid signature, and whose subscription id is not known yet, is logged with `security: true`, never linked (not by customer id either), and answered `200`. Changing `JWT_ACCESS_SECRET` invalidates signatures of checkouts already in progress. Paddle does not retry these, and a replay fails while the signature is invalid, so alert on `security: true`. To recover a real payment, write a newly signed `custom_data` to the Paddle subscription, which sends a new `subscription.updated`. The signed value is the `customData` that `POST /billing/checkout` returns to that workspace's OWNER or ADMIN. Never restore a secret that was rotated because it leaked.
+- An event whose `custom_data` claims a tenant without a valid signature, and whose subscription id is not known yet, is logged with `security: true`, never linked (not by customer id either), and answered `200`. Changing `JWT_ACCESS_SECRET` invalidates signatures of checkouts already in progress. Paddle does not retry these, and a replay fails while the signature is invalid, so alert on `security: true`. After changing the secret, follow "Changing `JWT_ACCESS_SECRET`" below. Never restore a secret that was rotated because it leaked.
 - **Mock billing never runs in production.** With `NODE_ENV=production`, the API and the worker refuse to start unless all `PADDLE_*` values are set. This includes staging, which uses the same Compose file: give it Paddle **sandbox** credentials.
+- **One payable checkout per workspace.** The API creates the Paddle transaction and stores its id in `subscriptions.pending_checkout_transaction_id`. Every tab gets the same one until it is paid or canceled. If Paddle cannot be reached, checkout answers `503` and creates nothing.
+
+**Runbook: `alert: duplicate_subscription`** (a workspace may have two live subscriptions). The app keeps the first one and never cancels or refunds by itself.
+
+1. Take the workspace id and both `sub_…` ids from the log line and open both subscriptions in Paddle.
+2. Check in the database which one is linked: `SELECT paddle_subscription_id, plan, status FROM subscriptions WHERE tenant_id = '<id>';` (as `stratosfera_migrator`).
+3. If only the **linked** one is live, stop: a late event of an old subscription raised the alert.
+4. Otherwise the customer is paying for a subscription the app does not use. In Paddle, cancel the one that is **not** linked with immediate effect, and refund its payment.
+5. Tell the customer. If the linked one is live, they change the plan on `/billing`. If it is not, they check out again there.
+
+**Runbook: `alert: billing_payment_unapplied`** (Paddle has the money, the plan is still not active after 15 minutes, and checkout answers `409`). It is logged only when someone tries to check out again. The 15 minutes count from the creation of the checkout, so paying an old one can raise it for a few seconds: if `/billing` shows the plan as active, stop.
+
+1. In Paddle, open the transaction from the log line, then its subscription, and look at the notifications sent for it.
+2. Failed with `500`: fix the cause (usually an unmapped price), then replay them. Never sent: check the notification destination.
+3. Answered `200` with `security: true` in the API log: the signature is invalid. Continue with step 2 of the next section.
+4. The subscription of that transaction is already **canceled** in Paddle: a replay changes nothing and checkout would answer `409` forever. Run the `UPDATE` from step 2 of the next section for this workspace.
+
+**Changing `JWT_ACCESS_SECRET`.** Open checkouts carry a signature made with the old secret. Paying one would not activate the plan.
+
+1. Right after the change, list them as `stratosfera_migrator` and cancel each one that is still unpaid in Paddle. The next checkout then creates a new transaction:
+
+   ```sql
+   SELECT tenant_id, pending_checkout_transaction_id FROM subscriptions
+    WHERE pending_checkout_transaction_id IS NOT NULL;
+   ```
+
+2. For one that was already paid, the subscription needs a newly signed `custom_data`. Do steps 2-4 in one go, together with the customer: until step 4 is done, the app does not know about the payment and would let them pay again. Release the stored checkout, and only for that workspace:
+
+   ```sql
+   UPDATE subscriptions
+      SET pending_checkout_transaction_id = NULL, pending_checkout_price_id = NULL, pending_checkout_at = NULL
+    WHERE tenant_id = '<id>' AND pending_checkout_transaction_id = '<paid txn id>';
+   ```
+
+3. Ask the OWNER to press Upgrade once and close the payment window **without paying**. In Paddle, copy the `custom_data` of the new transaction and cancel that transaction.
+4. Write the copied `custom_data` to the paid subscription. Paddle sends `subscription.updated`, which activates the plan.
 
 ## 9. Zero-downtime releases & rollback
 
@@ -264,6 +300,14 @@ UPDATE conversations SET ai_paused_until = NULL WHERE ai_paused_until IS NOT NUL
 UPDATE services SET price_status = 'SET' WHERE price_status <> 'SET';
 COMMIT;
 ```
+
+**Release with migration `0015_pending_checkout`** (one payable checkout per workspace):
+
+- First give the Paddle API key the permissions in §8.
+- Order: migration, `worker` and `api`, then the web app. Until the web app is updated, checkout shows an error and charges nothing.
+- The migration locks `subscriptions` briefly and gives up after 5 s. If it fails, nothing is applied; run `prisma migrate resolve --rolled-back 0015_pending_checkout` as the migrator, then migrate again.
+- Rolling the code back needs no SQL, but the web app must go back too. The old code can again sell two subscriptions to one workspace.
+- **Before rolling forward again**, look at every row with a `pending_checkout_transaction_id` (query in §8), because the old code does not clear it. If that transaction is completed in Paddle and its subscription is linked or already canceled, clear the three columns with the `UPDATE` in §8. If it is still unpaid, leave it: clearing it would make a second purchase possible.
 
 **Release with migration `0014_calendar_sync_sweeper`** (calendar sync that repairs itself):
 
@@ -321,6 +365,8 @@ COMMIT;
 | `ai_turn_abandoned` | A turn stayed unfinished after about an hour of retries | Reply by hand; check OpenAI, Meta, email and Redis health. A staff note is in the thread unless the reply was, or may have been, delivered. `alertLost: true` means a handoff email never reached every manager; that always leaves a note |
 | `worker_job_final_failure` | A job used up its retries. For `ai-reply-debounce` and `calendar-sync` a sweeper usually still recovers it | Look for `ai_turn_abandoned`, `ambiguous_send` or `calendar_sync_abandoned` for the same conversation or booking |
 | `calendar_sync_abandoned` | A booking and its Google event still differ after about 16 hours of retries; the booking shows "sync failed" | Correct the event by hand, or fix the Google connection: reconnecting retries all of them |
+| `duplicate_subscription` | Paddle reported a second live subscription for a workspace. The first one stays linked, so the customer may be paying twice | Runbook in §8. Check both in Paddle before canceling anything |
+| `billing_payment_unapplied` | A checkout was paid more than 15 minutes ago, but the plan is still not active | Runbook in §8 |
 | `redis_memory_high` | Redis is above 70% of `maxmemory`. When it is full, webhooks and background jobs fail. Fires again only after dropping below 60% | Look for a queue that keeps growing (`$COMPOSE logs worker`) and fix its cause. Raise `REDIS_MAXMEMORY` only together with the container's `mem_limit` (at least twice as large) |
 
 These are log lines only. Nothing notifies a person until an external log-alert service is connected.

@@ -109,11 +109,13 @@ export const PaddleTenantLinkSchema = z.object({
 export type PaddleTenantLink = z.infer<typeof PaddleTenantLinkSchema>;
 
 export const CheckoutResponseSchema = z.discriminatedUnion('kind', [
-  /** Open the Paddle.js overlay with these parameters. */
+  /**
+   * Open the Paddle.js overlay for this server-created transaction. Never open it
+   * from a price id: every overlay would then be a separate purchase.
+   */
   z.object({
     kind: z.literal('checkout'),
-    priceId: z.string().min(1),
-    customData: PaddleTenantLinkSchema,
+    transactionId: z.string().min(1),
     customerEmail: z.email(),
   }),
   /** The plan was changed server-side (existing Paddle subscription or mock mode). */

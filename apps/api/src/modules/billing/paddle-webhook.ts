@@ -130,8 +130,14 @@ function toleratesUnknownPrice(event: NormalizedEvent): boolean {
   );
 }
 
-/** Rows that must never be re-pointed to a different Paddle subscription. */
-const LIVE_STATUSES: readonly SubscriptionStatus[] = ['ACTIVE', 'PAST_DUE'];
+/** Stable log field for alerting: the customer pays twice until someone acts. */
+export const DUPLICATE_SUBSCRIPTION_ALERT = 'duplicate_subscription';
+
+/**
+ * Statuses of a live Paddle subscription. A linked row in one of them is never
+ * re-pointed, and an event with one of them for another id means a second one.
+ */
+const LIVE_STATUSES: readonly SubscriptionStatus[] = ['ACTIVE', 'TRIALING', 'PAST_DUE'];
 
 function normalize(envelope: PaddleEventEnvelope): NormalizedEvent | null {
   const base = {
@@ -181,8 +187,8 @@ function normalize(envelope: PaddleEventEnvelope): NormalizedEvent | null {
  *      An unsigned / forged `tenantId` is rejected without the customer
  *      fallback, so it can never land on another tenant.
  *   4. One tenant transaction: idempotency ledger insert → row lock →
- *      ordering guard (`occurred_at < last_paddle_event_at` → no change) →
  *      hijack guard (a live row is never re-pointed to another subscription) →
+ *      ordering guard (`occurred_at < last_paddle_event_at` → no change) →
  *      update + audit. Only `subscription.*` events advance the ordering
  *      watermark: a transaction carries no status or plan, so it must never
  *      make an earlier-stamped activation look stale.
@@ -245,25 +251,38 @@ export function createPaddleWebhookIngestor(deps: PaddleWebhookDeps): PaddleWebh
         correlationId,
       });
 
-    if (sub.lastPaddleEventAt !== null && event.occurredAt < sub.lastPaddleEventAt) {
-      await audit('billing.webhook.stale_skipped', {
-        occurredAt: event.occurredAt.toISOString(),
-        lastAppliedAt: sub.lastPaddleEventAt.toISOString(),
-      });
-      return { status: 'stale', tenantId };
-    }
+    // Before the ordering guard: a second paid subscription must never pass as "stale".
     if (
       event.subscriptionId !== null &&
       sub.paddleSubscriptionId !== null &&
       sub.paddleSubscriptionId !== event.subscriptionId &&
       LIVE_STATUSES.includes(sub.status)
     ) {
-      logger.warn(
-        { tenantId, eventType: event.eventType, correlationId },
-        'paddle event for a different subscription than the live one; skipped',
-      );
-      await audit('billing.webhook.conflict_skipped', {});
+      const fields = {
+        tenantId,
+        eventType: event.eventType,
+        subscriptionId: event.subscriptionId,
+        liveSubscriptionId: sub.paddleSubscriptionId,
+        correlationId,
+      };
+      if (event.status !== null && LIVE_STATUSES.includes(event.status)) {
+        logger.error(
+          { alert: DUPLICATE_SUBSCRIPTION_ALERT, ...fields },
+          'workspace has a second live paddle subscription; check it in paddle by hand',
+        );
+      } else {
+        // Late cancellation or pause of an old subscription, or a bare transaction.
+        logger.warn(fields, 'paddle event for a different subscription than the live one; skipped');
+      }
+      await audit('billing.webhook.conflict_skipped', { subscriptionId: event.subscriptionId });
       return { status: 'conflict', tenantId };
+    }
+    if (sub.lastPaddleEventAt !== null && event.occurredAt < sub.lastPaddleEventAt) {
+      await audit('billing.webhook.stale_skipped', {
+        occurredAt: event.occurredAt.toISOString(),
+        lastAppliedAt: sub.lastPaddleEventAt.toISOString(),
+      });
+      return { status: 'stale', tenantId };
     }
 
     let plan: PlanTier = sub.plan;
@@ -312,6 +331,13 @@ export function createPaddleWebhookIngestor(deps: PaddleWebhookDeps): PaddleWebh
         ...(periodEnd !== null && { currentPeriodEnd: periodEnd }),
         ...(event.cancelAtPeriodEnd !== null && { cancelAtPeriodEnd: event.cancelAtPeriodEnd }),
         ...(ordersEvents && { lastPaddleEventAt: event.occurredAt }),
+        // The purchase has arrived: from here on the plan is changed in place.
+        ...(ordersEvents &&
+          status !== 'CANCELED' && {
+            pendingCheckoutTransactionId: null,
+            pendingCheckoutPriceId: null,
+            pendingCheckoutAt: null,
+          }),
       },
       select: { plan: true, status: true, cancelAtPeriodEnd: true },
     });

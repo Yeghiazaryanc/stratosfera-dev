@@ -30,15 +30,20 @@ export interface CheckoutInput {
   tenantId: string;
   correlationId: string;
   priceId: string;
-  customerEmail: string;
   customData: PaddleTenantLink;
 }
 
 /**
- * `overlay` → the browser opens Paddle.js with the checkout parameters;
+ * `overlay` → the browser opens Paddle.js for this transaction;
  * `applied` → the provider already switched the plan (mock mode).
  */
-export type CheckoutOutcome = { kind: 'overlay' } | { kind: 'applied' };
+export type CheckoutOutcome = { kind: 'overlay'; transactionId: string } | { kind: 'applied' };
+
+/**
+ * `open`: can still be paid or canceled. `paid`: paid, or in any state we do not
+ * know, so no other checkout may be created. `gone`: canceled or not found.
+ */
+export type CheckoutState = 'open' | 'paid' | 'gone';
 
 /**
  * Pluggable billing backend. Calls run strictly OUTSIDE any DB transaction;
@@ -47,6 +52,11 @@ export type CheckoutOutcome = { kind: 'overlay' } | { kind: 'applied' };
 export interface BillingProvider {
   readonly mode: BillingMode;
   checkout(input: CheckoutInput): Promise<CheckoutOutcome>;
+  checkoutState(transactionId: string, correlationId: string): Promise<CheckoutState>;
+  /** Rejects when the provider did not confirm it: read `checkoutState` again. */
+  cancelCheckout(transactionId: string, correlationId: string): Promise<void>;
+  /** `false` while the subscription can still bill or resume (e.g. it is paused). */
+  subscriptionEnded(subscriptionId: string, correlationId: string): Promise<boolean>;
   /** Prorated, immediate price change of an existing subscription. */
   changePlan(sub: LinkedSubscription, priceId: string, correlationId: string): Promise<void>;
   cancelAtPeriodEnd(sub: LinkedSubscription, correlationId: string): Promise<void>;

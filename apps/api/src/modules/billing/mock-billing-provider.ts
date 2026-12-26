@@ -5,6 +5,7 @@ import {
   BillingProviderError,
   type CheckoutInput,
   type CheckoutOutcome,
+  type CheckoutState,
   type LinkedSubscription,
 } from './billing-provider';
 import type { PaddleIngestResult } from './paddle-webhook';
@@ -93,6 +94,19 @@ export class MockBillingProvider implements BillingProvider {
       input.correlationId,
     );
     return { kind: 'applied' };
+  }
+
+  /** Mock checkouts apply at once, so nothing stays open. */
+  checkoutState(): Promise<CheckoutState> {
+    return Promise.resolve('gone');
+  }
+
+  cancelCheckout(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  subscriptionEnded(): Promise<boolean> {
+    return Promise.resolve(true);
   }
 
   async changePlan(sub: LinkedSubscription, priceId: string, correlationId: string): Promise<void> {

@@ -60,6 +60,32 @@ function liveLinkOf(sub: SubscriptionRow): LinkedSubscription | null {
   return IN_PLACE_STATUSES.includes(sub.status) ? linkedOf(sub) : null;
 }
 
+/** Stable log field for alerting: a payment that never reached the subscription. */
+export const PAYMENT_UNAPPLIED_ALERT = 'billing_payment_unapplied';
+/** Paddle's webhook normally follows a payment within seconds. */
+const PAYMENT_UNAPPLIED_AFTER_MS = 15 * 60 * 1000;
+
+interface PendingCheckout {
+  transactionId: string;
+  priceId: string;
+  createdAt: Date;
+}
+
+function pendingCheckoutOf(sub: SubscriptionRow): PendingCheckout | null {
+  if (
+    sub.pendingCheckoutTransactionId === null ||
+    sub.pendingCheckoutPriceId === null ||
+    sub.pendingCheckoutAt === null
+  ) {
+    return null;
+  }
+  return {
+    transactionId: sub.pendingCheckoutTransactionId,
+    priceId: sub.pendingCheckoutPriceId,
+    createdAt: sub.pendingCheckoutAt,
+  };
+}
+
 function nextUtcMonth(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 }
@@ -112,6 +138,116 @@ export function createBillingService(deps: BillingServiceDeps) {
     return withTenantContext(tenantId, (tx) => summarize(tx, tenantId, deps.now()));
   }
 
+  /**
+   * Makes sure no other purchase is possible before a new checkout is created.
+   * Resolves to the open transaction to reuse, or `null` when a new one is safe.
+   * Anything unclear throws: a wrong guess here charges the customer twice.
+   */
+  async function settleEarlierPurchase(
+    tenantId: string,
+    sub: SubscriptionRow,
+    priceId: string,
+    correlationId: string,
+  ): Promise<string | null> {
+    const pending = pendingCheckoutOf(sub);
+    const readState = (transactionId: string) =>
+      provider.checkoutState(transactionId, correlationId).catch(providerFailure);
+
+    let state = pending === null ? 'gone' : await readState(pending.transactionId);
+    if (state !== 'paid' && sub.paddleSubscriptionId !== null) {
+      // Our `CANCELED` also covers `paused` in Paddle, which can resume and bill again.
+      const ended = await provider
+        .subscriptionEnded(sub.paddleSubscriptionId, correlationId)
+        .catch(providerFailure);
+      if (!ended) {
+        throw new AppError(
+          'CONFLICT',
+          'This workspace already has a subscription that is paused or being updated. Please contact support to resume it.',
+        );
+      }
+    }
+    if (pending === null) return null;
+
+    if (state === 'open') {
+      if (pending.priceId === priceId) return pending.transactionId;
+      // Another plan: the old checkout must be impossible to pay first.
+      try {
+        await provider.cancelCheckout(pending.transactionId, correlationId);
+        state = 'gone';
+      } catch (err: unknown) {
+        if (!(err instanceof BillingProviderError)) throw err;
+        state = await readState(pending.transactionId);
+        if (state === 'open') providerFailure(err);
+      }
+    }
+    if (state === 'paid') {
+      if (deps.now().getTime() - pending.createdAt.getTime() > PAYMENT_UNAPPLIED_AFTER_MS) {
+        logger.error(
+          {
+            alert: PAYMENT_UNAPPLIED_ALERT,
+            tenantId,
+            transactionId: pending.transactionId,
+            correlationId,
+          },
+          'checkout is paid in paddle but the subscription was never activated',
+        );
+      }
+      throw new AppError(
+        'CONFLICT',
+        'A payment for this workspace is already being processed. Your plan will update shortly.',
+      );
+    }
+    return null;
+  }
+
+  /** Our transaction was never shown to anyone; canceling it is only tidying up. */
+  async function discardCheckout(transactionId: string, correlationId: string): Promise<void> {
+    try {
+      await provider.cancelCheckout(transactionId, correlationId);
+    } catch (err: unknown) {
+      logger.warn(
+        {
+          transactionId,
+          correlationId,
+          err: err instanceof BillingProviderError ? err.toLog() : err,
+        },
+        'unused paddle transaction could not be canceled',
+      );
+    }
+  }
+
+  /**
+   * Stores our transaction as the workspace's only checkout, unless a parallel
+   * request or a webhook changed the row since `seen` was read.
+   */
+  function storeCheckout(
+    tenantId: string,
+    seen: SubscriptionRow,
+    created: { transactionId: string; priceId: string },
+  ): Promise<{ stored: true } | { stored: false; current: SubscriptionRow }> {
+    return withTenantContext(tenantId, async (tx) => {
+      await tx.$queryRaw`SELECT id FROM subscriptions WHERE tenant_id = ${tenantId}::uuid FOR UPDATE`;
+      const current = await tx.subscription.findUniqueOrThrow({ where: { tenantId } });
+      if (
+        liveLinkOf(current) !== null ||
+        current.status !== seen.status ||
+        current.paddleSubscriptionId !== seen.paddleSubscriptionId ||
+        current.pendingCheckoutTransactionId !== seen.pendingCheckoutTransactionId
+      ) {
+        return { stored: false, current };
+      }
+      await tx.subscription.update({
+        where: { tenantId },
+        data: {
+          pendingCheckoutTransactionId: created.transactionId,
+          pendingCheckoutPriceId: created.priceId,
+          pendingCheckoutAt: deps.now(),
+        },
+      });
+      return { stored: true };
+    });
+  }
+
   return {
     summarize,
     getSummary,
@@ -150,14 +286,46 @@ export function createBillingService(deps: BillingServiceDeps) {
         return { kind: 'updated', billing: await getSummary(tenantId) };
       }
 
+      // One payable transaction per workspace: every tab opens the same one.
+      const overlay = (transactionId: string): CheckoutResponse => ({
+        kind: 'checkout',
+        transactionId,
+        customerEmail: loaded.email,
+      });
+      const reusable = await settleEarlierPurchase(tenantId, loaded.sub, priceId, correlationId);
+      if (reusable !== null) return overlay(reusable);
+
       const customData = deps.tenantLink.sign(tenantId);
       const outcome = await provider
-        .checkout({ tenantId, correlationId, priceId, customerEmail: loaded.email, customData })
+        .checkout({ tenantId, correlationId, priceId, customData })
         .catch(providerFailure);
       if (outcome.kind === 'applied') {
         return { kind: 'updated', billing: await getSummary(tenantId) };
       }
-      return { kind: 'checkout', priceId, customData, customerEmail: loaded.email };
+
+      const { transactionId } = outcome;
+      let result: Awaited<ReturnType<typeof storeCheckout>>;
+      try {
+        result = await storeCheckout(tenantId, loaded.sub, { transactionId, priceId });
+      } catch (err: unknown) {
+        await discardCheckout(transactionId, correlationId);
+        throw err;
+      }
+      if (result.stored) return overlay(transactionId);
+
+      await discardCheckout(transactionId, correlationId);
+      const { current } = result;
+      if (liveLinkOf(current) !== null && current.plan === plan) {
+        return { kind: 'updated', billing: await getSummary(tenantId) };
+      }
+      const winner = pendingCheckoutOf(current);
+      if (liveLinkOf(current) === null && winner?.priceId === priceId) {
+        return overlay(winner.transactionId);
+      }
+      throw new AppError(
+        'CONFLICT',
+        'Your subscription was changed in another tab. Please check your plan and try again.',
+      );
     },
 
     async portal(auth: AuthContext, correlationId: string): Promise<PortalResponse> {
